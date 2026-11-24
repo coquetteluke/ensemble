@@ -839,6 +839,8 @@ public final class SessionStore {
         let itemsBeforeSwitch = session.items
         let lastAnchorID = CrossEngineHandoff.lastAnchorItemID(in: itemsBeforeSwitch)
         let currentEngineID = await engineRegistrationID(forSession: currentBackingID, fallbackModel: session.info.model)
+        // Read before anything changes, from local state only (the engine that stopped is never asked).
+        let gitSnapshot = await handoffGitSnapshot(directory: session.directory)
 
         var createdBackingID: String?
         do {
@@ -880,16 +882,23 @@ public final class SessionStore {
                     lastHandedOffItemID: reusable.lastHandedOffItemID,
                     lastHandedOffItemCount: reusable.lastHandedOffItemCount
                 )
-                handoffPrefix = CrossEngineHandoff.build(items: deltaItems, maxChars: CrossEngineHandoff.defaultMaxChars, isDelta: true)
+                // Git state goes again only when it changed since this engine last got it; failures only from new turns.
+                let changedGit = gitSnapshot?.fingerprint == reusable.lastGitFingerprint ? nil : gitSnapshot
+                handoffPrefix = CrossEngineHandoff.appending(
+                    CrossEngineHandoff.gitAndFailureSections(git: changedGit, items: deltaItems),
+                    to: CrossEngineHandoff.build(items: deltaItems, maxChars: CrossEngineHandoff.defaultMaxChars, isDelta: true))
 
                 var updated = reusable
+                updated.lastGitFingerprint = gitSnapshot?.fingerprint
                 updated.model = targetModel
                 updated.permissionMode = session.permissionMode
                 updated.lastHandedOffItemCount = itemsBeforeSwitch.count
                 updated.lastHandedOffItemID = lastAnchorID
                 threadLinks.upsertLink(updated, forPrimary: primaryID, makeActive: true)
             } else {
-                handoffPrefix = CrossEngineHandoff.build(items: itemsBeforeSwitch, maxChars: CrossEngineHandoff.defaultMaxChars, isDelta: false)
+                handoffPrefix = CrossEngineHandoff.appending(
+                    CrossEngineHandoff.gitAndFailureSections(git: gitSnapshot, items: itemsBeforeSwitch),
+                    to: CrossEngineHandoff.build(items: itemsBeforeSwitch, maxChars: CrossEngineHandoff.defaultMaxChars, isDelta: false))
                 let created = try await engine.createSession(
                     directory: session.directory,
                     model: targetModel,
@@ -911,7 +920,8 @@ public final class SessionStore {
                     model: targetModel,
                     permissionMode: session.permissionMode,
                     lastHandedOffItemCount: itemsBeforeSwitch.count,
-                    lastHandedOffItemID: lastAnchorID
+                    lastHandedOffItemID: lastAnchorID,
+                    lastGitFingerprint: gitSnapshot?.fingerprint
                 )
                 threadLinks.upsertLink(link, forPrimary: primaryID, makeActive: true)
             }

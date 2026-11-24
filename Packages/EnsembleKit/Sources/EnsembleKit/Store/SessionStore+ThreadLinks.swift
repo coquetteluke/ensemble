@@ -14,10 +14,14 @@ public struct ThreadBackingLink: Codable, Hashable, Sendable {
     /// already seen by this backing session, anchoring delta handoffs against index drift.
     public var lastHandedOffItemID: String?
     public var createdAt: Date
+    /// `HandoffGitSnapshot.fingerprint` of the git state last handed to this backing session (nil: never, or not a
+    /// repository). A delta handoff sends the git section again only when the fingerprint changed. Optional, so
+    /// thread files saved before it load as they are.
+    public var lastGitFingerprint: String?
 
     public init(engineID: String, backingSessionID: String, model: ModelRef? = nil,
                 permissionMode: PermissionMode? = nil, lastHandedOffItemCount: Int = 0,
-                lastHandedOffItemID: String? = nil, createdAt: Date = Date()) {
+                lastHandedOffItemID: String? = nil, createdAt: Date = Date(), lastGitFingerprint: String? = nil) {
         self.engineID = engineID
         self.backingSessionID = backingSessionID
         self.model = model
@@ -25,6 +29,7 @@ public struct ThreadBackingLink: Codable, Hashable, Sendable {
         self.lastHandedOffItemCount = lastHandedOffItemCount
         self.lastHandedOffItemID = lastHandedOffItemID
         self.createdAt = createdAt
+        self.lastGitFingerprint = lastGitFingerprint
     }
 }
 
