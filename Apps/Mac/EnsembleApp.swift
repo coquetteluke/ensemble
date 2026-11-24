@@ -331,12 +331,10 @@ struct EnsembleCommands: Commands {
             Button("Next Tab") {
                 if let store = app.store { window.selectAdjacentTab(1, store: store, rooms: app.rooms) }
             }
-            .keyboardShortcut("]", modifiers: [.command, .shift])
             .disabled(window.openTabs.count < 2)
             Button("Previous Tab") {
                 if let store = app.store { window.selectAdjacentTab(-1, store: store, rooms: app.rooms) }
             }
-            .keyboardShortcut("[", modifiers: [.command, .shift])
             .disabled(window.openTabs.count < 2)
             Button("Close Tab") {
                 if let store = app.store { window.closeCurrentTab(store: store, rooms: app.rooms) }
