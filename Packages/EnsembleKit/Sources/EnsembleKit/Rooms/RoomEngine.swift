@@ -136,6 +136,20 @@ public final class RoomEngine {
         return engine
     }
 
+    /// Changes the permission mode the room's agents work in. Each agent's session switches through `switchSession`
+    /// (the session store, so Auto's own checks follow the new mode) when it returns true, else straight through the
+    /// engine.
+    public func setPermissionMode(_ mode: PermissionMode,
+                                  switchSession: (@MainActor (String, PermissionMode) async -> Bool)? = nil) async {
+        guard mode != state.spec.permissionMode else { return }
+        update { $0.spec.permissionMode = mode }
+        for sessionID in state.sessions.values {
+            if let switchSession, await switchSession(sessionID, mode) { continue }
+            try? await api.setPermissionMode(sessionID, mode: mode)
+        }
+        notice("Permission mode is now \(mode.label).")
+    }
+
     func openSessions() async throws {
         let spec = state.spec
         for agent in spec.agents where state.sessions[agent.id] == nil {

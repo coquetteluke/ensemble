@@ -188,18 +188,24 @@ import Testing
             #expect(shell(command, .acceptEdits) == "ask")
             #expect(shell(command, .ask) == "ask")
         }
-        // Nothing on the allow list is a build, test or task runner, or git.
+        // Nothing on the allow list is a build, test or task runner; git is there only in read-only forms.
         for pattern in PermissionRules.autoAllowedShell {
             let tool = pattern.split(separator: " ").first.map(String.init) ?? ""
-            #expect(["ls", "pwd", "which", "cat", "head", "tail", "wc", "echo", "grep", "rg", "find"].contains(tool), "\(pattern)")
+            #expect(["ls", "pwd", "which", "cat", "head", "tail", "wc", "echo", "grep", "rg", "find", "git"].contains(tool), "\(pattern)")
         }
     }
 
-    @Test func autoAsksForEveryGitCommand() {
-        for command in Self.gitCommands {
+    /// Read-only git runs in Auto (Luke, 2026-11-24); git with `-c` (config set on the command line) still asks.
+    @Test func autoRunsReadOnlyGitOnly() {
+        for command in Self.gitCommands where !command.contains(" -c ") {
+            #expect(shell(command, .auto) == "allow", "\(command) should run in Auto")
+        }
+        for command in Self.gitCommands where command.contains(" -c ") {
             #expect(shell(command, .auto) == "ask", "\(command) should ask in Auto")
         }
-        #expect(!PermissionRules.autoAllowedShell.contains { $0.hasPrefix("git") })
+        for command in ["git push", "git commit -m x", "git branch -D x", "git reset --hard", "git diff --output=x"] {
+            #expect(shell(command, .auto) == "ask", "\(command) should ask in Auto")
+        }
     }
 
     @Test func autoRunsReadOnlyCommands() {

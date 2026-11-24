@@ -3,6 +3,8 @@ import EnsembleKit
 
 /// What the room's main column shows.
 enum RoomTab: Hashable {
+    /// The board cut down for reading (`RoomSummary`): your messages, plans, decisions and each agent's last word.
+    case summary
     case board
     case lanes
     case pieces
@@ -11,6 +13,7 @@ enum RoomTab: Hashable {
 
     var title: String {
         switch self {
+        case .summary: "Summary"
         case .board: "Board"
         case .lanes: "Lanes"
         case .pieces: "Pieces"
@@ -53,7 +56,7 @@ struct RoomView: View {
     /// Opens an agent's session in the app's normal session view.
     var openSession: (@MainActor @Sendable (String) -> Void)?
     /// Snapshots set these.
-    var initialTab: RoomTab = .board
+    var initialTab: RoomTab = .summary
     var initialAgentID: UUID?
     var snapshotDraft: String?
     var initialReplayStep: Int?
@@ -224,7 +227,7 @@ struct RoomView: View {
     }
 
     private var availableTabs: [RoomTab] {
-        var list: [RoomTab] = [.board]
+        var list: [RoomTab] = [.summary, .board]
         let state = engine.state
         if engine.agents.count > 1 {
             list.append(.lanes)
@@ -243,7 +246,7 @@ struct RoomView: View {
 
     private var activeTab: RoomTab {
         let chosen = tabBinding.wrappedValue
-        return availableTabs.contains(chosen) ? chosen : .board
+        return availableTabs.contains(chosen) ? chosen : .summary
     }
 
     @ViewBuilder private var content: some View {
@@ -266,6 +269,14 @@ struct RoomView: View {
                     RoomCompeteCompareView(controller: controller, engine: engine, models: models, selectedAgentID: agentSelection)
                     RoomPermissionCards(controller: controller, engine: engine)
                     RoomDecisionArea(engine: engine, models: models)
+                }
+            }
+        case .summary:
+            RoomScroll(scrollKey: summaryScrollKey, roomID: engine.state.id) {
+                VStack(alignment: .leading, spacing: theme.z(12)) {
+                    RoomSummaryCaption { tab = .board }
+                    RoomBoardContent(controller: controller, engine: engine, models: models, summary: true,
+                                     onOpenCompare: availableTabs.contains(.compare) ? { tab = .compare } : nil)
                 }
             }
         case .board:
@@ -291,6 +302,14 @@ struct RoomView: View {
                 }
             }
         }
+    }
+
+    /// The summary moves only when a message it shows arrives, so it does not jump with every agent reply.
+    private var summaryScrollKey: Int {
+        var hasher = Hasher()
+        hasher.combine(RoomSummary.messages(engine.state.board).count)
+        hasher.combine(engine.state.phase.hashValue)
+        return hasher.finalize()
     }
 
     /// Changes whenever new content should pull the thread to the bottom.
@@ -320,6 +339,8 @@ struct RoomBoardContent: View {
     var replayStep: Int?
     var boardFilter = RoomBoardFilter()
     var onClearFilter: (() -> Void)? = nil
+    /// The Summary tab: only the messages `RoomSummary` keeps, and no live text while agents write.
+    var summary = false
     var onOpenCompare: (() -> Void)?
     @Environment(\.theme) private var theme
     @State private var dismissedError: String?
@@ -348,9 +369,10 @@ struct RoomBoardContent: View {
         let state = engine.state
         let agentsByID = Dictionary(engine.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let rawMessages = Self.rawBoardMessages(state)
-        let shownMessages = boardMessages(state, agents: agentsByID)
+        let shownMessages = summary ? RoomSummary.messages(rawMessages) : boardMessages(state, agents: agentsByID)
         let blindLabels = activeBlindLabels
-        let live = engine.agents.compactMap { agent in controller.liveText(of: agent.id, in: engine).map { (agent, $0) } }
+        // The summary shows who is writing, not the text streaming in.
+        let live = summary ? [] : engine.agents.compactMap { agent in controller.liveText(of: agent.id, in: engine).map { (agent, $0) } }
         let working = engine.agents.filter { agent in
             controller.activity(of: agent.id, in: engine) == .working && !live.contains { $0.0.id == agent.id }
         }
@@ -1455,10 +1477,12 @@ struct RoomComposer: View {
     }
 }
 
-/// Under the composer: room spend and the permission mode.
+/// Under the composer: room spend and the permission mode, which opens the same mode menu as a session's composer.
 struct RoomStatusLine: View {
     let engine: RoomEngine
     @Environment(\.theme) private var theme
+    @Environment(\.interactionStore) private var store
+    @State private var showModeMenu = false
 
     var body: some View {
         let state = engine.state
@@ -1472,13 +1496,27 @@ struct RoomStatusLine: View {
             }
             .help("Spend across the room's agents")
             Spacer(minLength: theme.z(8))
-            HStack(spacing: theme.z(5)) {
-                Image(systemName: state.spec.permissionMode.symbolName).font(theme.font(size: 10.5))
-                Text(state.spec.permissionMode.label)
-                    .lineLimit(1)
+            ComposerChip(symbol: state.spec.permissionMode.symbolName, title: state.spec.permissionMode.label,
+                         tint: state.spec.permissionMode.isDangerous ? theme.danger : nil) {
+                showModeMenu.toggle()
             }
             .fixedSize()
-            .foregroundStyle(state.spec.permissionMode.isDangerous ? theme.danger : theme.textTertiary)
+            .help("Permission mode for every agent in the room")
+            .popover(isPresented: $showModeMenu, arrowEdge: .top) {
+                ModeMenuContent(current: state.spec.permissionMode,
+                                planSupport: .unsupported(reason: "Rooms plan through their own run, not Plan mode")) { mode in
+                    showModeMenu = false
+                    Task {
+                        await engine.setPermissionMode(mode) { sessionID, mode in
+                            // Only a session the store knows: for any other it would change the selected one.
+                            guard let store, store.session(sessionID) != nil else { return false }
+                            await store.setPermissionMode(mode, for: sessionID)
+                            return true
+                        }
+                    }
+                }
+                .ensembleTheme()
+            }
         }
         .font(theme.font(size: 11.5))
         .foregroundStyle(theme.textTertiary)
@@ -1524,5 +1562,24 @@ struct PauseBanner: View {
         .padding(.vertical, theme.z(8))
         .background(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).fill(theme.warning.opacity(0.1)))
         .overlay(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).strokeBorder(theme.warning.opacity(0.3)))
+    }
+}
+
+/// One line above the Summary tab: what it leaves out, and the way to everything.
+struct RoomSummaryCaption: View {
+    let openBoard: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.z(8)) {
+            Text("Your messages, plans, decisions and each agent's last word per turn.")
+                .font(theme.font(size: 12))
+                .foregroundStyle(theme.textTertiary)
+                .lineLimit(2)
+            Spacer(minLength: theme.z(8))
+            Button("Show every message", action: openBoard)
+                .buttonStyle(SecondaryButtonStyle())
+                .fixedSize()
+        }
     }
 }

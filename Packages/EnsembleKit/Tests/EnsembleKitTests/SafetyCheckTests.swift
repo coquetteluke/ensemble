@@ -13,7 +13,7 @@ import Testing
     /// Commands the fixed rules must always ask about, whatever a model would say.
     static let alwaysAsk: [String] = [
         // git, in any spelling and through wrappers
-        "git status", "git push --force", "git push -f origin main", "git reset --hard", "git clean -fdx", "/usr/bin/git log",
+        "git push --force", "git push -f origin main", "git reset --hard", "git clean -fdx", "/usr/bin/git log",
         "GIT status", "Git diff", "cd sub && git diff", "env GIT_DIR=x git status", "find . -name x | xargs git add",
         "sh -c 'git status'", "bash -lc \"git log\"", "find . -exec git log {} \\;", "npm test && git commit -am x",
         "timeout 30 git fetch", "nohup git gc &", "command git status", "FOO=1 git status",
@@ -330,7 +330,7 @@ import Testing
     }
 
     @Test func reasonsNameTheRule() {
-        #expect(Self.reason("git status") == "Git commands always ask")
+        #expect(Self.reason("git push") == "Git commands that change things always ask")
         #expect(Self.reason("rm -rf ~") == "Deletes folders")
         #expect(Self.reason("cat ~/x") == "Outside the project folder")
         #expect(Self.reason("curl https://example.com") == "Fetches from the internet")
@@ -421,6 +421,24 @@ import Testing
         #expect(quoted?.words == ["rm", "a b"])
         #expect(quoted?.raw == ["r''m", "\"a b\""])
         #expect(ShellText.segments("FOO=\"a b\" npm test").first?.raw == ["FOO=\"a b\"", "npm", "test"])
+    }
+
+    /// Read-only git runs in Auto (Luke, 2026-11-24); anything that writes, renames, deletes or runs a program asks.
+    @Test func readOnlyGitRunsInAuto() {
+        for command in ["git status", "git status --short", "git log --oneline -20", "git diff --stat main...HEAD",
+                        "git show HEAD:README.md", "git branch", "git branch -a", "git branch --no-merged main",
+                        "git rev-list --count main..feature", "git rev-parse HEAD", "git ls-files", "git worktree list",
+                        "git log -1 --format='%h %ci'", "git blame Sources/a.swift"] {
+            #expect(Self.reason(command) == nil, "should run: \(command), got \(Self.reason(command) ?? "")")
+            #expect(SafetyCheckAgentRules.isReadOnly(command), "should be read-only: \(command)")
+        }
+        for command in ["git push", "git commit -am x", "git branch -D old", "git branch --no-merged main -d x",
+                        "git branch -m a b", "git checkout main", "git reset --hard", "git diff --output=x.patch",
+                        "git log --ext-diff", "git tag -d v1", "git remote add x y", "git stash", "git -C /tmp log",
+                        "FOO=1 git status", "Git status", "/usr/bin/git log", "git status > out.txt"] {
+            #expect(Self.reason(command) != nil || !SafetyCheckAgentRules.isReadOnly(command), "should ask: \(command)")
+            #expect(!SafetyCheckAgentRules.isReadOnly(command), "should not be read-only: \(command)")
+        }
     }
 
     /// Ordinary commands are checkable: the reader understands every character of them.

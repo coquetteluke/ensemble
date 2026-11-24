@@ -605,7 +605,8 @@ struct AgreementMapView: View {
                     Circle()
                         .fill(color.opacity(0.65))
                         .frame(width: theme.z(4), height: theme.z(4))
-                    Text(item)
+                    // Agents write these in Markdown: **bold**, `code` and links show styled, not as raw marks.
+                    Text(MarkdownInline.attributed(item, theme: theme, size: 12.5))
                         .font(theme.font(size: 12.5))
                         .foregroundStyle(theme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)

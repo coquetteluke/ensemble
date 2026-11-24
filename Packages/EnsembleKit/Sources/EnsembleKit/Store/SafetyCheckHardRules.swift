@@ -6,7 +6,7 @@ import Foundation
 /// What always asks:
 /// - every prompt that is not a shell command or a fetch from this Mac: edits that still prompt in Auto (protected build
 ///   files, dot paths, OpenCode's config shape), `.env` reads, work outside the project, web searches, other tools;
-/// - shell commands that run git, change system settings, reach other computers, fetch from the internet, erase disks,
+/// - shell commands that run git (except the read-only forms in `PermissionRules.autoReadOnlyGit`), change system settings, reach other computers, fetch from the internet, erase disks,
 ///   stop programs, run as another user, delete folders (`rm -r`), publish packages, install software or packages,
 ///   run downloaded packages (`npx`), pipe into a shell, or run text as a command;
 /// - commands that name anything outside the project folder (`~`, `$HOME`, absolute paths, `..` past the folder, links
@@ -94,7 +94,12 @@ public enum SafetyCheckHardRules {
             if let reason = commandFlagReason(program: program, arguments: Array(words[(index + 1)...])) { return reason }
             let original = Array(words[(index + 1)...])
             let rest = original.map { $0.lowercased() }
-            if let reason = PermissionRules.safetyCheckAskPrograms[program] { return reason }
+            if let reason = PermissionRules.safetyCheckAskPrograms[program],
+               !(program == "git" && index == programs.first && segment.raw[index] == "git"
+                 && !segment.raw[..<index].contains(where: isAssignment)
+                 && PermissionRules.isAutoReadOnlyGit((["git"] + segment.raw[(index + 1)...]).joined(separator: " "))) {
+                return reason
+            }
             for (prefix, reason) in PermissionRules.safetyCheckAskProgramPrefixes where program.hasPrefix(prefix) { return reason }
             if program == "env", printsEnvironment(rest) { return "Prints environment variables, which can hold secrets" }
             if let reason = PermissionRules.safetyCheckRecursiveAskPrograms[program], hasRecursiveFlag(rest) { return reason }
@@ -296,6 +301,7 @@ public enum SafetyCheckHardRules {
 
     static func isRoutine(program: String, arguments: [String]) -> Bool {
         if routineAnyArguments.contains(program) { return true }
+        if program == "git" { return PermissionRules.isAutoReadOnlyGit((["git"] + arguments).joined(separator: " ")) }
         let firstPlain = arguments.first { !$0.hasPrefix("-") }
         if let allowed = routineSubcommands[program] {
             guard let subcommand = firstPlain, allowed.contains(subcommand) else { return false }

@@ -74,6 +74,19 @@ public enum PermissionRules {
     /// A pattern ending in ` *` also matches the bare command.
     public static let autoAllowedShell: [String] = [
         "ls *", "pwd", "which *", "cat *", "head *", "tail *", "wc *", "echo *", "grep *", "rg *", "find *",
+    ] + autoReadOnlyGit
+
+    /// Git commands that only read the repository, which Auto runs without asking (Luke, 2026-11-24: Auto should not
+    /// stop for routine commands). A repository's own config could make git run a program, but that config lives in
+    /// `.git`, which Auto never lets an agent edit. Forms that write ask again (`autoAskAgainShell`).
+    public static let autoReadOnlyGit: [String] = [
+        "git status", "git status *", "git log", "git log *", "git diff", "git diff *", "git show", "git show *",
+        "git rev-list *", "git rev-parse *", "git ls-files", "git ls-files *", "git blame *", "git merge-base *",
+        "git describe", "git describe *", "git shortlog *",
+        "git branch", "git branch -a", "git branch -r", "git branch -v", "git branch -vv", "git branch -av",
+        "git branch --show-current", "git branch --list*", "git branch --merged*", "git branch --no-merged*",
+        "git branch --contains*", "git branch -a --*", "git branch -r --*",
+        "git remote", "git remote -v", "git worktree list*", "git stash list*", "git tag", "git tag -l*", "git tag --list*",
     ]
 
     /// Forms of the allowed commands that can still change things or run other programs; these ask again (checked
@@ -85,6 +98,11 @@ public enum PermissionRules {
         "*--output*",
         "*>*",
         "*$(*", "*`*",
+        // Read-only git forms (`autoReadOnlyGit`) given a flag that writes, renames, deletes or runs a program.
+        "git * -d*", "git * -D*", "git * --delete*", "git * -m *", "git * -M*", "git * --move*", "git * -c *",
+        "git * -C*", "git * --copy*", "git * -f*", "git * --force*", "git * -u *", "git * --set-upstream*",
+        "git * --unset-upstream*", "git * --edit-description*", "git * --ext-diff*", "git * --textconv*",
+        "git * --exec*", "git * -x *",
     ]
 
     /// `edit` patterns for OpenCode's own config in the session's folder, `opencode.json` and `opencode.jsonc`, in
@@ -519,14 +537,24 @@ public enum PermissionRules {
 /// wrappers are looked through (`env`, `xargs`, `nohup`, `time`, `timeout`, `nice`, `command`, `exec`, `sh -c`,
 /// `find -exec`). Paths and file names are compared without case, which OpenCode's own rules cannot do.
 extension PermissionRules {
+    /// True for a git command line (one command, starting with `git`) that only reads: it matches `autoReadOnlyGit`
+    /// and none of the writing forms in `autoAskAgainShell`.
+    public static func isAutoReadOnlyGit(_ command: String) -> Bool {
+        guard !command.contains("$"), !command.contains(">"), !command.contains("<") else { return false }
+        let askAgain = autoAskAgainShell.map { PermissionRule("shell", $0, "ask") }
+        let rules = [PermissionRule("shell", "*", "ask")] + autoReadOnlyGit.map { PermissionRule("shell", $0, "allow") } + askAgain
+        return effect(action: "shell", resource: command, rules: rules) == "allow"
+    }
+
     /// Programs that always ask, with the reason the decision list shows.
     public static let safetyCheckAskPrograms: [String: String] = {
         var table: [String: String] = [:]
         func add(_ reason: String, _ names: [String]) {
             for name in names { table[name] = reason }
         }
-        // A repository's config can make any git command run programs (see `autoAllowedShell`).
-        add("Git commands always ask", ["git", "git-lfs", "hub", "tig", "lazygit", "gitk"])
+        // A repository's config can make any git command run programs (see `autoAllowedShell`); the read-only forms in
+        // `autoReadOnlyGit` are let through by `SafetyCheckHardRules.segmentReason`.
+        add("Git commands that change things always ask", ["git", "git-lfs", "hub", "tig", "lazygit", "gitk"])
         add("Runs as another user", ["sudo", "doas", "su", "pkexec", "runuser"])
         add("Reaches other computers", [
             "ssh", "scp", "sftp", "ftp", "telnet", "nc", "ncat", "netcat", "socat", "rsync", "rclone", "gh", "glab",
