@@ -5,8 +5,7 @@ import Foundation
 extension SessionStore {
     /// Branch, `status --short`, `diff --stat` and the diff against HEAD of a session folder, or nil when the folder
     /// is not trusted, not in a git repository, or not on macOS. Runs through the hardened `GitRunner`, so nothing the
-    /// repository configures starts. A diff over the handoff's cap is cut just past it, so the handoff falls back to
-    /// the stat and the changed paths without holding the whole diff.
+    /// repository configures starts.
     func handoffGitSnapshot(directory: String) async -> HandoffGitSnapshot? {
         #if os(macOS)
         let git = worktrees.git
@@ -22,11 +21,9 @@ extension SessionStore {
         async let diff = runner.run(["diff", "--no-color", "--no-ext-diff"] + base, in: directory)
         let (branchOut, statusOut, statOut, diffOut) = await (branch, status, stat, diff)
         guard statusOut.succeeded else { return nil }
-        let cap = CrossEngineHandoff.defaultGitDiffMaxBytes
-        var diffText = diffOut.succeeded ? diffOut.text : ""
-        if diffText.utf8.count > cap {
-            diffText = String(decoding: Data(diffText.utf8.prefix(cap + 1)), as: UTF8.self)
-        }
+        // The whole diff, even over the cap: the fingerprint must change with any change in it. The formatter falls
+        // back to the stat and the paths above the cap.
+        let diffText = diffOut.succeeded ? diffOut.text : ""
         let name = branchOut.succeeded ? branchOut.line : ""
         return HandoffGitSnapshot(branch: name.isEmpty ? nil : name, statusShort: statusOut.text,
                                   diffStat: statOut.succeeded ? statOut.text : "", diff: diffText)

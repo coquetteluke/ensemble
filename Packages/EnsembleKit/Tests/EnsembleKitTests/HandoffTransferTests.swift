@@ -174,6 +174,28 @@ private struct HandoffRepo {
         #expect(sent.contains("Start"))
     }
 
+    @Test func fingerprintSeesAChangeLateInAnOversizedDiff() async throws {
+        let repo = try HandoffRepo()
+        defer { repo.remove() }
+        try repo.trust.trust(repo.root)
+        let (store, _, _) = makeStore(trust: repo.trust)
+        let lines = (0..<2_000).map { "line \($0) of a long generated file" }
+        try repo.write("Big.txt", lines.joined(separator: "\n") + "\n")
+        try repo.git("add", "-A")
+        try repo.git("commit", "-q", "-m", "Big")
+        var edited = lines.map { $0 + " edited" }
+        try repo.write("Big.txt", edited.joined(separator: "\n") + "\n")
+        let first = try #require(await store.handoffGitSnapshot(directory: repo.root))
+        #expect(first.diff.utf8.count > CrossEngineHandoff.defaultGitDiffMaxBytes)
+
+        // Same files, same line counts: only the last line differs.
+        edited[edited.count - 1] += " again"
+        try repo.write("Big.txt", edited.joined(separator: "\n") + "\n")
+        let second = try #require(await store.handoffGitSnapshot(directory: repo.root))
+        #expect(first.diffStat == second.diffStat)
+        #expect(first.fingerprint != second.fingerprint)
+    }
+
     @Test func sectionsGoInsideThePreamble() {
         let transcript = CrossEngineHandoff.preambleHeader + "\nUser: hi\n" + CrossEngineHandoff.preambleFooter
         let joined = CrossEngineHandoff.appending("Git branch: main", to: transcript)
