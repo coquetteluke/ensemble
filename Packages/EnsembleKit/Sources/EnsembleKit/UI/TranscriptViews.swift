@@ -1198,10 +1198,15 @@ public struct UsageLimitCard: View {
     }
 
     /// The other models this conversation can continue on, other makers first (their plans have their own limits).
+    /// None for a subagent or a room agent (the store refuses those). The model that hit the limit is left out, and
+    /// so is one already picked for the next message.
     private var otherModels: [SecondOpinionModelOption] {
         if let continueOptions { return continueOptions }
-        guard let store, let session = store.session(stop.sessionID), !session.isSubagent else { return [] }
+        guard let store, let session = store.session(stop.sessionID),
+              store.continueOnModelUnavailableReason(session) == nil else { return [] }
+        let staged = store.stagedModel(for: session.id)
         return SecondOpinionModels.options(from: store.models, current: session.info.model)
+            .filter { $0.ref != staged }
     }
 
     @ViewBuilder
