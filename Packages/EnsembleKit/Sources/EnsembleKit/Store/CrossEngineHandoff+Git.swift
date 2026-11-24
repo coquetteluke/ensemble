@@ -81,7 +81,7 @@ extension CrossEngineHandoff {
     /// Maximum UTF-8 byte size for the pinned "Original request" section.
     public static let defaultOriginalRequestMaxBytes = 4 * 1024
     /// Defensive UTF-8 byte cap for `status --short`, `diff --stat`, or changed-paths blocks.
-    static let defaultGitMetadataMaxBytes = 8 * 1024
+    static let defaultGitMetadataMaxBytes = 4 * 1024
 
     private static let commandToolNames: Set<String> = [
         "bash", "shell", "sh", "zsh", "terminal", "run_command", "execute_command", "command", "exec"
@@ -102,7 +102,7 @@ extension CrossEngineHandoff {
     /// `maxBytes` (4 KB UTF-8 by default), with secrets redacted and handoff markers neutralized.
     /// Returns an empty string when `items` contains no non-empty user prompt.
     public static func originalRequestSection(
-        from items: [TranscriptItem],
+        items: [TranscriptItem],
         maxBytes: Int = defaultOriginalRequestMaxBytes
     ) -> String {
         guard maxBytes > 0 else { return "" }
@@ -137,7 +137,7 @@ extension CrossEngineHandoff {
         var sections: [String] = []
 
         if includeOriginalRequest {
-            let original = originalRequestSection(from: items, maxBytes: max(0, originalRequestMaxBytes))
+            let original = originalRequestSection(items: items, maxBytes: max(0, originalRequestMaxBytes))
             if !original.isEmpty {
                 sections.append(original)
             }
@@ -307,11 +307,26 @@ extension CrossEngineHandoff {
         return bodyLines.joined(separator: "\n")
     }
 
-    /// Prefers the last failed shell/command tool; falls back to the last failed tool of any kind.
+    /// Returns the slice strictly after the last `.user` item (or all of `items` when no `.user` item exists) so
+    /// stale failures from earlier turns are not resurfaced after a clean newer turn.
+    private static func latestTurnStartIndex(in items: [TranscriptItem]) -> Int {
+        guard let lastUserIndex = items.lastIndex(where: {
+            if case .user = $0 { return true }
+            return false
+        }) else {
+            return items.startIndex
+        }
+        return items.index(after: lastUserIndex)
+    }
+
+    /// Prefers the last failed shell/command tool after the last `.user` item; falls back to the last failed tool
+    /// of any kind in that same slice.
     private static func findLastFailingTool(in items: [TranscriptItem]) -> (index: Int, tool: ToolCallInfo)? {
+        let start = latestTurnStartIndex(in: items)
+        guard start < items.endIndex else { return nil }
         var fallbackFailed: (index: Int, tool: ToolCallInfo)?
-        for (index, item) in items.enumerated().reversed() {
-            guard case .tool(let tool) = item, tool.status == .failed else { continue }
+        for index in stride(from: items.endIndex - 1, through: start, by: -1) {
+            guard case .tool(let tool) = items[index], tool.status == .failed else { continue }
             if commandToolNames.contains(tool.name.lowercased()) {
                 return (index, tool)
             }
@@ -322,9 +337,12 @@ extension CrossEngineHandoff {
         return fallbackFailed
     }
 
+    /// Last non-empty session error after the last `.user` item (or across all items when no `.user` item exists).
     private static func findLastError(in items: [TranscriptItem]) -> (index: Int, message: String)? {
-        for (index, item) in items.enumerated().reversed() {
-            guard case .error(_, let message) = item else { continue }
+        let start = latestTurnStartIndex(in: items)
+        guard start < items.endIndex else { return nil }
+        for index in stride(from: items.endIndex - 1, through: start, by: -1) {
+            guard case .error(_, let message) = items[index] else { continue }
             let normalized = normalizeNewlines(message).trimmingCharacters(in: .whitespacesAndNewlines)
             if !normalized.isEmpty {
                 return (index, normalized)

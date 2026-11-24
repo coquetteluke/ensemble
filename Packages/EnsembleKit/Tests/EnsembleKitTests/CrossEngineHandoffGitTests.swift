@@ -231,7 +231,7 @@ import Testing
             .user(id: "u2", text: "Later prompt should not replace first", date: now),
         ]
 
-        let section = CrossEngineHandoff.originalRequestSection(from: items)
+        let section = CrossEngineHandoff.originalRequestSection(items: items)
         #expect(section.hasPrefix("Original request:\n"))
         #expect(section.contains("Build handoff with"))
         #expect(!section.contains("Later prompt should not replace first"))
@@ -244,14 +244,14 @@ import Testing
 
         // 4 KB UTF-8 cap on oversized first prompt (with multi-byte UTF-8)
         let hugeFirst = "GOAL_START " + String(repeating: "日本語 line of prompt text\n", count: 300)
-        let capped = CrossEngineHandoff.originalRequestSection(from: [.user(id: "u-big", text: hugeFirst, date: now)])
+        let capped = CrossEngineHandoff.originalRequestSection(items: [.user(id: "u-big", text: hugeFirst, date: now)])
         #expect(capped.utf8.count <= CrossEngineHandoff.defaultOriginalRequestMaxBytes)
         #expect(capped.contains("GOAL_START"))
         #expect(capped.contains("[truncated]"))
         #expect(String(decoding: Data(capped.utf8), as: UTF8.self) == capped)
 
         // Empty when no user prompts exist
-        #expect(CrossEngineHandoff.originalRequestSection(from: [.notice(id: "n1", text: "hi")]).isEmpty)
+        #expect(CrossEngineHandoff.originalRequestSection(items: [.notice(id: "n1", text: "hi")]).isEmpty)
 
         // Included when includeOriginalRequest is true
         let combined = CrossEngineHandoff.gitAndFailureSections(
@@ -260,6 +260,37 @@ import Testing
             includeOriginalRequest: true
         )
         #expect(combined == "Original request:\nShip the feature")
+    }
+
+    @Test func ignoresStaleFailureFromEarlierTurnWhenNewerTurnIsClean() {
+        let now = Date()
+        let items: [TranscriptItem] = [
+            .user(id: "u1", text: "Run tests", date: now),
+            .tool(ToolCallInfo(
+                id: "t1",
+                name: "bash",
+                title: "swift test",
+                status: .failed,
+                outputPreview: "STALE_FAILURE_OUTPUT"
+            )),
+            .error(id: "e1", message: "STALE_ERROR_MESSAGE"),
+            .agentText(id: "a1", text: "Fixing the bug.", agentID: nil, streaming: false),
+            .user(id: "u2", text: "Try running tests again", date: now),
+            .tool(ToolCallInfo(
+                id: "t2",
+                name: "bash",
+                title: "swift test",
+                status: .succeeded,
+                outputPreview: "All tests passed"
+            )),
+            .agentText(id: "a2", text: "All green now.", agentID: nil, streaming: false),
+        ]
+
+        let output = CrossEngineHandoff.gitAndFailureSections(git: nil, items: items)
+        #expect(output.isEmpty)
+        #expect(!output.contains("STALE_FAILURE_OUTPUT"))
+        #expect(!output.contains("STALE_ERROR_MESSAGE"))
+        #expect(CrossEngineHandoff.defaultGitMetadataMaxBytes == 4 * 1024)
     }
 
     @Test func deltaWithNoNewTurnsStillEmitsGitAndErrorSectionsAndMatchesStaticFingerprint() {
