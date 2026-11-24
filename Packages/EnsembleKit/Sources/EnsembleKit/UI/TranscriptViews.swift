@@ -883,7 +883,8 @@ public struct AgentTextRow: View {
     }
 }
 
-private struct SecondOpinionModelPicker: View {
+struct SecondOpinionModelPicker: View {
+    var title = "Ask another model"
     let options: [SecondOpinionModelOption]
     let onPick: (SecondOpinionModelOption) -> Void
     @Environment(\.theme) private var theme
@@ -893,7 +894,7 @@ private struct SecondOpinionModelPicker: View {
         let same = options.filter { !$0.isOtherMaker }
 
         VStack(alignment: .leading, spacing: theme.z(6)) {
-            Text("Ask another model")
+            Text(title)
                 .font(theme.font(size: 12, weight: .semibold))
                 .foregroundStyle(theme.textPrimary)
                 .padding(.horizontal, theme.z(6))
@@ -1134,16 +1135,24 @@ public struct ErrorRow: View {
 }
 
 /// In place of the error row of a turn that stopped on a plan limit: which limit, when it resets, and the switch that
-/// sends "Continue" a minute after the reset (on by default). After it sent, the card says when.
+/// sends "Continue" a minute after the reset (on by default). After it sent, the card says when. While it waits, a
+/// button continues the same conversation on another model now (`SessionStore.continueOnModel`); nothing switches
+/// without that click.
 public struct UsageLimitCard: View {
     let stop: UsageLimitStop
     var now: Date
+    /// Models offered by the continue button. Nil reads them from the store (snapshots pass their own).
+    var continueOptions: [SecondOpinionModelOption]?
     @Environment(\.theme) private var theme
     @Environment(\.interactionStore) private var store
+    @State private var showContinueModels = false
+    @State private var continueHovered = false
+    @State private var continuing = false
 
-    public init(stop: UsageLimitStop, now: Date = Date()) {
+    public init(stop: UsageLimitStop, now: Date = Date(), continueOptions: [SecondOpinionModelOption]? = nil) {
         self.stop = stop
         self.now = now
+        self.continueOptions = continueOptions
     }
 
     public var body: some View {
@@ -1174,11 +1183,88 @@ public struct UsageLimitCard: View {
                     .padding(.vertical, theme.z(8))
                     .frame(minHeight: theme.z(36))
             }
+            if stop.state == .waiting, !otherModels.isEmpty {
+                Rectangle().fill(theme.warning.opacity(0.22)).frame(height: 1)
+                continueRow
+                    .padding(.horizontal, theme.z(12))
+                    .padding(.vertical, theme.z(8))
+                    .frame(minHeight: theme.z(36))
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .background(RoundedRectangle(cornerRadius: theme.z(9), style: .continuous).fill(theme.warning.opacity(0.08)))
         .overlay(RoundedRectangle(cornerRadius: theme.z(9), style: .continuous).strokeBorder(theme.warning.opacity(0.32)))
         .accessibilityElement(children: .contain)
+    }
+
+    /// The other models this conversation can continue on, other makers first (their plans have their own limits).
+    /// None for a subagent or a room agent (the store refuses those). The model that hit the limit is left out, and
+    /// so is one already picked for the next message.
+    private var otherModels: [SecondOpinionModelOption] {
+        if let continueOptions { return continueOptions }
+        guard let store, let session = store.session(stop.sessionID),
+              store.continueOnModelUnavailableReason(session) == nil else { return [] }
+        let staged = store.stagedModel(for: session.id)
+        return SecondOpinionModels.options(from: store.models, current: session.info.model)
+            .filter { $0.ref != staged }
+    }
+
+    @ViewBuilder
+    private var continueRow: some View {
+        let options = otherModels
+        HStack(spacing: 0) {
+            if options.count == 1, let sole = options.first {
+                Button { continueOn(sole) } label: { continueLabel("Continue on \(sole.name)") }
+                    .buttonStyle(.plain)
+                    .help(Self.continueHelp(sole.name))
+            } else {
+                Button { showContinueModels.toggle() } label: { continueLabel("Continue on another model") }
+                    .buttonStyle(.plain)
+                    .help("Sends \u{201C}\(SessionStore.autoContinueText)\u{201D} to the model you pick, in this conversation")
+                    .popover(isPresented: $showContinueModels, arrowEdge: .bottom) {
+                        SecondOpinionModelPicker(title: "Continue on", options: options) { option in
+                            showContinueModels = false
+                            continueOn(option)
+                        }
+                    }
+            }
+            Spacer(minLength: 0)
+        }
+        .onHover { continueHovered = $0 }
+        .disabled(continuing)
+    }
+
+    private func continueLabel(_ title: String) -> some View {
+        HStack(spacing: theme.z(5)) {
+            Image(systemName: "arrow.right.circle")
+                .font(theme.font(size: 11.5))
+            Text(title)
+                .font(theme.font(size: 12.5, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(theme.textPrimary)
+        .padding(.horizontal, theme.z(8))
+        .frame(height: theme.z(24))
+        .background(
+            RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                .fill(theme.hover.opacity(continueHovered || showContinueModels ? 1 : 0.6))
+        )
+        .contentShape(Rectangle())
+        .opacity(continuing ? 0.5 : 1)
+    }
+
+    static func continueHelp(_ name: String) -> String {
+        "Sends \u{201C}\(SessionStore.autoContinueText)\u{201D} to \(name) in this conversation. It uses that model's plan or key."
+    }
+
+    /// One click, one send: the store stages the model and sends through the normal path (caps, trust, queue).
+    private func continueOn(_ option: SecondOpinionModelOption) {
+        guard let store, !continuing else { return }
+        continuing = true
+        Task {
+            await store.continueOnModel(option.ref, for: stop.sessionID)
+            continuing = false
+        }
     }
 
     private var resetLine: String {

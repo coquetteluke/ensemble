@@ -177,9 +177,20 @@ enum BackgroundSnapshots {
                 UsageLimitCard(stop: superseded, now: now)
                 caption("Reset time not reported")
                 UsageLimitCard(stop: unknown, now: now)
+                caption("One other model")
+                UsageLimitCard(stop: base, now: now, continueOptions: [Self.otherModels[0]])
+                caption("Several other models")
+                UsageLimitCard(stop: off, now: now, continueOptions: Self.otherModels)
             }
             .padding(24)
         }
+
+        private static let otherModels = [
+            SecondOpinionModelOption(ref: ModelRef(providerID: "google", id: "gemini-pro"), name: "Gemini Pro",
+                                     makerName: "Google", providerName: "Google AI", isOtherMaker: true),
+            SecondOpinionModelOption(ref: ModelRef(providerID: "openai", id: "gpt"), name: "GPT",
+                                     makerName: "OpenAI", providerName: "OpenAI", isOtherMaker: true),
+        ]
 
         private func caption(_ text: String) -> some View {
             Text(text)
