@@ -96,7 +96,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
     case openInSplit, closePane, nextPane, previousPane, equalizePanes, closeSplit
     case toggleTerminal, newTerminalTab
     case appearanceDark, appearanceLight, appearanceSystem
-    case paletteObservatory, paletteAbyss, paletteGraphite, paletteRosewood
+    case paletteGray, paletteObservatory, paletteAbyss, paletteGraphite, paletteRosewood
 
     var id: String { rawValue }
 
@@ -165,6 +165,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .appearanceDark: "Appearance: Dark"
         case .appearanceLight: "Appearance: Light"
         case .appearanceSystem: "Appearance: Match system"
+        case .paletteGray: "Palette: Gray"
         case .paletteObservatory: "Palette: Observatory"
         case .paletteAbyss: "Palette: Abyss"
         case .paletteGraphite: "Palette: Graphite"
@@ -184,7 +185,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .nextTranscriptView, .viewNormal, .viewThinking, .viewVerbose: .transcript
         case .toggleSidebar, .toggleContextPanel, .toggleZenMode, .toggleBrowser, .closeFileViewer, .zoomIn, .zoomOut, .actualSize,
              .appearanceDark, .appearanceLight, .appearanceSystem,
-             .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: .view
+             .paletteGray, .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: .view
         case .openInSplit, .closePane, .nextPane, .previousPane, .equalizePanes, .closeSplit: .split
         case .toggleTerminal, .newTerminalTab: .terminal
         }
@@ -254,7 +255,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .appearanceDark: "moon"
         case .appearanceLight: "sun.max"
         case .appearanceSystem: "circle.lefthalf.filled"
-        case .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: "paintpalette"
+        case .paletteGray, .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: "paintpalette"
         }
     }
 
@@ -328,7 +329,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .toggleBrowser: ["web", "page", "preview", "dev server", "localhost", "launch.json", "console"]
         case .zoomIn, .zoomOut, .actualSize: ["text size", "font size", "scale"]
         case .appearanceDark, .appearanceLight, .appearanceSystem: ["theme", "dark mode", "light mode"]
-        case .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: ["theme", "color", "palette", "skin"]
+        case .paletteGray, .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: ["theme", "color", "palette", "skin"]
         case .openInSplit: ["split view", "side by side", "beside", "pane"]
         case .closePane, .nextPane, .previousPane, .equalizePanes, .closeSplit: ["split view", "pane", "side by side"]
         case .toggleTerminal, .newTerminalTab: ["shell", "console", "command line", "zsh", "bash"]
@@ -574,6 +575,7 @@ enum CommandRegistry {
         case .appearanceDark: UserDefaults.standard.set(AppearanceSetting.dark.rawValue, forKey: "appearance")
         case .appearanceLight: UserDefaults.standard.set(AppearanceSetting.light.rawValue, forKey: "appearance")
         case .appearanceSystem: UserDefaults.standard.set(AppearanceSetting.system.rawValue, forKey: "appearance")
+        case .paletteGray: UserDefaults.standard.set(ThemePreset.gray.rawValue, forKey: ThemePreset.storageKey)
         case .paletteObservatory: UserDefaults.standard.set(ThemePreset.observatory.rawValue, forKey: ThemePreset.storageKey)
         case .paletteAbyss: UserDefaults.standard.set(ThemePreset.abyss.rawValue, forKey: ThemePreset.storageKey)
         case .paletteGraphite: UserDefaults.standard.set(ThemePreset.graphite.rawValue, forKey: ThemePreset.storageKey)

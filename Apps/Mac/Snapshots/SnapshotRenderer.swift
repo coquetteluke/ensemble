@@ -240,6 +240,18 @@ enum SnapshotRenderer {
         }
         checkSidePane()
 
+        // The new session page in the centre of the window (it replaced the sheet).
+        let newSessionWindow = WindowState()
+        newSessionWindow.showSidebar = true
+        newSessionWindow.showContextPanel = true
+        newSessionWindow.beginNewSession()
+        for scheme in [ColorScheme.dark, .light] {
+            save("main-window-new-session-\(scheme == .dark ? "dark" : "light")", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: newSessionWindow, rooms: roomSeed.controller, remoteControlOverride: true,
+                         zoomOverride: zoom)
+            }
+        }
+
         // The review pane in the window's right-hand pane, for a session and for a room.
         let reviewWindow = WindowState()
         reviewWindow.showSidebar = true

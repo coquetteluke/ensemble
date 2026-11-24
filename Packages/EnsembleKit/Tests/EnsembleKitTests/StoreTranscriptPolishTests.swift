@@ -217,7 +217,7 @@ import WebKit
         #expect(unescaped == frame)
         #expect(frame.hasPrefix(#"<!doctype html><html><head><meta http-equiv="Content-Security-Policy""#), "the frame repeats the policy first")
         #expect(frame.contains("<body>" + Self.hostile + "</body>"), "the agent's markup is left untouched inside the frame")
-        #expect(frame.contains("--accent: #8274FF"))
+        #expect(frame.contains("--accent: #D6D6D6"))
     }
 
     @Test func attributeEscaping() {

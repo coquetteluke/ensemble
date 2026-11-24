@@ -3,6 +3,7 @@ import SwiftUI
 /// Curated visual themes for Ensemble. Each preset defines coordinated dark and light palettes
 /// built around Ensemble's Constellation identity rather than flat monochrome greys.
 public enum ThemePreset: String, CaseIterable, Identifiable, Sendable {
+    case gray
     case observatory
     case abyss
     case graphite
@@ -14,6 +15,7 @@ public enum ThemePreset: String, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
+        case .gray: "Gray"
         case .observatory: "Observatory"
         case .abyss: "Abyss"
         case .graphite: "Graphite"
@@ -23,6 +25,7 @@ public enum ThemePreset: String, CaseIterable, Identifiable, Sendable {
 
     public var summary: String {
         switch self {
+        case .gray: "Neutral greys with a light grey accent"
         case .observatory: "Deep celestial indigo slate with luminous violet and aurora teal"
         case .abyss: "High-contrast midnight obsidian with aurora teal"
         case .graphite: "Crisp cool studio steel with electric cobalt"
@@ -32,6 +35,7 @@ public enum ThemePreset: String, CaseIterable, Identifiable, Sendable {
 
     public var darkAccentHex: UInt32 {
         switch self {
+        case .gray: 0xD6D6D6
         case .observatory: 0x8274FF
         case .abyss: 0x26CEA8
         case .graphite: 0x5294FF
@@ -41,6 +45,7 @@ public enum ThemePreset: String, CaseIterable, Identifiable, Sendable {
 
     public var darkSurfaceHex: UInt32 {
         switch self {
+        case .gray: 0x1C1C1C
         case .observatory: 0x131825
         case .abyss: 0x0B0E14
         case .graphite: 0x151820
@@ -50,6 +55,7 @@ public enum ThemePreset: String, CaseIterable, Identifiable, Sendable {
 
     public var darkSecondaryHex: UInt32 {
         switch self {
+        case .gray: 0x9A9A9A
         case .observatory: 0x2ED6B3
         case .abyss: 0x8274FF
         case .graphite: 0x9B7BFF
@@ -58,11 +64,11 @@ public enum ThemePreset: String, CaseIterable, Identifiable, Sendable {
     }
 
     public static func saved(_ defaults: UserDefaults = .standard) -> ThemePreset {
-        defaults.string(forKey: storageKey).flatMap(ThemePreset.init(rawValue:)) ?? .observatory
+        defaults.string(forKey: storageKey).flatMap(ThemePreset.init(rawValue:)) ?? .gray
     }
 }
 
-/// Ensemble's colours. Dark Observatory is the default; light Atelier follows the same structure.
+/// Ensemble's colours. Dark Gray is the default; light follows the same structure.
 /// Views read it with `@Environment(\.theme)`; `.ensembleTheme()` picks the palette from the colour scheme and preset.
 public struct Theme: Sendable {
     public var isDark: Bool
@@ -128,11 +134,13 @@ public struct Theme: Sendable {
     public var contextGrey: Color
     public var contextBuffer: Color
 
-    public static let dark = Theme.palette(dark: true, preset: .observatory)
-    public static let light = Theme.palette(dark: false, preset: .observatory)
+    public static let dark = Theme.palette(dark: true, preset: .gray)
+    public static let light = Theme.palette(dark: false, preset: .gray)
 
     public static func palette(dark: Bool, preset: ThemePreset) -> Theme {
         switch (dark, preset) {
+        case (true, .gray): return grayDark
+        case (false, .gray): return grayLight
         case (true, .observatory): return observatoryDark
         case (false, .observatory): return observatoryLight
         case (true, .abyss): return abyssDark
@@ -237,6 +245,73 @@ public struct Theme: Sendable {
         contextGrey: Color(hex: 0x9CA6BF),
         contextBuffer: Color(hex: 0x7A85A0)
     )
+
+    /// Neutral greys (no blue or warm cast) with a light grey accent: the default.
+    private static let grayDark: Theme = {
+        var t = observatoryDark
+        t.canvas = Color(hex: 0x141414)
+        t.sidebar = Color(hex: 0x161616)
+        t.background = Color(hex: 0x1C1C1C)
+        t.panel = Color(hex: 0x181818)
+        t.elevated = Color(hex: 0x262626)
+        t.elevatedHover = Color(hex: 0x2E2E2E)
+        t.codeBackground = Color(hex: 0x151515)
+        t.inlineCodeBackground = Color(hex: 0x2E2E2E)
+        t.userBubble = Color(hex: 0x2A2A2A)
+        t.userBubbleBorder = Color.white.opacity(0.07)
+        t.popover = Color(hex: 0x262626)
+        t.separator = Color(hex: 0x272727)
+        t.border = Color(hex: 0x343434)
+        t.selection = Color(hex: 0x2C2C2C)
+        t.hover = Color(hex: 0x232323)
+        t.track = Color(hex: 0x2E2E2E)
+        t.textPrimary = Color(hex: 0xF2F2F2)
+        t.textSidebar = Color(hex: 0xD4D4D4)
+        t.textSecondary = Color(hex: 0xA0A0A0)
+        t.textTertiary = Color(hex: 0x777777)
+        t.inlineCodeText = Color(hex: 0xE4E4E4)
+        t.accent = Color(hex: 0xD6D6D6)
+        t.accentSecondary = Color(hex: 0x9A9A9A)
+        t.onAccent = Color(hex: 0x161616)
+        t.diffHunkBackground = Color.white.opacity(0.05)
+        t.syntaxComment = Color(hex: 0x6E6E6E)
+        t.contextGrey = Color(hex: 0x959595)
+        t.contextBuffer = Color(hex: 0x5E5E5E)
+        return t
+    }()
+
+    private static let grayLight: Theme = {
+        var t = observatoryLight
+        t.canvas = Color(hex: 0xEDEDED)
+        t.sidebar = Color(hex: 0xF2F2F2)
+        t.background = Color(hex: 0xFBFBFB)
+        t.panel = Color(hex: 0xF6F6F6)
+        t.elevated = Color(hex: 0xFFFFFF)
+        t.elevatedHover = Color(hex: 0xF3F3F3)
+        t.codeBackground = Color(hex: 0xF3F3F3)
+        t.inlineCodeBackground = Color(hex: 0xEBEBEB)
+        t.userBubble = Color(hex: 0xEFEFEF)
+        t.userBubbleBorder = Color.black.opacity(0.06)
+        t.popover = Color(hex: 0xFFFFFF)
+        t.separator = Color(hex: 0xE6E6E6)
+        t.border = Color(hex: 0xDCDCDC)
+        t.selection = Color(hex: 0xE4E4E4)
+        t.hover = Color(hex: 0xEAEAEA)
+        t.track = Color(hex: 0xE0E0E0)
+        t.textPrimary = Color(hex: 0x1C1C1C)
+        t.textSidebar = Color(hex: 0x2E2E2E)
+        t.textSecondary = Color(hex: 0x6B6B6B)
+        t.textTertiary = Color(hex: 0x999999)
+        t.inlineCodeText = Color(hex: 0x333333)
+        t.accent = Color(hex: 0x2B2B2B)
+        t.accentSecondary = Color(hex: 0x6B6B6B)
+        t.onAccent = .white
+        t.diffHunkBackground = Color.black.opacity(0.04)
+        t.syntaxComment = Color(hex: 0x999999)
+        t.contextGrey = Color(hex: 0xA0A0A0)
+        t.contextBuffer = Color(hex: 0x808080)
+        return t
+    }()
 
     private static let abyssDark: Theme = {
         var t = observatoryDark
@@ -470,10 +545,10 @@ private struct ThemeProvider: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.zoom) private var zoom
     @Environment(\.themePresetOverride) private var presetOverride
-    @AppStorage(ThemePreset.storageKey) private var savedPreset = ThemePreset.observatory.rawValue
+    @AppStorage(ThemePreset.storageKey) private var savedPreset = ThemePreset.gray.rawValue
 
     func body(content: Content) -> some View {
-        let preset = presetOverride ?? ThemePreset(rawValue: savedPreset) ?? .observatory
+        let preset = presetOverride ?? ThemePreset(rawValue: savedPreset) ?? .gray
         var theme = Theme.palette(dark: scheme == .dark, preset: preset)
         theme.scale = zoom
         return content

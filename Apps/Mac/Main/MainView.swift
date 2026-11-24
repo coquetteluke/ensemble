@@ -18,6 +18,7 @@ struct MainView: View {
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.openSettings) private var openSettings
+    @State private var isFullScreen = false
 
     static let sidebarWidth: CGFloat = 260
     static let panelWidth: CGFloat = 303
@@ -102,48 +103,26 @@ struct MainView: View {
             if let id, window.route == .session { window.registerTab(.session(id)) }
         }
         .navigationTitle(windowTitle)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                BackgroundToolbarButton(store: store, window: window, rooms: rooms)
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                ReviewToolbarButton(isOpen: window.reviewOpen) { window.toggleReview() }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                BrowserToolbarButton(isOpen: window.browserOpen) { window.toggleBrowser() }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                TerminalToolbarButton(isOpen: window.terminalOpen) { window.toggleTerminal() }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .navigation) {
-                IconButton("sidebar.left", help: window.showSidebar ? "Hide sidebar" : "Show sidebar", size: 28) {
-                    window.toggleSidebar()
-                }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                IconButton("puzzlepiece.extension", help: "Customizations: what each agent loads in this folder", size: 28) {
+        .overlay(alignment: .top) {
+            if !isSnapshot {
+                WindowTopBar(store: store, window: window, rooms: rooms, isFullScreen: isFullScreen) {
                     CustomizationsFocus.shared.show(folder: currentFolder)
                     openSettings()
                 }
+                .ignoresSafeArea()
             }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                IconButton("sidebar.right", help: window.contextPanelVisible ? "Hide context panel (Option-Command-I)" : "Show context panel (Option-Command-I)",
-                           size: 28, active: window.contextPanelVisible) {
-                    window.toggleContextPanel()
-                }
-            }
-            .sharedBackgroundVisibility(.hidden)
         }
+        .background { if !isSnapshot { FullScreenReader(isFullScreen: $isFullScreen) } }
+        // An empty toolbar keeps the traffic lights centred in the top row of a normal window. In full screen the
+        // system draws a toolbar as its own thick strip, so there it is hidden and the row above does the work.
+        .toolbar {
+            ToolbarItem(placement: .navigation) { Color.clear.frame(width: 1, height: 1) }
+                .sharedBackgroundVisibility(.hidden)
+        }
+        .toolbar(isFullScreen ? .hidden : .visible, for: .windowToolbar)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .sheet(isPresented: $window.showNewSession) {
-            NewSessionSheet(store: store, window: window)
-                .ensembleTheme()
+        .onChange(of: window.route) { _, route in
+            if route != .session { window.showNewSession = false }
         }
         .claudeImport(store: store)
         .alert("Something went wrong", isPresented: errorShown, presenting: store.lastError) { _ in
@@ -182,6 +161,8 @@ struct MainView: View {
     /// in place of the context panel).
     private var showsSidePane: Bool {
         guard window.showContextPanel else { return false }
+        // The new session page has no session yet, so no context panel beside it.
+        if window.showNewSession && window.route == .session && window.sidePane == .context { return false }
         return window.route == .session || window.sidePane != .context
     }
 
@@ -322,13 +303,15 @@ struct CenterColumn: View {
                 trailingInset: (window.route == .room || !window.showContextPanel) ? MainView.toolbarButtonsWidth : 0
             )
             // A room draws its own header (title, mode, phase, Pause, Stop, Take over); split panes draw one each.
-            if window.route != .room && !showsSplit { CenterHeader(store: store, window: window) }
+            if window.route != .room && (!showsSplit || window.showNewSession) { CenterHeader(store: store, window: window) }
             if !isSnapshot {
                 AttentionStripView(store: store, window: window, rooms: rooms)
             }
             switch window.route {
             case .session:
-                if showsSplit {
+                if window.showNewSession {
+                    NewSessionPage(store: store, window: window)
+                } else if showsSplit {
                     SplitSessionsView(store: store, window: window)
                 } else if let session = store.selected {
                     ConversationView(store: store, session: session, window: window)
@@ -499,7 +482,11 @@ struct CenterHeader: View {
             }
             switch window.route {
             case .session:
-                if let session = store.selected {
+                if window.showNewSession {
+                    Text("New session")
+                        .font(theme.font(size: 13.5, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                } else if let session = store.selected {
                     if let parentID = session.info.parentID, let parent = store.session(parentID) {
                         Button {
                             window.open(parent.id, store: store)
@@ -580,7 +567,7 @@ struct CenterHeader: View {
                 .buttonStyle(.plain)
                 .help("Exit Zen focus mode (Option-Command-Z)")
             }
-            if window.route == .session, store.selected != nil {
+            if window.route == .session, store.selected != nil, !window.showNewSession {
                 // Room for the window's toolbar button when no pane is open on the right.
                 TranscriptViewModeMenu()
                     .padding(.trailing, window.showContextPanel ? theme.z(14) : MainView.toolbarButtonsWidth)

@@ -94,6 +94,9 @@ final class WindowState {
         set { if let host { host.showNewSession = newValue } else { showNewSessionValue = newValue } }
     }
 
+    /// Bumped each time the new session page is asked for, so an open page reloads its folder and defaults.
+    var newSessionToken = 0
+
     private var newSessionDirectoryValue: String?
     /// Folder to preselect in the new session sheet.
     var newSessionDirectory: String? {
@@ -313,9 +316,13 @@ final class WindowState {
         }
     }
 
+    /// Opens the new session page in the centre of the window (not a sheet), with `directory` preselected.
     func beginNewSession(in directory: String? = nil) {
+        if let host { return host.beginNewSession(in: directory) }
         newSessionDirectory = directory
+        route = .session
         showNewSession = true
+        newSessionToken &+= 1
     }
 
     /// Ensures a tab is registered in the workspace tab strip (keeping at most 14 tabs).
@@ -432,6 +439,7 @@ final class WindowState {
             host.show(sessionID, inPane: paneID, store: store)
             return
         }
+        showNewSession = false
         route = .session
         followSelection(sessionID)
         store.select(sessionID)

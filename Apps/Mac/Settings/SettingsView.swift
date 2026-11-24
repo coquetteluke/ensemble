@@ -164,11 +164,11 @@ struct TrustedFoldersSection: View {
 struct GeneralSettingsView: View {
     let store: SessionStore
     @AppStorage("appearance") private var appearance = AppearanceSetting.dark.rawValue
-    @AppStorage(ThemePreset.storageKey) private var themePresetRaw = ThemePreset.observatory.rawValue
+    @AppStorage(ThemePreset.storageKey) private var themePresetRaw = ThemePreset.gray.rawValue
     @AppStorage("defaultPermissionMode") private var defaultMode = PermissionMode.auto.rawValue
     @Environment(\.theme) private var theme
 
-    private var selectedPreset: ThemePreset { ThemePreset(rawValue: themePresetRaw) ?? .observatory }
+    private var selectedPreset: ThemePreset { ThemePreset(rawValue: themePresetRaw) ?? .gray }
 
     var body: some View {
         Form {

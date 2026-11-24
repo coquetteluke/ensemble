@@ -56,7 +56,8 @@ public struct CompactSwitchStyle: ToggleStyle {
                     Capsule()
                         .fill(configuration.isOn ? theme.accent : theme.track)
                     Circle()
-                        .fill(Color.white)
+                        // On the grey accent a white knob would vanish, so it takes the accent's text colour.
+                        .fill(configuration.isOn ? theme.onAccent : Color.white)
                         .shadow(color: .black.opacity(0.25), radius: theme.z(0.5), y: theme.z(0.5))
                         .padding(theme.z(2))
                 }

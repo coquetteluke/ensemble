@@ -6,11 +6,11 @@ import Testing
     @Test func everyThemePresetProducesDistinctPalettes() {
         let darks = ThemePreset.allCases.map { Theme.palette(dark: true, preset: $0) }
         let lights = ThemePreset.allCases.map { Theme.palette(dark: false, preset: $0) }
-        #expect(darks.count == 4)
-        #expect(lights.count == 4)
+        #expect(darks.count == 5)
+        #expect(lights.count == 5)
         #expect(darks.allSatisfy { $0.isDark })
         #expect(lights.allSatisfy { !$0.isDark })
-        #expect(Set(ThemePreset.allCases.map(\.label)).count == 4)
+        #expect(Set(ThemePreset.allCases.map(\.label)).count == 5)
     }
 
     #if os(macOS)

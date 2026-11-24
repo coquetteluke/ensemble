@@ -4,6 +4,7 @@ Newest first. One line per finished piece; details in commits.
 
 ## 2026-11-24
 
+- Gray is the default theme (neutral greys, light grey accent; the other palettes stay in Settings). New session opens as a page in the main window with the folder, Worktree box, model and mode under the message box, not a sheet. The top row is drawn by the app, so full screen no longer shows a thick toolbar strip with every button in one corner.
 - Constellation Observatory redesign and AI app feature wave: replaced Claude Code warm-grey chrome with floating rounded stages, 4 switchable theme palettes (Observatory, Abyss, Graphite, Rosewood), matching iOS palette, Constellation Launchpad, workspace tabs, Zen focus mode, Bell notification inbox, floating Attention strip, Prompt Library, Option-Return mid-turn steer mode, Session Hub Kanban Board view with J/K/Space/Y/R/E/A triage, Compete (Best-of-N) parallel mode, Blind Debate anonymization + Agreement Map verdicts, live Multi-Agent Lanes, Team Pieces Kanban, Room Templates, Private DMs, Model Scoreboard in Usage, Review pane reviewed flags + Split diff + Unstaged/Staged scopes + hunk discard, and full keyboard shortcuts + unit tests.
 
 ## 2026-11-17
