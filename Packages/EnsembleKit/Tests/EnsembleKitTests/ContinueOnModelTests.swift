@@ -122,6 +122,23 @@ private final class ContinueFakeEngine: RouterFakeEngine, @unchecked Sendable {
         #expect(claude.recordedPrompts(for: session.id).isEmpty)
     }
 
+    @Test func roomAgentSessionIsRefusedWithAReason() async throws {
+        let (router, openCode, claude) = makeRouter()
+        let store = SessionStore(engine: router, threadLinksURL: nil)
+        await store.start()
+        defer { store.stopListening() }
+        let session = try await sessionWithOneTurn(store, openCode)
+        store.sessionAgentIDs[session.id] = [UUID()]
+
+        await store.continueOnModel(haiku, for: session.id)
+
+        #expect(store.lastError == "A room agent uses the model its room picked")
+        #expect(session.info.model == gpt)
+        #expect(store.stagedModel(for: session.id) == nil)
+        #expect(claude.prompts.withLock { $0.isEmpty })
+        #expect(openCode.recordedPrompts(for: session.id) == ["Fix the build"])
+    }
+
     @Test func unknownSessionDoesNothing() async throws {
         let (router, openCode, claude) = makeRouter()
         let store = SessionStore(engine: router, threadLinksURL: nil)
