@@ -897,7 +897,7 @@ public final class SessionStore {
                 threadLinks.upsertLink(updated, forPrimary: primaryID, makeActive: true)
             } else {
                 handoffPrefix = CrossEngineHandoff.appending(
-                    CrossEngineHandoff.gitAndFailureSections(git: gitSnapshot, items: itemsBeforeSwitch),
+                    CrossEngineHandoff.gitAndFailureSections(git: gitSnapshot, items: itemsBeforeSwitch, includeOriginalRequest: true),
                     to: CrossEngineHandoff.build(items: itemsBeforeSwitch, maxChars: CrossEngineHandoff.defaultMaxChars, isDelta: false))
                 let created = try await engine.createSession(
                     directory: session.directory,

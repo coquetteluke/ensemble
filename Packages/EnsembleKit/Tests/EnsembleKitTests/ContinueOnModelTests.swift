@@ -16,10 +16,20 @@ private final class ContinueFakeEngine: RouterFakeEngine, @unchecked Sendable {
         try await super.prompt(sessionID, text: text, files: files)
     }
 
+    enum InterruptBehaviour { case stops, fails, ignored }
+    let interruptBehaviour = Mutex(InterruptBehaviour.stops)
+
     override func interrupt(_ sessionID: String) async throws {
         try await super.interrupt(sessionID)
-        send(.executionEnded(sessionID: sessionID, outcome: "interrupted", error: nil))
-        send(.activity(sessionID: sessionID, .idle))
+        switch interruptBehaviour.withLock({ $0 }) {
+        case .stops:
+            send(.executionEnded(sessionID: sessionID, outcome: "interrupted", error: nil))
+            send(.activity(sessionID: sessionID, .idle))
+        case .fails:
+            throw URLError(.cannotConnectToHost)
+        case .ignored:
+            break
+        }
     }
 }
 
@@ -120,6 +130,68 @@ private final class ContinueFakeEngine: RouterFakeEngine, @unchecked Sendable {
         #expect(openCode.calls.contains("switch:\(session.id):xai/grok-5"))
         #expect(openCode.recordedPrompts(for: session.id) == ["Fix the build", SessionStore.autoContinueText])
         #expect(claude.recordedPrompts(for: session.id).isEmpty)
+    }
+
+    @Test func failedStopSendsNothingAndPutsTheStagedModelBack() async throws {
+        let (router, openCode, claude) = makeRouter()
+        let store = SessionStore(engine: router, threadLinksURL: nil)
+        await store.start()
+        defer { store.stopListening() }
+        let session = try await store.newSession(directory: "/tmp/proj", model: gpt, permissionMode: .ask)
+        await store.send("Fix the build", to: session.id)
+        openCode.interruptBehaviour.withLock { $0 = .fails }
+
+        await store.continueOnModel(haiku, for: session.id)
+
+        #expect(openCode.calls.contains("interrupt:\(session.id)"))
+        #expect(store.lastError?.hasPrefix("Could not stop the agent") == true)
+        #expect(store.stagedModel(for: session.id) == nil)
+        #expect(session.info.model == gpt)
+        #expect(store.queue(for: session.id).isEmpty)
+        #expect(claude.prompts.withLock { $0.isEmpty })
+        #expect(openCode.recordedPrompts(for: session.id) == ["Fix the build"])
+    }
+
+    @Test func turnThatNeverStopsSendsNothing() async throws {
+        let (router, openCode, claude) = makeRouter()
+        let store = SessionStore(engine: router, threadLinksURL: nil)
+        await store.start()
+        defer { store.stopListening() }
+        let session = try await store.newSession(directory: "/tmp/proj", model: gpt, permissionMode: .ask)
+        await store.send("Fix the build", to: session.id)
+        // Picked earlier for the next message; a failed Continue on puts it back.
+        #expect(await store.changeModel(grok, for: session.id) == .stagedForNextMessage(grok))
+        openCode.interruptBehaviour.withLock { $0 = .ignored }
+        let before = SessionStore.continueOnStopTimeout
+        SessionStore.continueOnStopTimeout = .milliseconds(300)
+        defer { SessionStore.continueOnStopTimeout = before }
+
+        await store.continueOnModel(haiku, for: session.id)
+
+        #expect(session.isWorking)
+        #expect(store.lastError == "The agent did not stop, so nothing was sent to Haiku 5.5")
+        #expect(store.stagedModel(for: session.id) == grok)
+        #expect(store.queue(for: session.id).isEmpty)
+        #expect(claude.prompts.withLock { $0.isEmpty })
+        #expect(openCode.recordedPrompts(for: session.id) == ["Fix the build"])
+    }
+
+    @Test func subagentIsRefusedWithAReason() async throws {
+        let (router, openCode, claude) = makeRouter()
+        let store = SessionStore(engine: router, threadLinksURL: nil)
+        store.seed(StoreSeed(sessions: [
+            EngineSession(id: "root", title: "Root", directory: "/tmp/proj", model: gpt),
+            EngineSession(id: "child", parentID: "root", title: "Helper", directory: "/tmp/proj", model: gpt),
+        ]))
+        let child = try #require(store.session("child"))
+        #expect(child.isSubagent)
+
+        await store.continueOnModel(haiku, for: "child")
+
+        #expect(store.lastError == "A subagent uses the model its parent picked")
+        #expect(store.stagedModel(for: "child") == nil)
+        #expect(openCode.prompts.withLock { $0.isEmpty })
+        #expect(claude.prompts.withLock { $0.isEmpty })
     }
 
     @Test func roomAgentSessionIsRefusedWithAReason() async throws {
