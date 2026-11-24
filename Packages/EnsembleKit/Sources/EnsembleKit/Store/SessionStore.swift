@@ -896,9 +896,13 @@ public final class SessionStore {
                 updated.lastHandedOffItemID = lastAnchorID
                 threadLinks.upsertLink(updated, forPrimary: primaryID, makeActive: true)
             } else {
+                let transcript = CrossEngineHandoff.build(items: itemsBeforeSwitch, maxChars: CrossEngineHandoff.defaultMaxChars, isDelta: false)
+                // The first prompt is pinned only when the transcript part had to drop it with the other early turns.
+                let droppedEarlyTurns = transcript.contains("(Earlier turns omitted to fit context budget)")
                 handoffPrefix = CrossEngineHandoff.appending(
-                    CrossEngineHandoff.gitAndFailureSections(git: gitSnapshot, items: itemsBeforeSwitch, includeOriginalRequest: true),
-                    to: CrossEngineHandoff.build(items: itemsBeforeSwitch, maxChars: CrossEngineHandoff.defaultMaxChars, isDelta: false))
+                    CrossEngineHandoff.gitAndFailureSections(git: gitSnapshot, items: itemsBeforeSwitch,
+                                                             includeOriginalRequest: droppedEarlyTurns),
+                    to: transcript)
                 let created = try await engine.createSession(
                     directory: session.directory,
                     model: targetModel,

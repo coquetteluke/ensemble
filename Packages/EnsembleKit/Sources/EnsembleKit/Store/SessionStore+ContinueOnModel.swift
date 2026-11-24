@@ -54,6 +54,10 @@ extension SessionStore {
             }
             // Let the stopped turn's last events land first, so they cannot mark the new turn idle.
             try? await Task.sleep(for: Self.queueSettleDelay)
+            guard byID[primaryID] === session, !session.isWorking else {
+                giveUp("The agent started again, so nothing was sent to \(modelName(model))")
+                return
+            }
         }
         await send(Self.autoContinueText, to: targetID)
     }
