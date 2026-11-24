@@ -215,7 +215,10 @@ struct EnsembleApp: App {
         Window("Pair iPhone", id: "pair-iphone") {
             Group {
                 if let remote = app.remote {
-                    RemoteControlSettingsView(controller: remote)
+                    ScrollView {
+                        RemoteControlSettingsView(controller: remote)
+                            .padding(24)
+                    }
                 } else {
                     EngineStatusView(status: app.status, retry: app.retry)
                 }
@@ -225,21 +228,7 @@ struct EnsembleApp: App {
             .environment(\.zoom, CGFloat(Zoom.clamped(zoom)))
             .preferredColorScheme(colorScheme)
         }
-        .defaultSize(width: 560, height: 640)
-
-        Settings {
-            Group {
-                if let store = app.store {
-                    SettingsView(store: store, remote: app.remote)
-                } else {
-                    EngineStatusView(status: app.status, retry: app.retry)
-                        .frame(width: 520, height: 320)
-                }
-            }
-            .ensembleTheme()
-            .preferredColorScheme(colorScheme)
-            .environment(power)
-        }
+        .defaultSize(width: 520, height: 600)
     }
 }
 
@@ -293,12 +282,23 @@ struct EnsembleCommands: Commands {
         // Nothing to print; this also frees Shift-Command-P (Page Setup) for the command palette.
         CommandGroup(replacing: .printItem) {}
 
+        // Settings is a page in the main window, not a separate window.
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings...") { window.openSettings() }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(app.store == nil)
+        }
+
         CommandGroup(replacing: .newItem) {
             Button("New Session") { window.beginNewSession() }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(app.store == nil)
             Button("New Room") { app.rooms?.beginNewRoom() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(app.rooms == nil)
+            Button("New Compete Room") { app.rooms?.beginNewRoom(template: .compete) }
+                .disabled(app.rooms == nil)
+            Button("New Blind Debate") { app.rooms?.beginNewRoom(template: .blindDebate) }
                 .disabled(app.rooms == nil)
             Divider()
             Button("Import Claude Sessions...") { if let store = app.store { ClaudeImportCenter.shared.show(store: store) } }
@@ -312,6 +312,42 @@ struct EnsembleCommands: Commands {
             Button("Stop") { if let store = app.store { Task { await store.stop() } } }
                 .keyboardShortcut(.escape, modifiers: [])
                 .disabled(window.route != .session || !(app.store?.selected?.isWorking ?? false))
+            Button("Prompt Library") { window.showPromptLibrary.toggle() }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(window.route != .session || app.store?.selected == nil)
+            Divider()
+            Button("Jump to Next Waiting Agent") {
+                if let store = app.store { window.jumpToNextNeedsYou(store: store, rooms: app.rooms) }
+            }
+            .keyboardShortcut("j", modifiers: .option)
+            .disabled(app.store == nil)
+            Button("Session Hub") { window.route = .hub }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(app.store == nil)
+            Button("Usage & Scoreboard") { window.route = .usage }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+                .disabled(app.store == nil)
+            Divider()
+            Button("Next Tab") {
+                if let store = app.store { window.selectAdjacentTab(1, store: store, rooms: app.rooms) }
+            }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .disabled(window.openTabs.count < 2)
+            Button("Previous Tab") {
+                if let store = app.store { window.selectAdjacentTab(-1, store: store, rooms: app.rooms) }
+            }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .disabled(window.openTabs.count < 2)
+            Button("Close Tab") {
+                if let store = app.store { window.closeCurrentTab(store: store, rooms: app.rooms) }
+            }
+            .keyboardShortcut("w", modifiers: [.command, .option])
+            .disabled(window.openTabs.isEmpty)
+            Button("Reopen Closed Tab") {
+                if let store = app.store { window.reopenLastClosedTab(store: store, rooms: app.rooms) }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(window.closedTabs.isEmpty)
             Divider()
             Button("Next Session") { if let store = app.store { window.openNeighbourSession(1, store: store) } }
                 .appShortcut(.nextSession)
@@ -340,6 +376,8 @@ struct EnsembleCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .control])
             Button(window.contextPanelVisible ? "Hide Context Panel" : "Show Context Panel") { window.toggleContextPanel() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+            Button(window.isZenMode ? "Exit Zen Focus Mode" : "Enter Zen Focus Mode") { window.toggleZenMode() }
+                .keyboardShortcut("z", modifiers: [.command, .option])
             ReviewMenuCommand(isOpen: window.reviewOpen, isAvailable: reviewAvailable) { window.toggleReview() }
             BrowserMenuCommand(isOpen: window.browserOpen) { window.toggleBrowser() }
             TerminalMenuCommand(isOpen: window.terminalOpen, isAvailable: app.store != nil) { window.toggleTerminal() }

@@ -270,8 +270,9 @@ public final class RoomEngine {
 
     /// The user talks to the room. `@name` or `@all` at the start (or `agentIDs`) picks the receivers;
     /// otherwise it goes to everyone. With no run going and no receivers named, it starts a run.
-    /// The user's words go to agents with `prompt`. While the room is paused they wait for resume.
-    public func send(_ text: String, to agentIDs: [UUID] = []) async {
+    /// When `isPrivate` is true and a single agent is addressed, the message goes directly to that agent
+    /// without sharing it with other agents' sessions.
+    public func send(_ text: String, to agentIDs: [UUID] = [], isPrivate: Bool = false) async {
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         var targets = agentIDs.filter { agent($0) != nil }
@@ -281,14 +282,15 @@ public final class RoomEngine {
             guard !body.isEmpty else { return }
         }
         let named = !targets.isEmpty
-        if !named && [.idle, .finished, .stopped].contains(state.phase) {
+        if !named && !isPrivate && [.idle, .finished, .stopped].contains(state.phase) {
             await startRun(task: body, mode: state.spec.mode, fromUser: true)
             return
         }
         if !named { targets = agents.map(\.id) }
-        let everyone = Set(targets) == Set(agents.map(\.id))
+        let privateMessage = isPrivate && targets.count == 1
+        let everyone = !privateMessage && Set(targets) == Set(agents.map(\.id))
         notifyUserTurn()
-        post(BoardMessage(from: .user, to: everyone ? [] : targets, kind: .chat, text: body))
+        post(BoardMessage(from: .user, to: everyone ? [] : targets, kind: .chat, text: body, isPrivate: privateMessage))
         resetRelayBudget()
         for target in targets {
             guard isActive(target) else {
@@ -300,7 +302,8 @@ public final class RoomEngine {
                 duty = .solo
                 if state.phase != .working { update { $0.phase = .working } }
             }
-            await deliver(target, OutgoingMessage(channel: .prompt, text: body, duty: duty))
+            let payload = privateMessage ? "[Room private message from the user, only to you] \(body)" : body
+            await deliver(target, OutgoingMessage(channel: .prompt, text: payload, duty: duty))
         }
     }
 
@@ -438,6 +441,7 @@ public final class RoomEngine {
             $0.plan = nil
             $0.assignments = []
             $0.roundTable = nil
+            $0.compete = nil
             $0.pendingDecision = nil
             $0.duties = [:]
             $0.outbox = [:]
@@ -471,6 +475,7 @@ public final class RoomEngine {
         case .team: await startTeam(task: task)
         case .debate: await startDebate(question: task)
         case .roundTable: await startRoundTable(task: task)
+        case .compete: await startCompete(task: task)
         }
     }
 
@@ -622,7 +627,7 @@ public final class RoomEngine {
         switch purpose {
         case .plan: .plan
         case .work, .resolveConflict, .build, .summary: .update
-        case .review, .roundTableReview, .goalCheck: .review
+        case .review, .roundTableReview, .compare, .goalCheck: .review
         case .argue: .argument
         case .verdict: .verdict
         case .propose, .chat, .solo: parsed.boardText.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") ? .question : .chat
@@ -881,7 +886,7 @@ public final class RoomEngine {
         case .review: return reply.reviewVerdict != nil
         case .roundTableReview: return reply.takeover || reply.reviewVerdict != nil
         case .verdict: return !(reply.verdict ?? "").isEmpty
-        case .summary, .argue, .propose, .build: return hasText
+        case .summary, .argue, .propose, .build, .compare: return hasText
         case .goalCheck: return GoalVerdictParser.parse(text) != .malformed
         }
     }
@@ -911,7 +916,12 @@ public final class RoomEngine {
         case .chat: break
         case .solo: await soloReplied(id)
         case .plan: await planReady(lead: id, parsed: parsed, text: text)
-        case .work: await pieceDone(id)
+        case .work:
+            if state.runMode == .compete {
+                await competePieceDone(id, text: text)
+            } else {
+                await pieceDone(id)
+            }
         case .review(let author): await reviewDone(reviewer: id, author: author, parsed: parsed)
         case .resolveConflict: await conflictResolved()
         case .summary: await teamFinished()
@@ -920,6 +930,7 @@ public final class RoomEngine {
         case .propose(let round): await proposed(id, round: round, parsed: parsed, text: text)
         case .build: await built(id, parsed: parsed, text: text)
         case .roundTableReview: await roundTableReviewed(id, parsed: parsed)
+        case .compare: await competeCompared(text: text)
         case .goalCheck: await goalChecked(id, text: text)
         }
     }
@@ -1128,6 +1139,8 @@ public final class RoomEngine {
             await debateContinueWithout(id, openDuties: openDuties)
         case .roundTable:
             await roundTableContinueWithout(id, openDuties: openDuties)
+        case .compete:
+            await competeContinueWithout(id, openDuties: openDuties)
         }
     }
 

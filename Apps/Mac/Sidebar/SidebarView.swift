@@ -10,10 +10,11 @@ struct SidebarView: View {
     @Bindable var window: WindowState
     /// Rooms; nil before the app has made the controller.
     var rooms: RoomsController?
+    /// Search / palette / shortcuts controller for quick buttons in the sidebar.
+    var search: SearchCenter?
     /// Snapshots pass a fixed grouping; the app uses the saved choice.
     var groupingOverride: SidebarGrouping?
     @Environment(\.theme) private var theme
-    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @Environment(\.isSnapshot) private var isSnapshot
     /// Snapshots inject their own; the app uses `AttentionCenter.shared`.
@@ -52,12 +53,40 @@ struct SidebarView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             // Title bar area: traffic lights and the sidebar toolbar button live here.
-            Color.clear.frame(height: 52)
+            Color.clear.frame(height: 46)
 
-            VStack(spacing: theme.z(1)) {
-                SidebarNavRow(symbol: "plus", title: "New session", accentIcon: true, shortcut: "\u{2318}N") {
+            // Ensemble brand bar with Constellation emblem, Notification Inbox bell, and command palette trigger.
+            HStack(spacing: theme.z(8)) {
+                ConstellationMark(size: 20, badge: true)
+                Text("Ensemble")
+                    .font(theme.font(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Spacer(minLength: theme.z(4))
+                NotificationBellButton(store: store, window: window, rooms: rooms)
+                if let search {
+                    IconButton("command", help: "Command palette (Shift-Command-P)", size: 24) {
+                        search.show(.palette)
+                    }
+                }
+            }
+            .padding(.horizontal, theme.z(14))
+            .padding(.bottom, theme.z(10))
+
+            // Dual Quick-Launch: start a solo session or gather a multi-agent room in one click.
+            HStack(spacing: theme.z(6)) {
+                SidebarQuickAction(symbol: "plus", title: "Session", tint: theme.accent, filled: true, help: "New session (Command-N)") {
                     window.beginNewSession()
                 }
+                if let rooms {
+                    SidebarQuickAction(symbol: "person.3", title: "Room", tint: theme.accentSecondary, filled: false, help: "New room (Shift-Command-N)") {
+                        rooms.beginNewRoom()
+                    }
+                }
+            }
+            .padding(.horizontal, theme.z(10))
+            .padding(.bottom, theme.z(10))
+
+            VStack(spacing: theme.z(1)) {
                 // The Hub's Needs you count: open prompts, plans and questions, failed turns and closing questions,
                 // and rooms waiting on a decision (room agents' sessions count inside their room).
                 SidebarNavRow(symbol: "square.grid.2x2", title: "Session Hub", selected: window.route == .hub,
@@ -67,6 +96,9 @@ struct SidebarView: View {
                 SidebarNavRow(symbol: "clock", title: "Scheduled", selected: window.route == .scheduled,
                               trailing: (ScheduleCenter.shared.scheduler?.activeTaskCount).flatMap { $0 > 0 ? "\($0)" : nil }) {
                     window.route = .scheduled
+                }
+                SidebarNavRow(symbol: "chart.bar", title: "Usage", selected: window.route == .usage) {
+                    window.route = .usage
                 }
             }
             .padding(.horizontal, theme.z(8))
@@ -90,7 +122,7 @@ struct SidebarView: View {
                     }
                 }
                 .padding(.horizontal, theme.z(10))
-                .padding(.top, theme.z(12))
+                .padding(.top, theme.z(10))
                 .padding(.bottom, theme.z(4))
 
             AdaptiveScroll(.vertical) {
@@ -121,10 +153,11 @@ struct SidebarView: View {
             }
             .frame(maxHeight: .infinity, alignment: .top)
 
-            HLine()
+            HLine(color: theme.separator.opacity(0.6))
+                .padding(.horizontal, theme.z(10))
             footer
         }
-        .background(theme.sidebar)
+        .background(theme.canvas)
         .background {
             if !isSnapshot { AttentionWindowReader { attention.registerMainWindow($0) } }
         }
@@ -334,6 +367,8 @@ struct SidebarView: View {
                 }
             }
             .contextMenu { rowMenu(session, entry: entry) }
+            // Drag onto the conversation to open it beside what is on screen (split view).
+            .onDrag { SessionDrag.provider(for: session.id) }
         }
     }
 
@@ -390,42 +425,62 @@ struct SidebarView: View {
     // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: theme.z(6)) {
+        HStack(spacing: theme.z(4)) {
             Button {
-                openSettings()
+                if window.route == .settings { window.closeSettings() } else { window.openSettings() }
             } label: {
-                HStack(spacing: theme.z(9)) {
+                HStack(spacing: theme.z(7)) {
                     Image(systemName: "gearshape")
                         .font(theme.font(size: 13))
                         .foregroundStyle(theme.textSecondary)
-                        .frame(width: theme.z(18))
                     Text("Settings")
-                        .font(theme.font(size: 13))
+                        .font(theme.font(size: 12.5))
                         .foregroundStyle(theme.textSidebar)
                         .lineLimit(1)
                         .fixedSize()
                 }
                 .padding(.horizontal, theme.z(8))
-                .frame(height: theme.z(30))
+                .frame(height: theme.z(28))
             }
             .buttonStyle(RowButtonStyle(cornerRadius: theme.z(7)))
+            .fixedSize()
             .help("Settings (Command-,)")
             .layoutPriority(1)
 
+            if let search {
+                IconButton("keyboard", help: "Keyboard shortcuts (Command-/)", size: 26) {
+                    search.show(.shortcuts)
+                }
+            }
+
             Spacer(minLength: theme.z(4))
 
-            HStack(spacing: theme.z(6)) {
-                StatusDot(engineColor, size: 6)
-                Text(engineLabel)
-                    .font(theme.font(size: 11.5))
-                    .foregroundStyle(theme.textTertiary)
-                    .lineLimit(1)
+            // Settings never gets cut; the engine pill drops its words before it would be.
+            ViewThatFits(in: .horizontal) {
+                enginePill(showsLabel: true)
+                enginePill(showsLabel: false)
             }
             .help(store.isPreview ? "Using built-in sample data. No engine is connected." : "OpenCode engine")
-            .padding(.trailing, theme.z(6))
         }
         .padding(.horizontal, theme.z(8))
         .padding(.vertical, theme.z(8))
+    }
+
+    private func enginePill(showsLabel: Bool) -> some View {
+        HStack(spacing: theme.z(5)) {
+            StatusDot(engineColor, size: 6)
+            if showsLabel {
+                Text(engineLabel)
+                    .font(theme.font(size: 11, weight: .medium))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, theme.z(showsLabel ? 8 : 7))
+        .frame(height: theme.z(22))
+        .background(Capsule().fill(theme.elevated.opacity(theme.isDark ? 0.85 : 0.9)))
+        .overlay(Capsule().strokeBorder(theme.border.opacity(0.6)))
     }
 
     private var engineLabel: String {
@@ -448,7 +503,46 @@ struct SidebarView: View {
     }
 }
 
-/// New session, Session Hub and Scheduled rows.
+/// Compact split quick-launch button at the top of the sidebar (Session / Room).
+struct SidebarQuickAction: View {
+    let symbol: String
+    let title: String
+    let tint: Color
+    var filled: Bool
+    let help: String
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: theme.z(5)) {
+                Image(systemName: symbol)
+                    .font(theme.font(size: 11, weight: .semibold))
+                Text(title)
+                    .font(theme.font(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(filled ? theme.onAccent : theme.textPrimary)
+            .frame(maxWidth: .infinity)
+            .frame(height: theme.z(30))
+            .background(
+                RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
+                    .fill(filled ? tint.opacity(hovering ? 0.92 : 1) : (hovering ? theme.elevatedHover : theme.elevated))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
+                    .strokeBorder(filled ? Color.white.opacity(theme.isDark ? 0.16 : 0.2) : tint.opacity(hovering ? 0.55 : 0.35), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
+/// New session, Session Hub, Scheduled and Usage rows.
 struct SidebarNavRow: View {
     let symbol: String
     let title: String
@@ -499,7 +593,7 @@ struct SidebarNavRow: View {
             .padding(.horizontal, theme.z(8))
             .frame(height: theme.z(30))
         }
-        .buttonStyle(RowButtonStyle(selected: selected, cornerRadius: theme.z(7)))
+        .buttonStyle(RowButtonStyle(selected: selected, cornerRadius: theme.z(7), accentBar: true))
         .onHover { hovering = $0 }
     }
 }
@@ -569,7 +663,7 @@ struct SessionRow: View {
             .padding(.trailing, theme.z(10))
             .frame(height: theme.z(30))
         }
-        .buttonStyle(RowButtonStyle(selected: selected, cornerRadius: theme.z(7)))
+        .buttonStyle(RowButtonStyle(selected: selected, cornerRadius: theme.z(7), accentBar: true))
         .onHover { hovering = $0 }
         .help(Format.abbreviatedPath(session.directory))
         .accessibilityLabel(accessibilityText)

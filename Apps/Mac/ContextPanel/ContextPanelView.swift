@@ -644,7 +644,7 @@ struct ContextBar: View {
 struct PanelSeparator: View {
     @Environment(\.theme) private var theme
     var body: some View {
-        Rectangle().fill(theme.isDark ? Color(hex: 0x252525) : theme.separator).frame(height: 1)
+        Rectangle().fill(theme.separator).frame(height: 1)
     }
 }
 

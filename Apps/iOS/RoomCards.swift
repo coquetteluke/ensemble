@@ -175,6 +175,7 @@ enum RoomText {
         case .takeover: "arrow.left.arrow.right"
         case .judge, .verdict: "scalemass"
         case .mergeConflict: "arrow.triangle.merge"
+        case .pickWinner: "trophy"
         case .other: "questionmark.circle"
         }
     }

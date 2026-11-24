@@ -454,7 +454,23 @@ extension RoomEngine {
 
     /// The user resolved a merge conflict themselves.
     public func resolveMergeConflict() async {
-        guard case .mergeConflict(let agentID, _)? = state.pendingDecision, let i = assignmentIndex(agentID) else { return }
+        guard case .mergeConflict(let agentID, _)? = state.pendingDecision else { return }
+        if state.runMode == .compete, var compete = state.compete,
+           let winIndex = compete.attempts.firstIndex(where: { $0.agentID == agentID }) {
+            compete.attempts[winIndex].status = .merged
+            for idx in compete.attempts.indices where idx != winIndex {
+                compete.attempts[idx].status = .dropped
+            }
+            compete.chosenWinnerID = agentID
+            update {
+                $0.pendingDecision = nil
+                $0.compete = compete
+                $0.phase = .finished
+            }
+            notice("Merged \(name(agentID))'s winning branch into \(state.git?.baseBranch ?? "the base branch").")
+            return
+        }
+        guard let i = assignmentIndex(agentID) else { return }
         update {
             $0.pendingDecision = nil
             $0.assignments[i].status = .merged

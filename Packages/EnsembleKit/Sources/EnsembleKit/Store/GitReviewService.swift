@@ -176,6 +176,39 @@ public struct GitReviewService: Sendable {
         return await attachStageInfo(files, root: root)
     }
 
+    /// Only staged (`staged: true`, HEAD vs index) or only unstaged (`staged: false`, index vs worktree) diffs.
+    public func diffWorkingTree(root: String, staged: Bool) async throws -> [ReviewFileDiff] {
+        let baseArgs = ["diff"] + Self.diffFlags + (staged ? ["--cached"] : []) + ["-M"]
+        let numstat = await runner.run(baseArgs + ["--numstat", "-z", "--"], in: root)
+        guard numstat.succeeded else { throw GitError(command: "diff --numstat", output: numstat.stderr, status: numstat.status) }
+        let patch = await runner.run(baseArgs + ["--"], in: root)
+        guard patch.succeeded else { throw GitError(command: "diff", output: patch.stderr, status: patch.status) }
+        let pairs = GitDiffParsing.pair(GitDiffParsing.numstat(numstat.stdout), GitDiffParsing.fileChunks(patch.text))
+        var files = pairs.map { entry, chunk in
+            ReviewFileDiff(root: root, path: entry.path, oldPath: entry.oldPath,
+                           kind: entry.oldPath != nil ? .renamed : GitDiffParsing.changeKind(chunk),
+                           additions: entry.additions, deletions: entry.deletions, isBinary: entry.isBinary,
+                           patch: entry.isBinary ? "" : chunk, stage: staged ? .staged : .unstaged)
+        }
+        if !staged {
+            // Also include untracked files so the Unstaged scope shows new files too.
+            let states = await stageStates(root)
+            let tracked = Set(files.map(\.path))
+            for (path, entry) in states.sorted(by: { $0.key < $1.key }) where entry.untracked && !tracked.contains(path) {
+                let full = (root as NSString).appendingPathComponent(path)
+                let diffOut = await runner.run(["diff"] + Self.diffFlags + ["--no-index", "/dev/null", full], in: root)
+                // `git diff --no-index` returns exit status 1 when files differ, which is expected.
+                let chunk = diffOut.text
+                let stats = Format.diffStats(chunk)
+                let isBinary = chunk.contains("Binary files ")
+                files.append(ReviewFileDiff(root: root, path: path, kind: .added,
+                                            additions: isBinary ? 0 : stats.additions, deletions: 0,
+                                            isBinary: isBinary, patch: isBinary ? "" : chunk, stage: .untracked))
+            }
+        }
+        return await attachStageInfo(files, root: root)
+    }
+
     // MARK: Changing the index and the work tree
 
     /// Stages every change to the file (new, changed, deleted or renamed).
@@ -218,6 +251,18 @@ public struct GitReviewService: Sendable {
         var args = ["apply", "--cached", "--whitespace=nowarn", "--recount"]
         if action.kind == .unstage { args.append("--reverse") }
         try await checked(args + [temp], in: root, label: "apply --cached")
+    }
+
+    /// Reverses one unstaged hunk directly in the work tree, discarding only that hunk.
+    public func discardHunk(_ action: ReviewHunkAction, root: String) async throws {
+        try requireTrusted(root)
+        guard action.kind == .stage else {
+            throw GitError(command: "discard hunk", output: "Unstage the hunk before discarding it.", status: 1)
+        }
+        let temp = (NSTemporaryDirectory() as NSString).appendingPathComponent("ensemble-discard-hunk-\(UUID().uuidString).patch")
+        try action.patch.write(toFile: temp, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: temp) }
+        try await checked(["apply", "--reverse", "--whitespace=nowarn", "--recount", temp], in: root, label: "apply --reverse")
     }
 
     /// Puts the file back to the last commit, staged and unstaged changes alike. A file the last commit does

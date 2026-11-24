@@ -75,7 +75,7 @@ struct FileViewerPane: View {
     let base: String
     let onClose: () -> Void
     /// Space left for the title bar (the panel toggle sits there).
-    var topInset: CGFloat = 52
+    var topInset: CGFloat = 46
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var content: FileViewerContent?
@@ -84,7 +84,7 @@ struct FileViewerPane: View {
     static let width: CGFloat = 520
 
     /// Snapshots pass the content in, since they cannot wait for the load.
-    init(link: FileLink, base: String, onClose: @escaping () -> Void, topInset: CGFloat = 52, content: FileViewerContent? = nil) {
+    init(link: FileLink, base: String, onClose: @escaping () -> Void, topInset: CGFloat = 46, content: FileViewerContent? = nil) {
         self.link = link
         self.base = base
         self.onClose = onClose

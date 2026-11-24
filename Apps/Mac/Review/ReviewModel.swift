@@ -47,6 +47,14 @@ final class ReviewModel {
     private(set) var loadError: String?
     var collapsed: Set<String> = []
     var showAllFiles = false
+    /// Files the user has marked as reviewed (automatically collapses them).
+    var reviewedFiles: Set<String> = []
+    /// Hide files already marked reviewed to focus only on remaining diffs.
+    var hideReviewed = false
+    /// Render diffs side-by-side instead of unified.
+    var splitDiff = false
+    /// File currently jumped to with `[` / `]`.
+    var focusedFileID: String?
 
     private(set) var comments: [ReviewComment] = []
     var draft: ReviewCommentDraft?
@@ -98,6 +106,32 @@ final class ReviewModel {
     // MARK: Derived
 
     var files: [ReviewFileDiff] { result?.files ?? [] }
+    var visibleFiles: [ReviewFileDiff] {
+        hideReviewed ? files.filter { !reviewedFiles.contains($0.id) } : files
+    }
+    var reviewedCount: Int {
+        files.filter { reviewedFiles.contains($0.id) }.count
+    }
+
+    func toggleReviewed(_ file: ReviewFileDiff) {
+        if reviewedFiles.contains(file.id) {
+            reviewedFiles.remove(file.id)
+            collapsed.remove(file.id)
+        } else {
+            reviewedFiles.insert(file.id)
+            collapsed.insert(file.id)
+        }
+    }
+
+    func adjacentFileID(delta: Int) -> String? {
+        let list = visibleFiles
+        guard !list.isEmpty else { return nil }
+        guard let current = focusedFileID, let idx = list.firstIndex(where: { $0.id == current }) else {
+            return delta >= 0 ? list.first?.id : list.last?.id
+        }
+        let next = (idx + delta + list.count) % list.count
+        return list[next].id
+    }
     var isGit: Bool { result?.isGit ?? false }
     /// The repository folder to trust before git can run here, when it is not trusted.
     var untrustedFolder: String? { result?.untrustedFolder }
@@ -224,6 +258,10 @@ final class ReviewModel {
 
     func applyHunk(_ action: ReviewHunkAction, in file: ReviewFileDiff) async {
         await run(file) { try await $0.apply(action, root: file.root) }
+    }
+
+    func discardHunk(_ action: ReviewHunkAction, in file: ReviewFileDiff) async {
+        await run(file) { try await $0.discardHunk(action, root: file.root) }
     }
 
     /// Trusts the repository folder, so git runs in it from now on, and reloads.

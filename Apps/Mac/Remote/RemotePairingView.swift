@@ -385,7 +385,7 @@ struct RemoteControlSettingsView: View {
                     .foregroundStyle(theme.textTertiary)
             }
         }
-        .formStyle(.grouped)
+        .settingsControls()
         .zoomedForm()
         .onChange(of: controller.port) {
             portText = String(controller.port)

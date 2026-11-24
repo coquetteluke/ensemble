@@ -26,6 +26,7 @@ struct NewRoomDraft {
     var lead: Lead = .user
     var permissionMode: PermissionMode = .auto
     var debateRounds = 3
+    var blindDebate = false
 
     static let maxAgents = 6
     static let minAgents = 2
@@ -67,7 +68,8 @@ struct NewRoomDraft {
         if case .agent(let id) = lead, list.contains(where: { $0.id == id }) { leadID = id }
         if mode == .solo { leadID = agents.first?.id }
         return RoomSpec(title: title.trimmingCharacters(in: .whitespaces), directory: directory, agents: agents, mode: mode,
-                        leadAgentID: leadID, permissionMode: permissionMode, debateRounds: debateRounds)
+                        leadAgentID: leadID, permissionMode: permissionMode, debateRounds: debateRounds,
+                        blindDebate: mode == .debate ? blindDebate : false)
     }
 
     /// True when the user should lead (Team and Round table fall back to the first agent otherwise).
@@ -107,6 +109,7 @@ struct NewRoomSheet: View {
     @State private var creating = false
     @State private var error: String?
     @State private var triedCreate = false
+    @State private var selectedTemplate: RoomTemplate?
     private let prefilled: Bool
 
     init(controller: RoomsController, recentFolders: [String] = [], draft: NewRoomDraft? = nil, onCreated: @escaping (UUID) -> Void = { _ in }) {
@@ -119,12 +122,19 @@ struct NewRoomSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(0)) {
-            Text("New room")
-                .font(theme.font(size: 15, weight: .semibold))
-                .foregroundStyle(theme.textPrimary)
-                .padding(.bottom, theme.z(18))
+            HStack(alignment: .firstTextBaseline) {
+                Text("New room")
+                    .font(theme.font(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Spacer()
+                Text("Multi-agent workspace")
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textTertiary)
+            }
+            .padding(.bottom, theme.z(14))
 
-            VStack(alignment: .leading, spacing: theme.z(18)) {
+            VStack(alignment: .leading, spacing: theme.z(16)) {
+                templateStrip
                 titleAndFolder
                 modePicker
                 agentList
@@ -135,10 +145,19 @@ struct NewRoomSheet: View {
                 Text(message)
                     .font(theme.font(size: 12))
                     .foregroundStyle(theme.danger)
-                    .padding(.top, theme.z(14))
+                    .padding(.top, theme.z(12))
             }
 
-            HStack(spacing: theme.z(8)) {
+            HStack(spacing: theme.z(10)) {
+                HStack(spacing: theme.z(6)) {
+                    Image(systemName: "chart.bar")
+                        .font(theme.font(size: 11))
+                        .foregroundStyle(theme.accentSecondary)
+                    Text(costEstimateLine)
+                        .font(theme.font(size: 11.5).monospacedDigit())
+                        .foregroundStyle(theme.textTertiary)
+                }
+                .help("Rough API spend for one typical run. Subscription plan models draw from your plan quota instead.")
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .buttonStyle(SecondaryButtonStyle())
@@ -148,7 +167,7 @@ struct NewRoomSheet: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(creating)
             }
-            .padding(.top, theme.z(20))
+            .padding(.top, theme.z(18))
         }
         .padding(theme.z(22))
         .frame(width: theme.z(680))
@@ -162,6 +181,40 @@ struct NewRoomSheet: View {
     }
 
     // MARK: Sections
+
+    private var templateStrip: some View {
+        VStack(alignment: .leading, spacing: theme.z(6)) {
+            label("Templates")
+            HStack(spacing: theme.z(6)) {
+                ForEach(RoomTemplate.allCases) { template in
+                    let active = selectedTemplate == template
+                    Button { apply(template) } label: {
+                        HStack(spacing: theme.z(5)) {
+                            Image(systemName: template.symbol)
+                                .font(theme.font(size: 11, weight: .medium))
+                                .foregroundStyle(active ? theme.accent : theme.textSecondary)
+                            Text(template.title)
+                                .font(theme.font(size: 12, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                        }
+                        .padding(.horizontal, theme.z(10))
+                        .frame(height: theme.z(26))
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                                .fill(active ? theme.accent.opacity(0.14) : theme.elevated)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                                .strokeBorder(active ? theme.accent.opacity(0.65) : theme.border, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
 
     private var titleAndFolder: some View {
         HStack(alignment: .top, spacing: theme.z(14)) {
@@ -211,12 +264,20 @@ struct NewRoomSheet: View {
     }
 
     private var modePicker: some View {
-        VStack(alignment: .leading, spacing: theme.z(8)) {
+        let topRow = Array(RoomMode.sheetOrder.prefix(3))
+        let bottomRow = Array(RoomMode.sheetOrder.dropFirst(3))
+        return VStack(alignment: .leading, spacing: theme.z(8)) {
             label("Mode")
             VStack(spacing: theme.z(8)) {
-                ForEach([Array(RoomMode.sheetOrder.prefix(2)), Array(RoomMode.sheetOrder.suffix(2))], id: \.self) { row in
+                HStack(spacing: theme.z(8)) {
+                    ForEach(topRow, id: \.self) { mode in
+                        ModeCard(mode: mode, selected: draft.mode == mode) { select(mode) }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                if !bottomRow.isEmpty {
                     HStack(spacing: theme.z(8)) {
-                        ForEach(row, id: \.self) { mode in
+                        ForEach(bottomRow, id: \.self) { mode in
                             ModeCard(mode: mode, selected: draft.mode == mode) { select(mode) }
                         }
                     }
@@ -250,10 +311,10 @@ struct NewRoomSheet: View {
             }
             HStack(spacing: theme.z(8)) {
                 columnLabel("").frame(width: theme.z(22))
-                columnLabel("Name").frame(width: theme.z(104), alignment: .leading)
-                columnLabel("Model").frame(width: theme.z(168), alignment: .leading)
+                columnLabel("Name").frame(width: theme.z(94), alignment: .leading)
+                columnLabel("Model").frame(width: theme.z(150), alignment: .leading)
                 columnLabel("Role").frame(maxWidth: .infinity, alignment: .leading)
-                columnLabel("Spending cap").frame(width: theme.z(92), alignment: .leading)
+                columnLabel("Spending cap").frame(width: theme.z(86), alignment: .leading)
                 Color.clear.frame(width: theme.z(20), height: theme.z(1))
             }
             VStack(spacing: theme.z(6)) {
@@ -270,10 +331,11 @@ struct NewRoomSheet: View {
     }
 
     private var options: some View {
-        HStack(alignment: .top, spacing: theme.z(22)) {
+        let usesJudge = draft.mode == .debate || draft.mode == .compete
+        return HStack(alignment: .top, spacing: theme.z(20)) {
             if draft.mode != .solo {
                 VStack(alignment: .leading, spacing: theme.z(8)) {
-                    label(draft.mode == .debate ? "Judge" : "Lead")
+                    label(usesJudge ? "Judge" : "Lead")
                     ChoiceChip(title: leadTitle, dotHex: leadDot, options: leadOptions, selection: draft.lead) { draft.lead = $0 }
                 }
             }
@@ -293,6 +355,30 @@ struct NewRoomSheet: View {
                     label("Rounds")
                     RoundStepper(value: $draft.debateRounds, range: 1...6)
                 }
+                VStack(alignment: .leading, spacing: theme.z(8)) {
+                    label("Blind judging")
+                    Button {
+                        draft.blindDebate.toggle()
+                    } label: {
+                        HStack(spacing: theme.z(6)) {
+                            Image(systemName: draft.blindDebate ? "eye.slash.fill" : "eye")
+                                .font(theme.font(size: 11.5))
+                                .foregroundStyle(draft.blindDebate ? theme.accent : theme.textSecondary)
+                            Text(draft.blindDebate ? "Hidden until verdict" : "Show models")
+                                .font(theme.font(size: 12.5))
+                                .foregroundStyle(draft.blindDebate ? theme.textPrimary : theme.textSecondary)
+                        }
+                        .padding(.horizontal, theme.z(10))
+                        .frame(height: theme.z(28))
+                        .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                            .fill(draft.blindDebate ? theme.accent.opacity(0.14) : theme.elevated))
+                        .overlay(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                            .strokeBorder(draft.blindDebate ? theme.accent.opacity(0.6) : theme.border, lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Anonymize agents as Response A, B, C so arguments are judged without model bias")
+                }
             }
             Spacer(minLength: 0)
         }
@@ -301,17 +387,19 @@ struct NewRoomSheet: View {
     // MARK: Lead
 
     private var leadOptions: [(value: NewRoomDraft.Lead, title: String, detail: String?, dotHex: String?, enabled: Bool)] {
+        let usesJudge = draft.mode == .debate || draft.mode == .compete
         var out: [(NewRoomDraft.Lead, String, String?, String?, Bool)] = draft.agents.map { agent in
             (.agent(agent.id), agent.name.isEmpty ? "Unnamed agent" : agent.name, nil, agent.colorHex, true)
         }
-        out.append((.user, draft.mode == .debate ? "You judge" : "You lead", nil, nil, true))
+        out.append((.user, usesJudge ? "You judge" : "You lead", nil, nil, true))
         return out
     }
 
     private var leadTitle: String {
+        let usesJudge = draft.mode == .debate || draft.mode == .compete
         switch draft.lead {
-        case .user: draft.mode == .debate ? "You judge" : "You lead"
-        case .agent(let id): draft.agents.first { $0.id == id }?.name ?? "You lead"
+        case .user: return usesJudge ? "You judge" : "You lead"
+        case .agent(let id): return draft.agents.first { $0.id == id }?.name ?? (usesJudge ? "You judge" : "You lead")
         }
     }
 
@@ -343,15 +431,70 @@ struct NewRoomSheet: View {
             .foregroundStyle(theme.textTertiary)
     }
 
+    private var costEstimateLine: String {
+        let count = max(1, draft.activeAgents.count)
+        let perAgentLow: Double
+        let perAgentHigh: Double
+        switch draft.mode {
+        case .solo:
+            perAgentLow = 0.08; perAgentHigh = 0.30
+        case .debate:
+            let rounds = Double(max(1, draft.debateRounds))
+            perAgentLow = 0.04 * rounds; perAgentHigh = 0.14 * rounds
+        case .team:
+            perAgentLow = 0.18; perAgentHigh = 0.65
+        case .compete:
+            perAgentLow = 0.20; perAgentHigh = 0.70
+        case .roundTable:
+            perAgentLow = 0.15; perAgentHigh = 0.55
+        }
+        let low = perAgentLow * Double(count)
+        let high = perAgentHigh * Double(count)
+        return String(format: "Est. API run: ~$%.2f to $%.2f (%d %@)", low, high, count, count == 1 ? "agent" : "agents")
+    }
+
     private func fillDefaults() {
         guard !prefilled, draft.agents.isEmpty else { return }
         draft.directory = controller.newRoomDirectory ?? folders.first ?? ""
+        if let template = controller.newRoomTemplate {
+            controller.newRoomTemplate = nil
+            apply(template)
+            return
+        }
         let available = models.filter(\.available)
         for i in 0..<2 {
             let model = available.isEmpty ? nil : available[min(i, available.count - 1)]
             draft.agents.append(newAgent(model: model))
         }
         if let first = draft.agents.first { draft.lead = .agent(first.id) }
+    }
+
+    private func apply(_ template: RoomTemplate) {
+        selectedTemplate = template
+        draft.mode = template.mode
+        draft.blindDebate = template.blindDebate
+        draft.debateRounds = template.debateRounds
+        if draft.title.trimmingCharacters(in: .whitespaces).isEmpty || RoomTemplate.allCases.contains(where: { $0.title == draft.title }) {
+            draft.title = template.title
+        }
+        let available = models.filter(\.available)
+        var usedColors: [String] = []
+        draft.agents = template.agentRoles.enumerated().map { idx, spec in
+            let model = available.isEmpty ? nil : available[idx % available.count]
+            let hex = RoomPalette.next(after: usedColors)
+            usedColors.append(hex)
+            return NewRoomDraft.Agent(
+                name: spec.name,
+                modelID: model?.ref.description ?? "",
+                role: spec.role,
+                colorHex: hex
+            )
+        }
+        if template.mode == .debate || template.mode == .compete {
+            draft.lead = .user
+        } else if let first = draft.agents.first {
+            draft.lead = .agent(first.id)
+        }
     }
 
     private func newAgent(model: ModelInfo?) -> NewRoomDraft.Agent {
@@ -481,6 +624,16 @@ private struct AgentDraftRow: View {
     let onRemove: () -> Void
     @Environment(\.theme) private var theme
     @State private var choosingColor = false
+    @State private var choosingRole = false
+
+    private static let rolePresets: [(title: String, detail: String)] = [
+        ("Architect", "Design clean interfaces and split the work"),
+        ("Builder", "Write clean, well-tested implementation"),
+        ("Reviewer", "Audit diffs for bugs, edge cases, and regressions"),
+        ("Security", "Check for injection, leaks, auth, and race bugs"),
+        ("Devil's advocate", "Challenge every assumption and propose alternatives"),
+        ("Researcher", "Trace the codebase and verify assumptions against facts")
+    ]
 
     var body: some View {
         HStack(spacing: theme.z(8)) {
@@ -512,18 +665,58 @@ private struct AgentDraftRow: View {
             }
 
             InputField("Name", text: $agent.name, height: 28)
-                .frame(width: theme.z(104))
+                .frame(width: theme.z(94))
 
-            ChoiceChip(title: modelTitle, maxWidth: 124, options: modelOptions, selection: agent.modelID) { id in
+            ChoiceChip(title: modelTitle, maxWidth: 112, options: modelOptions, selection: agent.modelID) { id in
                 agent.modelID = id
             }
-            .frame(width: theme.z(168), alignment: .leading)
+            .frame(width: theme.z(150), alignment: .leading)
 
-            InputField("What this agent does", text: $agent.role, height: 28)
-                .frame(maxWidth: .infinity)
+            HStack(spacing: theme.z(4)) {
+                InputField("What this agent does", text: $agent.role, height: 28)
+                    .frame(maxWidth: .infinity)
+                Button { choosingRole.toggle() } label: {
+                    Image(systemName: "sparkles")
+                        .font(theme.font(size: 10.5))
+                        .foregroundStyle(theme.textTertiary)
+                        .frame(width: theme.z(24), height: theme.z(28))
+                        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(theme.elevated))
+                        .overlay(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).strokeBorder(theme.border))
+                }
+                .buttonStyle(.plain)
+                .help("Pick a role preset")
+                .popover(isPresented: $choosingRole, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: theme.z(2)) {
+                        ForEach(Self.rolePresets, id: \.title) { preset in
+                            Button {
+                                agent.role = preset.detail
+                                choosingRole = false
+                            } label: {
+                                VStack(alignment: .leading, spacing: theme.z(1)) {
+                                    Text(preset.title)
+                                        .font(theme.font(size: 12.5, weight: .medium))
+                                        .foregroundStyle(theme.textPrimary)
+                                    Text(preset.detail)
+                                        .font(theme.font(size: 11))
+                                        .foregroundStyle(theme.textTertiary)
+                                }
+                                .padding(.horizontal, theme.z(8))
+                                .padding(.vertical, theme.z(5))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(RowButtonStyle(cornerRadius: theme.z(6)))
+                        }
+                    }
+                    .padding(theme.z(6))
+                    .frame(width: theme.z(220))
+                    .background(theme.popover)
+                    .ensembleTheme()
+                }
+            }
+            .frame(maxWidth: .infinity)
 
             InputField("No cap", text: $agent.cap, icon: "dollarsign", height: 28)
-                .frame(width: theme.z(92))
+                .frame(width: theme.z(86))
                 .help("Stop this agent when it has spent this many dollars")
 
             Button(action: onRemove) {

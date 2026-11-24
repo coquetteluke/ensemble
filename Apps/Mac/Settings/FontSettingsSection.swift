@@ -23,12 +23,8 @@ struct FontSettingsSection: View {
 
     var body: some View {
         Section {
-            Picker("Font for", selection: $role) {
-                ForEach(FontRole.allCases) { role in
-                    Text(role.title).tag(role)
-                }
-            }
-            .pickerStyle(.segmented)
+            SettingsPicker("Font for", selection: $role,
+                           options: FontRole.allCases.map { SettingsOption(value: $0, title: $0.title) })
             ForEach(store.choices) { font in
                 FontRow(
                     font: font,

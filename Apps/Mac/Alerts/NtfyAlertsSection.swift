@@ -33,21 +33,28 @@ struct NtfyAlertsSection: View {
         Section {
             Toggle("Send alerts through ntfy", isOn: $center.enabled)
             if center.enabled {
-                TextField("Server", text: $server, prompt: Text(verbatim: "https://ntfy.sh"))
-                    .textContentType(.URL)
-                    .autocorrectionDisabled()
+                LabeledContent {
+                    InputField("https://ntfy.sh", text: $server)
+                        .frame(maxWidth: theme.z(320))
+                } label: {
+                    Text("Server")
+                }
                 LabeledContent {
                     HStack(spacing: theme.z(8)) {
-                        TextField("Topic", text: $topic, prompt: Text("Letters, numbers, - and _"))
-                            .labelsHidden()
-                            .autocorrectionDisabled()
+                        InputField("Letters, numbers, - and _", text: $topic)
+                            .frame(maxWidth: theme.z(220))
                         Button("Random topic") { topic = NtfyAlertCenter.randomTopic() }
                             .help("Fills in a random topic nobody can guess")
                     }
                 } label: {
                     Text("Topic")
                 }
-                SecureField("Access token", text: $token, prompt: Text("Optional"))
+                LabeledContent {
+                    InputField("Optional", text: $token, secure: true)
+                        .frame(maxWidth: theme.z(320))
+                } label: {
+                    Text("Access token")
+                }
                 Toggle(isOn: $center.hideTitles) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Hide session titles")

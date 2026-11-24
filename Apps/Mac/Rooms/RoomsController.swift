@@ -32,6 +32,8 @@ final class RoomsController {
     var showNewRoom = false
     /// Folder to preselect in the new room sheet.
     var newRoomDirectory: String?
+    /// Optional preset template to prefill in the new room sheet.
+    var newRoomTemplate: RoomTemplate?
     var lastError: String?
 
     /// Snapshot rendering: fixed agent activity and streaming text, by agent id.
@@ -194,8 +196,9 @@ final class RoomsController {
         if let roomID { _ = engine(for: roomID) }
     }
 
-    func beginNewRoom(in directory: String? = nil) {
+    func beginNewRoom(in directory: String? = nil, template: RoomTemplate? = nil) {
         newRoomDirectory = directory
+        newRoomTemplate = template
         showNewRoom = true
     }
 

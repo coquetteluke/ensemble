@@ -277,13 +277,16 @@ final class AttentionCenter {
             let id = event.sessionID
             let alerted = alerts(event) && shouldAlert(id)
             defer { eventObserver?(event, alerted) }
+            let title = (tracker.snapshot(id) ?? snapshots.first { $0.id == id })?.title ?? "Session"
             // The same alert to the phone through ntfy, when the user set that up (Settings > Alerts).
-            if alerted { NtfyAlertCenter.shared.forward(event, title: (tracker.snapshot(id) ?? snapshots.first { $0.id == id })?.title) }
+            if alerted { NtfyAlertCenter.shared.forward(event, title: title) }
             switch event {
             case .needsYou(_, let request):
                 marks.setCompleted(id, false)
                 guard alerted else { continue }
-                notify(id, identifier: "needs-\(request.id)", state: "Needs you", body: SessionAttentionText.ask(request))
+                let body = SessionAttentionText.ask(request)
+                NotificationInbox.shared.record(event: event, title: title, detail: body)
+                notify(id, identifier: "needs-\(request.id)", state: "Needs you", body: body)
                 if AttentionSettings.needsYouSound { sound = AttentionSettings.needsYouSoundName }
 
             case .promptClosed(_, let requestID):
@@ -298,6 +301,7 @@ final class AttentionCenter {
                 guard alerted else { continue }
                 marks.setUnread(id, true)
                 let body = store.lastAgentText(id).map { SessionAttentionText.excerpt($0) } ?? ""
+                NotificationInbox.shared.record(event: event, title: title, detail: body.isEmpty ? "Finished" : body)
                 notify(id, identifier: "done-\(id)", state: "Finished", body: body)
                 if AttentionSettings.finishedSound, sound == nil { sound = AttentionSettings.finishedSoundName }
 
@@ -305,6 +309,7 @@ final class AttentionCenter {
                 guard alerted else { continue }
                 marks.setUnread(id, true)
                 let body = store.lastErrorText(id).map { SessionAttentionText.excerpt($0) } ?? ""
+                NotificationInbox.shared.record(event: event, title: title, detail: body.isEmpty ? "Turn failed" : body)
                 notify(id, identifier: "failed-\(id)", state: "Failed", body: body)
                 if AttentionSettings.needsYouSound { sound = AttentionSettings.needsYouSoundName }
             }

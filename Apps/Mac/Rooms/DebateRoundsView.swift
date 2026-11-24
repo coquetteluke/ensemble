@@ -28,19 +28,20 @@ struct DebateRoundsView: View {
                     }
                 }
                 if state.phase == .judging, let judge = debate.judgeID.flatMap({ engine.agent($0) }) {
+                    let judgeAlias = debate.isMasked ? debate.alias(for: judge.id) : nil
                     if let text = controller.liveText(of: judge.id, in: engine) {
-                        LiveAgentRow(agent: judge, text: text, models: models)
+                        LiveAgentRow(agent: judge, text: text, models: models, blindAlias: judgeAlias)
                     } else {
                         HStack(spacing: theme.z(8)) {
-                            Spinner(size: 11, color: Color(hexString: judge.colorHex))
-                            Text("\(judge.name) is writing the verdict")
+                            Spinner(size: 11, color: judgeAlias != nil ? theme.accent : Color(hexString: judge.colorHex))
+                            Text("\(judgeAlias ?? judge.name) is writing the verdict")
                                 .font(theme.font(size: 12.5))
                                 .foregroundStyle(theme.textSecondary)
                         }
                     }
                 }
                 if let verdict = debate.verdict, state.phase != .verdict {
-                    VerdictCard(engine: engine, verdict: verdict, actionable: false)
+                    VerdictCard(engine: engine, verdict: verdict, models: models, actionable: false)
                 }
             } else {
                 Text("No debate yet. Ask the room a question.")
@@ -52,19 +53,24 @@ struct DebateRoundsView: View {
 
     private func roundRow(_ round: Int, debate: DebateState, phase: RoomPhase) -> some View {
         let current = round == debate.round && phase == .debating
-        let rows = chunks(engine.agents, size: 3)
+        let ordered = debate.isMasked
+            ? engine.agents.sorted { debate.alias(for: $0.id) < debate.alias(for: $1.id) }
+            : engine.agents
+        let rows = chunks(ordered, size: 3)
         return VStack(alignment: .leading, spacing: theme.z(10)) {
             HStack(spacing: theme.z(8)) {
                 Text("Round \(round)")
                     .font(theme.font(size: 13, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
                 if current { RoomTag(text: "In progress", color: theme.accent) }
+                if debate.isMasked { RoomTag(text: "Blind", color: theme.accentSecondary) }
                 Spacer(minLength: 0)
             }
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(alignment: .top, spacing: theme.z(10)) {
                     ForEach(row) { agent in
                         ArgumentCard(agent: agent,
+                                     blindAlias: debate.isMasked ? debate.alias(for: agent.id) : nil,
                                      text: debate.arguments(inRound: round).last { $0.agentID == agent.id }?.text,
                                      live: current ? controller.liveText(of: agent.id, in: engine) : nil,
                                      pending: current,
@@ -84,6 +90,7 @@ struct DebateRoundsView: View {
 /// One agent's argument in one round.
 private struct ArgumentCard: View {
     let agent: AgentSpec
+    var blindAlias: String?
     let text: String?
     let live: String?
     let pending: Bool
@@ -91,10 +98,10 @@ private struct ArgumentCard: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        let color = Color(hexString: agent.colorHex)
+        let color = blindAlias != nil ? theme.accent : Color(hexString: agent.colorHex)
         VStack(alignment: .leading, spacing: theme.z(8)) {
             HStack(spacing: theme.z(6)) {
-                AgentHeader(agent: agent, models: models)
+                AgentHeader(agent: agent, models: models, blindAlias: blindAlias)
                 Spacer(minLength: 0)
                 if text == nil && pending { Spinner(size: 10, color: color) }
             }

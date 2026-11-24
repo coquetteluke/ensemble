@@ -113,6 +113,21 @@ extension SessionStore {
         return message
     }
 
+    /// Sends a message right now while the agent works (Option-Return in the composer): steers into the running
+    /// turn when the engine allows it, otherwise stops and sends immediately. When idle, sends normally.
+    public func steerNow(_ text: String, files: [URL] = [], in sessionID: String) async {
+        guard let session = byID[sessionID] else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !files.isEmpty else { return }
+        if !session.isWorking {
+            await send(trimmed, files: files, to: sessionID)
+            return
+        }
+        let message = QueuedMessage(text: trimmed, files: files)
+        queues[sessionID, default: []].append(message)
+        await sendNow(message.id, in: sessionID)
+    }
+
     /// Sends one held message now. While the agent works it joins the running turn when the engine allows that
     /// (the agent reads it after the tool calls in flight); otherwise the turn is stopped and the message sent.
     public func sendNow(_ messageID: UUID, in sessionID: String) async {

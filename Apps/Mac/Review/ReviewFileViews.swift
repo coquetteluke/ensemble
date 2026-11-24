@@ -4,6 +4,7 @@ import EnsembleKit
 /// The list of changed files at the top of the pane. Clicking a file jumps to its diff.
 struct ReviewFileList: View {
     @Bindable var model: ReviewModel
+    var onStep: ((Int) -> Void)?
     let open: (ReviewFileDiff) -> Void
     @Environment(\.theme) private var theme
 
@@ -12,12 +13,40 @@ struct ReviewFileList: View {
     var body: some View {
         let files = model.files
         let shown = model.showAllFiles ? files : Array(files.prefix(Self.collapsedCount))
+        let reviewed = model.reviewedCount
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: theme.z(8)) {
                 Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed")
                     .font(theme.font(size: 12, weight: .medium))
                     .foregroundStyle(theme.textSecondary)
+                if reviewed > 0 {
+                    HStack(spacing: theme.z(3)) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(theme.font(size: 9.5))
+                        Text("\(reviewed)/\(files.count) reviewed")
+                            .font(theme.font(size: 11, weight: .medium).monospacedDigit())
+                    }
+                    .foregroundStyle(theme.accentSecondary)
+                    .padding(.horizontal, theme.z(6))
+                    .frame(height: theme.z(18))
+                    .background(Capsule().fill(theme.accentSecondary.opacity(0.13)))
+                }
                 Spacer(minLength: 0)
+                if reviewed > 0 {
+                    Button(model.hideReviewed ? "Show reviewed" : "Hide reviewed") {
+                        model.hideReviewed.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .font(theme.font(size: 11.5, weight: .medium))
+                    .foregroundStyle(model.hideReviewed ? theme.accent : theme.textTertiary)
+                    .help("Hide files you have already marked reviewed")
+                }
+                if let onStep, model.visibleFiles.count > 1 {
+                    HStack(spacing: theme.z(2)) {
+                        IconButton("chevron.up", help: "Previous file ([)", size: 20) { onStep(-1) }
+                        IconButton("chevron.down", help: "Next file (])", size: 20) { onStep(1) }
+                    }
+                }
                 if model.isGit, !model.uncommittedFiles.isEmpty {
                     if model.stagedFiles.count == model.uncommittedFiles.count {
                         smallButton("Unstage all") { Task { await model.unstageAll() } }
@@ -78,6 +107,12 @@ struct ReviewFileRow: View {
                 ReviewAgentChip(agent: agent)
             }
             ReviewKindTag(file: file)
+            if model.reviewedFiles.contains(file.id) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(theme.font(size: 11))
+                    .foregroundStyle(theme.accentSecondary)
+                    .help("Marked reviewed")
+            }
             if hovering, file.stage.hasUncommittedChanges, model.isGit {
                 IconButton("arrow.uturn.backward", help: "Discard changes to \(file.fileName)", size: 20) {
                     model.confirmDiscard(file)
@@ -276,6 +311,29 @@ struct ReviewFileSection: View {
                 ReviewAgentChip(agent: agent)
             }
             ReviewKindTag(file: file)
+            let isReviewed = model.reviewedFiles.contains(file.id)
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    model.toggleReviewed(file)
+                }
+            } label: {
+                HStack(spacing: theme.z(4)) {
+                    Image(systemName: isReviewed ? "checkmark.circle.fill" : "circle")
+                        .font(theme.font(size: 10.5, weight: .medium))
+                    Text(isReviewed ? "Reviewed" : "Mark reviewed")
+                        .font(theme.font(size: 11, weight: .medium))
+                }
+                .foregroundStyle(isReviewed ? theme.accentSecondary : theme.textTertiary)
+                .padding(.horizontal, theme.z(7))
+                .frame(height: theme.z(21))
+                .background(RoundedRectangle(cornerRadius: theme.z(5.5), style: .continuous)
+                    .fill(isReviewed ? theme.accentSecondary.opacity(0.14) : (hovering ? theme.hover : .clear)))
+                .overlay(RoundedRectangle(cornerRadius: theme.z(5.5), style: .continuous)
+                    .strokeBorder(isReviewed ? theme.accentSecondary.opacity(0.4) : theme.border.opacity(hovering ? 0.8 : 0)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isReviewed ? "Mark as unreviewed and expand" : "Mark reviewed and collapse")
             if file.stage.hasUncommittedChanges, model.isGit {
                 IconButton("arrow.uturn.backward", help: "Discard changes to \(file.fileName)", size: 22) {
                     model.confirmDiscard(file)
@@ -309,7 +367,7 @@ struct ReviewFileSection: View {
 
     private var options: DiffDisplayOptions {
         DiffDisplayOptions(wrapLines: true, showGaps: file.fromGit, newLineCount: model.lineCounts[file.id], maxLines: 400,
-                           hoveredLine: isSnapshot ? snapshotHoveredLine : nil)
+                           hoveredLine: isSnapshot ? snapshotHoveredLine : nil, splitView: model.splitDiff)
     }
 
     /// Snapshots draw the gutter button on the first added line without a comment.
@@ -364,7 +422,7 @@ struct ReviewFileSection: View {
     }
 }
 
-/// "Stage hunk" or "Unstage hunk" at the end of a hunk header.
+/// "Stage hunk" / "Discard" or "Unstage hunk" at the end of a hunk header.
 struct ReviewHunkButton: View {
     @Bindable var model: ReviewModel
     let file: ReviewFileDiff
@@ -372,13 +430,25 @@ struct ReviewHunkButton: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        Button(action.kind == .stage ? "Stage hunk" : "Unstage hunk") {
-            Task { await model.applyHunk(action, in: file) }
+        HStack(spacing: theme.z(10)) {
+            if action.kind == .stage {
+                Button("Discard") {
+                    Task { await model.discardHunk(action, in: file) }
+                }
+                .buttonStyle(.plain)
+                .font(theme.font(size: 11, weight: .medium))
+                .foregroundStyle(theme.danger.opacity(0.9))
+                .disabled(model.busyFiles.contains(file.id))
+                .help("Undo only this unstaged hunk in the working tree")
+            }
+            Button(action.kind == .stage ? "Stage hunk" : "Unstage hunk") {
+                Task { await model.applyHunk(action, in: file) }
+            }
+            .buttonStyle(.plain)
+            .font(theme.font(size: 11, weight: .medium))
+            .foregroundStyle(action.kind == .stage ? theme.accent : theme.textSecondary)
+            .disabled(model.busyFiles.contains(file.id))
+            .help(action.kind == .stage ? "Stage only this hunk" : "Take only this hunk out of the index")
         }
-        .buttonStyle(.plain)
-        .font(theme.font(size: 11, weight: .medium))
-        .foregroundStyle(action.kind == .stage ? theme.accent : theme.textSecondary)
-        .disabled(model.busyFiles.contains(file.id))
-        .help(action.kind == .stage ? "Stage only this hunk" : "Take only this hunk out of the index")
     }
 }

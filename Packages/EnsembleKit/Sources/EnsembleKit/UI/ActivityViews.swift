@@ -231,6 +231,72 @@ public struct ConstellationSpinner: View {
     }
 }
 
+/// Crisp static Constellation emblem matching Ensemble's app icon (four linked stars: pearl, teal, amber, rose).
+/// Used in the sidebar brand header and the Launchpad empty state.
+public struct ConstellationMark: View {
+    var size: CGFloat
+    var badge: Bool
+    @Environment(\.theme) private var theme
+
+    public init(size: CGFloat = 18, badge: Bool = false) {
+        self.size = size
+        self.badge = badge
+    }
+
+    public var body: some View {
+        let side = theme.z(size)
+        Canvas { context, canvas in
+            let s = min(canvas.width, canvas.height)
+            let pad = s * (badge ? 0.18 : 0.10)
+            let span = s - pad * 2
+            let pts = ConstellationSpinner.stars.map { CGPoint(x: pad + $0.x * span, y: pad + $0.y * span) }
+            let lineColor = theme.isDark ? Color(hex: 0xA294FF) : theme.accent
+            let lineWidth = max(0.9, s * 0.055)
+            for link in ConstellationSpinner.links {
+                var path = Path()
+                path.move(to: pts[link.from])
+                path.addLine(to: pts[link.to])
+                context.stroke(path, with: .color(lineColor.opacity(theme.isDark ? 0.55 : 0.48)),
+                               style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            }
+            let colors: [Color] = [
+                theme.isDark ? Color(hex: 0xF6F6FE) : theme.accent,
+                Color(hex: 0x2ED6B3),
+                Color(hex: 0xF5AE3B),
+                Color(hex: 0xF266A7),
+            ]
+            let r = max(1.4, s * (badge ? 0.095 : 0.115))
+            for (i, pt) in pts.enumerated() {
+                let halo = r * 1.65
+                context.fill(Path(ellipseIn: CGRect(x: pt.x - halo, y: pt.y - halo, width: halo * 2, height: halo * 2)),
+                             with: .color(colors[i].opacity(theme.isDark ? 0.22 : 0.18)))
+                context.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+                             with: .color(colors[i]))
+            }
+        }
+        .frame(width: side, height: side)
+        .background {
+            if badge {
+                RoundedRectangle(cornerRadius: side * 0.28, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: theme.isDark
+                                ? [Color(hex: 0x2F2B6A), Color(hex: 0x16143A)]
+                                : [Color(hex: 0xECEBFF), Color(hex: 0xDDE2FA)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: side * 0.28, style: .continuous)
+                            .strokeBorder(theme.accent.opacity(theme.isDark ? 0.45 : 0.3), lineWidth: 1)
+                    )
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// At the end of the transcript while the agent works: dots, what it is doing now, elapsed time.
 /// Clicking shows the steps of the current turn.
 public struct WorkingRow: View {

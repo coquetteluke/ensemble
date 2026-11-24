@@ -147,7 +147,7 @@ struct RoomSidebarRow: View {
             .padding(.trailing, theme.z(10))
             .frame(height: theme.z(30))
         }
-        .buttonStyle(RowButtonStyle(selected: selected, cornerRadius: theme.z(7)))
+        .buttonStyle(RowButtonStyle(selected: selected, cornerRadius: theme.z(7), accentBar: true))
         .onHover { hovering = $0 }
         .help(helpText)
         .accessibilityLabel(accessibilityText)

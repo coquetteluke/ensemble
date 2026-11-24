@@ -216,6 +216,7 @@ private struct RoomCardHeader: View {
         case .team: "person.3"
         case .debate: "bubble.left.and.bubble.right"
         case .roundTable: "circle.hexagongrid"
+        case .compete: "trophy"
         }
     }
 }

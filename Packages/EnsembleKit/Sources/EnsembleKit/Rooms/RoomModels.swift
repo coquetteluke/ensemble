@@ -33,9 +33,11 @@ public struct BoardMessage: Codable, Hashable, Sendable, Identifiable {
     public var round: Int?
     public var text: String
     public var date: Date
+    /// True when the user sent this directly to one agent without sharing it to other agents' sessions.
+    public var isPrivate: Bool
 
     public init(id: UUID = UUID(), from: BoardSender, to: [UUID] = [], kind: BoardMessageKind,
-                round: Int? = nil, text: String, date: Date = Date()) {
+                round: Int? = nil, text: String, date: Date = Date(), isPrivate: Bool = false) {
         self.id = id
         self.from = from
         self.to = to
@@ -43,6 +45,23 @@ public struct BoardMessage: Codable, Hashable, Sendable, Identifiable {
         self.round = round
         self.text = text
         self.date = date
+        self.isPrivate = isPrivate
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, from, to, kind, round, text, date, isPrivate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        from = try c.decode(BoardSender.self, forKey: .from)
+        to = try c.decodeIfPresent([UUID].self, forKey: .to) ?? []
+        kind = try c.decode(BoardMessageKind.self, forKey: .kind)
+        round = try c.decodeIfPresent(Int.self, forKey: .round)
+        text = try c.decode(String.self, forKey: .text)
+        date = try c.decode(Date.self, forKey: .date)
+        isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
     }
 }
 
@@ -72,6 +91,8 @@ public enum RoomPhase: String, Codable, Hashable, Sendable, CaseIterable {
     case discussing
     /// Round table: one agent builds, the others review each step.
     case building
+    /// Compete: the judge compares all completed attempts and recommends a winner.
+    case comparing
     /// Goal mode: the run is done and an agent checks whether the room's goal is met.
     case checkingGoal
     case finished
@@ -90,6 +111,7 @@ public enum RoomPhase: String, Codable, Hashable, Sendable, CaseIterable {
         case .verdict: "Verdict ready"
         case .discussing: "Discussing"
         case .building: "Building"
+        case .comparing: "Comparing attempts"
         case .checkingGoal: "Checking the goal"
         case .finished: "Finished"
         case .stopped: "Stopped"
@@ -99,7 +121,7 @@ public enum RoomPhase: String, Codable, Hashable, Sendable, CaseIterable {
     /// True while the engine is driving agents.
     public var isRunning: Bool {
         switch self {
-        case .planning, .working, .merging, .summarizing, .debating, .judging, .discussing, .building, .checkingGoal: true
+        case .planning, .working, .merging, .summarizing, .debating, .judging, .discussing, .building, .comparing, .checkingGoal: true
         default: false
         }
     }
@@ -197,19 +219,191 @@ public struct DebateState: Codable, Hashable, Sendable {
     /// `nil` means the user judges.
     public var judgeID: UUID?
     public var verdict: String?
+    /// When true, arguments and judging anonymize agents as Response A, B, C until revealed.
+    public var blind: Bool
+    /// Stable anonymized alias per agent ("Response A", "Response B", ...).
+    public var blindLabels: [UUID: String]
+    /// True once the user reveals which model wrote each blind response.
+    public var revealed: Bool
 
     public init(question: String, round: Int = 1, totalRounds: Int = 3, arguments: [DebateArgument] = [],
-                judgeID: UUID? = nil, verdict: String? = nil) {
+                judgeID: UUID? = nil, verdict: String? = nil, blind: Bool = false,
+                blindLabels: [UUID: String] = [:], revealed: Bool = false) {
         self.question = question
         self.round = round
         self.totalRounds = totalRounds
         self.arguments = arguments
         self.judgeID = judgeID
         self.verdict = verdict
+        self.blind = blind
+        self.blindLabels = blindLabels
+        self.revealed = revealed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case question, round, totalRounds, arguments, judgeID, verdict, blind, blindLabels, revealed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        question = try c.decode(String.self, forKey: .question)
+        round = try c.decodeIfPresent(Int.self, forKey: .round) ?? 1
+        totalRounds = try c.decodeIfPresent(Int.self, forKey: .totalRounds) ?? 3
+        arguments = try c.decodeIfPresent([DebateArgument].self, forKey: .arguments) ?? []
+        judgeID = try c.decodeIfPresent(UUID.self, forKey: .judgeID)
+        verdict = try c.decodeIfPresent(String.self, forKey: .verdict)
+        blind = try c.decodeIfPresent(Bool.self, forKey: .blind) ?? false
+        blindLabels = try c.decodeIfPresent([UUID: String].self, forKey: .blindLabels) ?? [:]
+        revealed = try c.decodeIfPresent(Bool.self, forKey: .revealed) ?? false
     }
 
     public func arguments(inRound round: Int) -> [DebateArgument] {
         arguments.filter { $0.round == round }
+    }
+
+    /// Whether identities should stay masked right now.
+    public var isMasked: Bool { blind && !revealed }
+
+    /// Anonymous label for an agent ("Response A"), falling back to a letter if missing.
+    public func alias(for agentID: UUID) -> String {
+        blindLabels[agentID] ?? "Response"
+    }
+}
+
+/// Structured sections parsed out of a debate verdict for the Agreement Map card.
+public struct VerdictBreakdown: Equatable, Sendable {
+    public var decision: String
+    public var agreed: [String]
+    public var disagreed: [String]
+    public var uniquePoints: [String]
+    public var dissent: String?
+
+    public var hasMap: Bool { !agreed.isEmpty || !disagreed.isEmpty || !uniquePoints.isEmpty || dissent != nil }
+
+    public static func parse(_ raw: String) -> VerdictBreakdown {
+        var decisionLines: [String] = []
+        var agreed: [String] = []
+        var disagreed: [String] = []
+        var uniquePoints: [String] = []
+        var dissentLines: [String] = []
+
+        enum Section { case decision, agreed, disagreed, unique, dissent }
+        var current: Section = .decision
+
+        for line in raw.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let upper = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "*#_ ")).uppercased()
+            if upper.hasPrefix("AGREED:") || upper.hasPrefix("EVERYONE AGREED:") || upper.hasPrefix("CONSENSUS:") {
+                current = .agreed
+                let rest = afterColon(trimmed)
+                if !rest.isEmpty { agreed.append(rest) }
+            } else if upper.hasPrefix("DISAGREED:") || upper.hasPrefix("DISAGREEMENT:") || upper.hasPrefix("DISAGREEMENTS:") {
+                current = .disagreed
+                let rest = afterColon(trimmed)
+                if !rest.isEmpty { disagreed.append(rest) }
+            } else if upper.hasPrefix("UNIQUE:") || upper.hasPrefix("UNIQUE INSIGHT:") || upper.hasPrefix("RAISED BY ONE:") {
+                current = .unique
+                let rest = afterColon(trimmed)
+                if !rest.isEmpty { uniquePoints.append(rest) }
+            } else if upper.hasPrefix("DISSENT:") || upper.hasPrefix("STRONGEST DISSENT:") {
+                current = .dissent
+                let rest = afterColon(trimmed)
+                if !rest.isEmpty { dissentLines.append(rest) }
+            } else if upper.hasPrefix("VERDICT:") {
+                current = .decision
+                let rest = afterColon(trimmed)
+                if !rest.isEmpty { decisionLines.append(rest) }
+            } else if !trimmed.isEmpty {
+                let bullet = stripBullet(trimmed)
+                switch current {
+                case .decision: decisionLines.append(line)
+                case .agreed: if !bullet.isEmpty { agreed.append(bullet) }
+                case .disagreed: if !bullet.isEmpty { disagreed.append(bullet) }
+                case .unique: if !bullet.isEmpty { uniquePoints.append(bullet) }
+                case .dissent: dissentLines.append(trimmed)
+                }
+            } else if current == .decision {
+                decisionLines.append("")
+            }
+        }
+
+        let decision = decisionLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let dissent = dissentLines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return VerdictBreakdown(
+            decision: decision.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : decision,
+            agreed: agreed,
+            disagreed: disagreed,
+            uniquePoints: uniquePoints,
+            dissent: dissent.isEmpty ? nil : dissent
+        )
+    }
+
+    private static func afterColon(_ line: String) -> String {
+        guard let idx = line.firstIndex(of: ":") else { return "" }
+        return line[line.index(after: idx)...]
+            .trimmingCharacters(in: CharacterSet(charactersIn: " *_"))
+    }
+
+    private static func stripBullet(_ line: String) -> String {
+        var s = line
+        for prefix in ["- ", "* ", "\u{2022} "] {
+            if s.hasPrefix(prefix) { s = String(s.dropFirst(prefix.count)); break }
+        }
+        return s.trimmingCharacters(in: .whitespaces)
+    }
+}
+
+// MARK: - Compete (Best-of-N)
+
+/// One agent's parallel attempt at the same task in Compete mode.
+public struct CompeteAttempt: Codable, Hashable, Sendable, Identifiable {
+    public var agentID: UUID
+    public var status: AssignmentStatus
+    public var branch: String?
+    public var worktreePath: String?
+    public var changedFiles: [String]
+    public var summary: String?
+    public var startedAt: Date
+    public var finishedAt: Date?
+
+    public var id: UUID { agentID }
+
+    public var durationSeconds: TimeInterval? {
+        guard let finishedAt else { return nil }
+        return max(0, finishedAt.timeIntervalSince(startedAt))
+    }
+
+    public init(agentID: UUID, status: AssignmentStatus = .working, branch: String? = nil, worktreePath: String? = nil,
+                changedFiles: [String] = [], summary: String? = nil, startedAt: Date = Date(), finishedAt: Date? = nil) {
+        self.agentID = agentID
+        self.status = status
+        self.branch = branch
+        self.worktreePath = worktreePath
+        self.changedFiles = changedFiles
+        self.summary = summary
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+    }
+}
+
+/// State of a Compete (Best-of-N) run: every agent solves the same task in parallel, an optional judge recommends a winner,
+/// and the user chooses which attempt to merge and keep.
+public struct CompeteState: Codable, Hashable, Sendable {
+    public var task: String
+    public var attempts: [CompeteAttempt]
+    public var judgeID: UUID?
+    public var recommendedWinnerID: UUID?
+    public var recommendationReason: String?
+    public var chosenWinnerID: UUID?
+
+    public init(task: String, attempts: [CompeteAttempt] = [], judgeID: UUID? = nil,
+                recommendedWinnerID: UUID? = nil, recommendationReason: String? = nil, chosenWinnerID: UUID? = nil) {
+        self.task = task
+        self.attempts = attempts
+        self.judgeID = judgeID
+        self.recommendedWinnerID = recommendedWinnerID
+        self.recommendationReason = recommendationReason
+        self.chosenWinnerID = chosenWinnerID
     }
 }
 
@@ -278,6 +472,8 @@ public enum RoomDecision: Codable, Hashable, Sendable {
     case judge
     /// A merge stopped and no lead agent can resolve it.
     case mergeConflict(agentID: UUID, files: [String])
+    /// Compete: every agent finished its attempt; pick the winner to merge.
+    case pickWinner
 }
 
 /// Why the engine asked an agent for a turn, and so which reply keyword it waits for.
@@ -294,6 +490,8 @@ public enum TurnPurpose: Codable, Hashable, Sendable {
     case propose(round: Int)
     case build
     case roundTableReview
+    /// Compete: compare every agent's attempt and recommend a winner.
+    case compare
     /// Goal mode: check the room's goal and answer GOAL MET or GOAL NOT MET.
     case goalCheck
 
@@ -363,6 +561,7 @@ public struct RoomState: Codable, Hashable, Sendable, Identifiable {
     public var assignments: [Assignment]
     public var debate: DebateState?
     public var roundTable: RoundTableState?
+    public var compete: CompeteState?
     public var pendingDecision: RoomDecision?
     /// Session usage per agent, from `usageUpdated`.
     public var usage: [UUID: Usage]
@@ -401,6 +600,7 @@ public struct RoomState: Codable, Hashable, Sendable, Identifiable {
         self.assignments = []
         self.debate = nil
         self.roundTable = nil
+        self.compete = nil
         self.pendingDecision = nil
         self.usage = [:]
         self.cappedAgents = []
@@ -425,7 +625,7 @@ public struct RoomState: Codable, Hashable, Sendable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case spec, runMode, briefedMode, run, sessions, board, phase, isPaused, pauseReason, task, plan, assignments
-        case debate, roundTable, pendingDecision, usage, cappedAgents, userIsLead, git, duties, outbox, interruptedAgents, held
+        case debate, roundTable, compete, pendingDecision, usage, cappedAgents, userIsLead, git, duties, outbox, interruptedAgents, held
         case goal
     }
 
@@ -446,6 +646,7 @@ public struct RoomState: Codable, Hashable, Sendable, Identifiable {
         assignments = try c.decodeIfPresent([Assignment].self, forKey: .assignments) ?? []
         debate = try c.decodeIfPresent(DebateState.self, forKey: .debate)
         roundTable = try c.decodeIfPresent(RoundTableState.self, forKey: .roundTable)
+        compete = try c.decodeIfPresent(CompeteState.self, forKey: .compete)
         pendingDecision = try c.decodeIfPresent(RoomDecision.self, forKey: .pendingDecision)
         usage = try c.decodeIfPresent([UUID: Usage].self, forKey: .usage) ?? [:]
         cappedAgents = try c.decodeIfPresent([UUID].self, forKey: .cappedAgents) ?? []

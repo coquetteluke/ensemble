@@ -273,6 +273,28 @@ enum SnapshotRenderer {
         }
         checkSidePane()
 
+        // The new session page in the centre of the window (it replaced the sheet).
+        let newSessionWindow = WindowState()
+        newSessionWindow.showSidebar = true
+        newSessionWindow.showContextPanel = true
+        newSessionWindow.beginNewSession()
+        for scheme in [ColorScheme.dark, .light] {
+            save("main-window-new-session-\(scheme == .dark ? "dark" : "light")", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: newSessionWindow, rooms: roomSeed.controller, remoteControlOverride: true,
+                         zoomOverride: zoom)
+            }
+        }
+
+        // Settings as a page in the window.
+        let settingsWindow = WindowState()
+        settingsWindow.showSidebar = true
+        settingsWindow.showContextPanel = true
+        settingsWindow.openSettings()
+        save("main-window-settings-dark", width: 1440, height: 900) {
+            MainView(store: store, window: settingsWindow, rooms: roomSeed.controller, remoteControlOverride: true,
+                     zoomOverride: zoom)
+        }
+
         // The review pane in the window's right-hand pane, for a session and for a room.
         let reviewWindow = WindowState()
         reviewWindow.showSidebar = true
@@ -324,6 +346,7 @@ enum SnapshotRenderer {
         written += FontSnapshots.render(to: outputDirectory, zoom: zoom)
         written += LinkedSessionsSnapshots.render(to: outputDirectory, zoom: zoom)
         written += TranscriptParitySnapshots.render(to: outputDirectory, zoom: zoom)
+        written += SettingsSnapshots.render(to: outputDirectory, zoom: zoom)
 
         print("Rendered \(written.count) snapshots:")
         for path in written { print(path) }

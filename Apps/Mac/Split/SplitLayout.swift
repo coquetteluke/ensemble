@@ -53,6 +53,21 @@ struct SplitLayout: Codable, Equatable {
         return pane
     }
 
+    /// Adds a pane showing `sessionID` at `position` (0 is the far left) and focuses it, with an equal share. Returns
+    /// nil when the split is full or not started.
+    @discardableResult
+    mutating func insert(_ sessionID: String, at position: Int) -> Pane? {
+        guard isActive, !isFull else { return nil }
+        let index = min(max(position, 0), panes.count)
+        let pane = Pane(id: UUID(), sessionID: sessionID)
+        let share = 1 / Double(panes.count + 1)
+        fractions = fractions.map { $0 * (1 - share) }
+        panes.insert(pane, at: index)
+        fractions.insert(share, at: index)
+        focusedID = pane.id
+        return pane
+    }
+
     /// Removes a pane; its width goes to the others in proportion. A focused pane hands focus to its left neighbour
     /// (else the right one). With one pane left the split ends and that pane's session is returned.
     @discardableResult

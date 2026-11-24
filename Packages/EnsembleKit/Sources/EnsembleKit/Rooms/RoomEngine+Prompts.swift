@@ -19,6 +19,8 @@ extension RoomEngine {
             "Everyone answers the user's question in rounds, reads the others' arguments, and agrees or pushes back. Then the judge writes the verdict. Do not edit files."
         case .roundTable:
             "Agents take turns refining one plan until everyone agrees. Then one agent builds while the others review each step and can take over."
+        case .compete:
+            "Every agent solves the exact same task independently in its own copy, then the judge compares attempts and the user picks the winner."
         }
     }
 
@@ -41,6 +43,11 @@ extension RoomEngine {
                 "- AGREE when you agree with the plan as it stands",
                 "- DONE when you are the builder and the whole plan is built",
                 "- APPROVE, CHANGES: what to change, or TAKEOVER when you review a build step",
+            ]
+        case .compete:
+            [
+                "- DONE when your attempt is finished",
+                "- RECOMMEND @Name: why that attempt wins (judge only)",
             ]
         }
     }
@@ -181,10 +188,12 @@ extension RoomEngine {
 
     func debateRoundText(for id: UUID, round: Int) -> String {
         let debate = state.debate
+        let blind = debate?.blind == true
         var lines = ["[Room] Round \(round) of \(debate?.totalRounds ?? round). The others' latest arguments:", ""]
         for other in agents.map(\.id) where other != id {
             guard let latest = debate?.arguments.last(where: { $0.agentID == other }) else { continue }
-            lines.append("\(label(other)):")
+            let speaker = blind ? (debate?.alias(for: other) ?? "Another response") : label(other)
+            lines.append("\(speaker):")
             lines.append(latest.text)
             lines.append("")
         }
@@ -194,17 +203,56 @@ extension RoomEngine {
 
     func judgeText() -> String {
         guard let debate = state.debate else { return "[Room] Write the verdict." }
+        let blind = debate.blind
         var lines = ["[Room] The debate is over. You are the judge.", "", "Question: \(debate.question)", ""]
         for round in 1...max(1, debate.totalRounds) {
             let args = debate.arguments(inRound: round)
             guard !args.isEmpty else { continue }
             lines.append("Round \(round)")
             for arg in args {
-                lines.append("\(label(arg.agentID)): \(arg.text)")
+                let speaker = blind ? debate.alias(for: arg.agentID) : label(arg.agentID)
+                lines.append("\(speaker): \(arg.text)")
             }
             lines.append("")
         }
-        lines.append("Reply with a line starting VERDICT: and the decision, then the reasons, then the strongest dissent.")
+        lines.append("Reply with a line starting VERDICT: and the decision, then optional sections:")
+        lines.append("AGREED: points everyone agreed on")
+        lines.append("DISAGREED: points where sides differed")
+        lines.append("UNIQUE: important points raised by only one side")
+        lines.append("DISSENT: the strongest dissenting argument")
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: Compete
+
+    func competeWorkText(for attempt: CompeteAttempt, task: String) -> String {
+        var lines = ["[Room] Compete task (solve this independently for the best solution):", task, ""]
+        if let path = attempt.worktreePath, let branch = attempt.branch {
+            lines.append("Work only in your own git worktree: \(path) (branch \(branch)). Do not edit files outside it.")
+        } else {
+            lines.append("Propose your complete solution clearly without clobbering other agents' files.")
+        }
+        lines.append("When finished, write a short summary of your approach and reply DONE on its own line.")
+        return lines.joined(separator: "\n")
+    }
+
+    func competeCompareText() -> String {
+        guard let compete = state.compete else { return "[Room] Compare the attempts and recommend a winner." }
+        var lines = ["[Room] All Compete attempts are finished. Compare them and recommend the strongest one.", "", "Task: \(compete.task)", ""]
+        for attempt in compete.attempts where attempt.status == .approved {
+            lines.append("- \(label(attempt.agentID)):")
+            if !attempt.changedFiles.isEmpty {
+                lines.append("  Changed files: \(attempt.changedFiles.joined(separator: ", "))")
+            }
+            if let path = attempt.worktreePath {
+                lines.append("  Worktree: \(path)")
+            }
+            if let summary = attempt.summary, !summary.isEmpty {
+                lines.append("  Summary: \(summary)")
+            }
+        }
+        lines.append("")
+        lines.append("Reply with a line starting RECOMMEND @Name: followed by a brief reason why that attempt wins.")
         return lines.joined(separator: "\n")
     }
 
@@ -279,6 +327,8 @@ extension RoomEngine {
             "[Room] Please reply APPROVE, CHANGES: followed by what to change, or TAKEOVER."
         case .goalCheck:
             "[Room] Please answer the goal check with one line: GOAL MET, or GOAL NOT MET: followed by why."
+        case .compare:
+            "[Room] Please reply with RECOMMEND @Name: followed by why that attempt wins."
         case .chat, .solo, .summary, .argue, .propose, .build:
             "[Room] Your last reply was empty. Please answer again."
         }
@@ -295,6 +345,7 @@ extension RoomEngine {
         case .review, .roundTableReview: return "\(who) did not give a review in the room format, so the room counts it as APPROVE."
         case .resolveConflict: return "\(who) did not reply DONE, so the room treats the merge as resolved."
         case .verdict: return "\(who) did not write VERDICT:, so its whole reply is the verdict."
+        case .compare: return "\(who) did not name a winner; pick your preferred attempt."
         case .argue(let round): return "\(who) gave no argument in round \(round)."
         case .propose: return "\(who) passed its turn."
         case .build: return "\(who) sent an empty build update."

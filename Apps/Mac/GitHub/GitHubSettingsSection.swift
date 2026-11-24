@@ -142,7 +142,7 @@ struct GitHubSettingsTab: View {
         Form {
             GitHubSettingsSection(statusOverride: statusOverride, helperOverride: helperOverride)
         }
-        .formStyle(.grouped)
+        .settingsControls()
         .zoomedForm()
     }
 }

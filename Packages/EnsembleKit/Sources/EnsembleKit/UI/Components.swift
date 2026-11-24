@@ -56,7 +56,8 @@ public struct CompactSwitchStyle: ToggleStyle {
                     Capsule()
                         .fill(configuration.isOn ? theme.accent : theme.switchOffTrack)
                     Circle()
-                        .fill(Color.white)
+                        // On the grey accent a white knob would vanish, so it takes the accent's text colour.
+                        .fill(configuration.isOn ? theme.onAccent : Color.white)
                         .shadow(color: .black.opacity(0.25), radius: theme.z(0.5), y: theme.z(0.5))
                         .padding(theme.z(2))
                 }
@@ -99,7 +100,7 @@ public struct PrimaryButtonStyle: ButtonStyle {
                 .padding(.horizontal, theme.z(12))
                 .frame(height: theme.z(28))
                 .background(
-                    RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                    RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
                         .fill(tint ?? theme.accent)
                         .brightness(isEnabled && hovering && !configuration.isPressed ? 0.06 : 0)
                         .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
@@ -150,19 +151,24 @@ public struct SecondaryButtonStyle: ButtonStyle {
 }
 
 /// Plain row button with a hover and selected background (sidebar rows, menu rows).
+/// Selected sidebar items show a crisp vertical Constellation accent bar on the leading edge.
 public struct RowButtonStyle: ButtonStyle {
     var selected: Bool
     var cornerRadius: CGFloat
     /// True for rows on a popover, menu or card: uses the raised hover and selection fills, which stay visible there in dark mode.
     var raised: Bool
-    public init(selected: Bool = false, cornerRadius: CGFloat = 7, raised: Bool = false) {
+    /// Selected rows show a short accent bar on the leading edge (sidebar and Settings lists).
+    var accentBar: Bool
+    public init(selected: Bool = false, cornerRadius: CGFloat = 7, raised: Bool = false, accentBar: Bool = false) {
         self.selected = selected
         self.cornerRadius = cornerRadius
         self.raised = raised
+        self.accentBar = accentBar
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        StyledLabel(configuration: configuration, selected: selected, cornerRadius: cornerRadius, raised: raised)
+        StyledLabel(configuration: configuration, selected: selected, cornerRadius: cornerRadius, raised: raised,
+                    accentBar: accentBar)
     }
 
     private struct StyledLabel: View {
@@ -170,6 +176,7 @@ public struct RowButtonStyle: ButtonStyle {
         let selected: Bool
         let cornerRadius: CGFloat
         let raised: Bool
+        let accentBar: Bool
         @Environment(\.theme) private var theme
         @State private var hovering = false
 
@@ -181,6 +188,14 @@ public struct RowButtonStyle: ButtonStyle {
                         .fill(selected ? (raised ? theme.raisedSelection : theme.selection)
                               : (hovering || configuration.isPressed ? (raised ? theme.raisedHover : theme.hover) : .clear))
                 )
+                .overlay(alignment: .leading) {
+                    if selected && accentBar {
+                        Capsule()
+                            .fill(theme.accent)
+                            .frame(width: theme.z(2.5), height: theme.z(14))
+                            .padding(.leading, theme.z(2))
+                    }
+                }
                 .onHover { hovering = $0 }
         }
     }
@@ -241,7 +256,7 @@ public struct LetterAvatar: View {
             .frame(width: theme.z(size), height: theme.z(size))
             .background(
                 RoundedRectangle(cornerRadius: theme.z(size * 0.28), style: .continuous)
-                    .strokeBorder(theme.isDark ? Color(hex: 0x2A2A2A) : theme.border, lineWidth: 1)
+                    .strokeBorder(theme.border, lineWidth: 1)
             )
     }
 }

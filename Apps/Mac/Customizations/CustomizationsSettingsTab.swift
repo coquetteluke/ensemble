@@ -11,6 +11,11 @@ struct CustomizationsSettingsTab: View {
         _model = State(initialValue: CustomizationsModel(store: store))
     }
 
+    /// For snapshots: a model with sample data.
+    init(model: CustomizationsModel) {
+        _model = State(initialValue: model)
+    }
+
     var body: some View {
         CustomizationsView(model: model)
             .onAppear { model.pickDefaultFolder() }

@@ -189,6 +189,18 @@ public enum RemoteRoomBridge {
                         note: "Resolve it on the Mac in \(folder), commit, then continue.",
                         choices: [RemoteRoomChoice(id: Choice.continueMerge, label: "Continue merging", style: .primary)])
 
+        case .pickWinner?:
+            let attempts = state.compete?.attempts.filter { $0.status == .approved } ?? []
+            let rec = state.compete?.recommendedWinnerID
+            let choices = attempts.map { attempt in
+                RemoteRoomChoice(id: "winner:\(attempt.agentID.uuidString)",
+                                 label: "Use \(name(attempt.agentID) ?? "attempt")",
+                                 style: attempt.agentID == rec ? .primary : .standard)
+            }
+            return make(.pickWinner, state, title: "Pick the winning attempt",
+                        agentID: rec, text: state.compete?.recommendationReason ?? state.compete?.task,
+                        choices: choices)
+
         case nil:
             guard state.phase == .verdict, let debate = state.debate, let verdict = debate.verdict else { return nil }
             let mode: RoomMode = active.count > 1 ? .team : .solo
@@ -225,7 +237,12 @@ public enum RemoteRoomBridge {
         case Choice.continueMerge: await engine.resolveMergeConflict()
         case Choice.buildIt: await engine.buildVerdict(as: nil)
         case Choice.debateAgain: await engine.debateAgain()
-        default: throw RemoteError(.badRequest, "That answer is not offered for this decision.")
+        default:
+            if choice.id.hasPrefix("winner:"), let id = UUID(uuidString: String(choice.id.dropFirst(7))) {
+                await engine.pickCompeteWinner(id)
+            } else {
+                throw RemoteError(.badRequest, "That answer is not offered for this decision.")
+            }
         }
         if let still = decision(for: engine.state), still.id == open.id {
             let reason = engine.lastError != errorBefore ? engine.lastError : nil

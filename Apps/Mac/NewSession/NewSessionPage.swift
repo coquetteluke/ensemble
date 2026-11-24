@@ -2,118 +2,272 @@ import SwiftUI
 import AppKit
 import EnsembleKit
 
-/// New session, in the main area: pick a folder from the recent ones (or choose another), optionally work in a copy,
-/// then write the first message. Sending creates the session in that folder with the chosen model and permission mode
-/// and sends the message.
+/// New session, inside the main window: an empty page with the message box at the bottom and, under it, the folder,
+/// the "work in a copy" box, the model and the permission mode. The first message creates the session and sends.
 struct NewSessionPage: View {
     let store: SessionStore
     @Bindable var window: WindowState
-    /// Snapshots preset the folder and the draft.
+    /// Snapshots preset the folder, the draft and the copy switch.
     var initialDirectory = ""
     var initialDraft = ""
     var initialWorktree = false
-
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
 
+    @State private var text = ""
+    @State private var textHeight: CGFloat = 22
     @State private var directory = ""
     @State private var modelID = ""
     @State private var mode: PermissionMode = .auto
     @State private var inWorktree = false
-    @State private var draft = ""
     @State private var creating = false
     @State private var error: String?
+    @State private var showFolderMenu = false
+    @State private var showModelMenu = false
+    @State private var showModeMenu = false
+    @State private var worktreeHover = false
     @State private var modelBilling: [String: ModelBilling]?
-    @FocusState private var draftFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: theme.z(24))
-            VStack(spacing: theme.z(14)) {
-                folderCard
+            Spacer(minLength: 0)
+            ConstellationMark(size: 30, badge: true)
+                .opacity(0.9)
+                .padding(.bottom, theme.z(10))
+            Text(directory.isEmpty ? "Choose a folder to start" : Format.folderName(directory))
+                .font(theme.font(size: 15, weight: .medium))
+                .foregroundStyle(theme.textSecondary)
+            Spacer(minLength: 0)
+
+            VStack(alignment: .leading, spacing: theme.z(8)) {
                 if let line = store.newSessionTrustLine(directory: directory, model: ModelRef(string: modelID)) {
                     NewSessionTrustRow(line: line, error: store.trustError(for: directory)) {
                         store.trustFolder(directory)
                     }
-                    .padding(.horizontal, theme.z(4))
+                    .padding(.horizontal, theme.z(6))
                 }
-                if showsWorktreeOption {
-                    worktreeCard
-                }
-            }
-            .frame(maxWidth: theme.z(460))
-            Spacer(minLength: theme.z(24))
-            VStack(spacing: theme.z(8)) {
                 if let error {
                     Text(error)
                         .font(theme.font(size: 12))
                         .foregroundStyle(theme.danger)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, theme.z(6))
                 }
-                composer
-                chipRow
+                messageBox
+                optionsRow
             }
             .frame(maxWidth: theme.z(760))
+            .padding(.horizontal, theme.z(24))
             .padding(.bottom, theme.z(18))
         }
-        .padding(.horizontal, theme.z(28))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.background)
+        .background { cancelShortcut }
         .task(id: "\(directory)|\(WorkspaceTrust.shared.isTrusted(directory))") {
             guard !directory.isEmpty else { return }
             await store.checkWorktreeAvailability(directory)
         }
         .task(id: store.models.count) {
-            // Models can arrive after the page opens (right after launch): pick the default then.
-            if ModelRef(string: modelID) == nil { seedModel() }
             guard !isSnapshot, let billing = store.engine as? any EngineModelBilling else { return }
             modelBilling = try? await billing.modelBilling()
-            let folders = ModelCatalog.folders(store.models, billing: modelBilling)
-            if let current = ModelRef(string: modelID),
-               let resolved = ModelCatalog.resolvedRef(for: current, in: folders)?.description {
-                modelID = resolved
-            }
         }
-        .onAppear(perform: prepare)
-        .onChange(of: window.newSessionToken) { prepare() }
-        .onExitCommand { if store.selected != nil { window.route = .session } }
+        .onAppear(perform: loadDefaults)
+        .onChange(of: window.newSessionToken) { loadDefaults() }
     }
 
-    // MARK: Folder
+    // MARK: Message box
 
-    private var folderCard: some View {
-        VStack(spacing: 0) {
-            ForEach(folderChoices, id: \.self) { folder in
-                FolderRow(symbol: "laptopcomputer", title: Format.folderName(folder),
-                          detail: Format.abbreviatedPath(folder), selected: folder == directory) {
-                    directory = folder
-                    draftFocused = true
+    private var messageBox: some View {
+        HStack(alignment: .center, spacing: theme.z(10)) {
+            ZStack(alignment: .leading) {
+                if text.isEmpty {
+                    Text("Describe a task or ask a question")
+                        .font(theme.font(size: 14))
+                        .foregroundStyle(theme.textTertiary)
+                        .padding(.top, theme.z(2))
+                        .allowsHitTesting(false)
                 }
-                .help(folder)
+                if isSnapshot {
+                    Color.clear.frame(height: theme.z(22))
+                } else {
+                ComposerTextView(
+                    text: $text,
+                    height: $textHeight,
+                    focusToken: window.composerFocusToken,
+                    fontSize: theme.z(14),
+                    textColor: NSColor(theme.textPrimary),
+                    accentColor: NSColor(theme.accent),
+                    onSubmit: create,
+                    onCycleMode: cycleMode
+                )
+                .frame(height: min(max(textHeight, theme.z(22)), theme.z(220)))
+                }
             }
-            if !folderChoices.isEmpty {
-                Rectangle().fill(theme.border).frame(height: 1)
+            .frame(minHeight: theme.z(28))
+            Button(action: create) {
+                Image(systemName: creating ? "ellipsis" : "arrow.up")
+                    .font(theme.font(size: 13, weight: .semibold))
+                    .foregroundStyle(canSend ? theme.onAccent : theme.textTertiary)
+                    .frame(width: theme.z(28), height: theme.z(28))
+                    .background(Circle().fill(canSend ? theme.accent : theme.hover))
             }
-            FolderRow(symbol: "folder.badge.plus", title: "Choose another folder...", detail: nil, selected: false,
-                      action: chooseFolder)
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .help("Start the session and send (Return)")
         }
-        .padding(theme.z(5))
-        .background(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous).fill(theme.elevated))
-        .overlay(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous).strokeBorder(theme.border))
-        .overlay(alignment: .topTrailing) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: theme.z(30), height: theme.z(30))
-                .offset(x: -theme.z(18), y: -theme.z(26))
-                .accessibilityHidden(true)
+        .padding(.leading, theme.z(16))
+        .padding(.trailing, theme.z(10))
+        .padding(.vertical, theme.z(10))
+        .background(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).fill(theme.elevated))
+        .overlay(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).strokeBorder(theme.border))
+        .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(10), y: theme.z(3))
+    }
+
+    // MARK: Folder, copy, model, mode
+
+    private var optionsRow: some View {
+        HStack(spacing: theme.z(2)) {
+            folderMenu
+            if showsWorktreeOption { worktreeBox }
+            Spacer(minLength: theme.z(8))
+            modelMenu
+            modeMenu
+        }
+        .padding(.horizontal, theme.z(2))
+    }
+
+    private var folderMenu: some View {
+        ComposerChip(symbol: "folder", title: directory.isEmpty ? "Choose folder" : Format.folderName(directory), tint: nil,
+                     maxTitleWidth: theme.z(220)) {
+            showFolderMenu.toggle()
+        }
+        .fixedSize()
+        .help(directory.isEmpty ? "Folder the session works in" : Format.abbreviatedPath(directory))
+        .popover(isPresented: $showFolderMenu, arrowEdge: .bottom) {
+            FolderMenuContent(folders: Array(recentFolders.prefix(12)), current: directory) { folder in
+                showFolderMenu = false
+                directory = folder
+            } onChoose: {
+                showFolderMenu = false
+                chooseFolder()
+            }
+            .ensembleTheme()
         }
     }
 
-    /// Recent folders, the chosen one first when it is not among them.
-    private var folderChoices: [String] {
-        var folders = Array(store.projects.map(\.directory).prefix(4))
-        if !directory.isEmpty, !folders.contains(directory) { folders.insert(directory, at: 0) }
-        return folders
+    private var worktreeBox: some View {
+        Button {
+            if worktreeAvailable { inWorktree.toggle() }
+        } label: {
+            HStack(spacing: theme.z(6)) {
+                Image(systemName: inWorktree && worktreeAvailable ? "checkmark.square.fill" : "square")
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(inWorktree && worktreeAvailable ? theme.accent : theme.textTertiary)
+                Text("Worktree")
+                    .font(theme.font(size: 12.5))
+            }
+            .foregroundStyle(worktreeAvailable ? theme.textSecondary : theme.textTertiary)
+            .padding(.horizontal, theme.z(9))
+            .frame(height: theme.z(28))
+            .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(worktreeHover ? theme.hover : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { worktreeHover = $0 }
+        .help(worktreeAvailable ? "Work in a copy: the session gets its own checkout on a new branch, in .ensemble/worktrees inside this folder"
+              : (worktreeReason ?? "Checking the folder"))
+    }
+
+    private var modelMenu: some View {
+        ComposerChip(symbol: nil, title: selectedModelName, tint: nil, maxTitleWidth: theme.z(200)) {
+            showModelMenu.toggle()
+        }
+        .fixedSize()
+        .help("Model: \(selectedModelName)")
+        .popover(isPresented: $showModelMenu, arrowEdge: .bottom) {
+            ModelPickerView(models: store.models, billing: modelBilling, current: ModelRef(string: modelID), context: nil) { ref in
+                showModelMenu = false
+                modelID = ref.description
+            }
+            .ensembleTheme()
+        }
+    }
+
+    private var modeMenu: some View {
+        ComposerChip(symbol: mode.symbolName, title: mode.label, tint: modeTint) {
+            showModeMenu.toggle()
+        }
+        .fixedSize()
+        .help("Permission mode (Shift-Tab to switch)")
+        .popover(isPresented: $showModeMenu, arrowEdge: .bottom) {
+            ModeMenuContent(current: mode) { newMode in
+                showModeMenu = false
+                mode = newMode
+            }
+            .ensembleTheme()
+        }
+    }
+
+    /// The composer's colours per mode, so the chip reads the same here.
+    private var modeTint: Color? {
+        switch mode {
+        case .bypass: theme.danger
+        case .plan: theme.accentSecondary
+        case .auto: theme.accent
+        case .ask: theme.warning
+        case .acceptEdits: theme.contextBlue
+        }
+    }
+
+    /// Esc leaves the page.
+    private var cancelShortcut: some View {
+        Button("Cancel") { window.route = .session }
+            .keyboardShortcut(.cancelAction)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+
+    // MARK: Data
+
+    private var canSend: Bool {
+        !directory.isEmpty && !creating && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var recentFolders: [String] { store.projects.map(\.directory) }
+
+    private var worktreeReason: String? { store.worktrees.availability[directory] }
+
+    private var showsWorktreeOption: Bool {
+        guard !directory.isEmpty, let reason = worktreeReason else { return false }
+        return reason != WorktreeStatusControls.notRepository
+    }
+
+    private var worktreeAvailable: Bool { worktreeReason == "" }
+
+    private var selectedModelName: String {
+        modelID.isEmpty ? "Choose model" : store.modelName(ModelRef(string: modelID))
+    }
+
+    private func loadDefaults() {
+        directory = !initialDirectory.isEmpty ? initialDirectory
+            : (window.newSessionDirectory ?? store.selected?.directory ?? recentFolders.first ?? "")
+        error = nil
+        inWorktree = initialWorktree
+        if !initialDraft.isEmpty { text = initialDraft }
+        // The default model, or the first available one, as the route the composer would use.
+        let folders = ModelCatalog.folders(store.models, billing: modelBilling)
+        let fallback = folders.lazy.flatMap(\.all).first(where: \.available)?.primary?.ref
+            ?? store.models.first(where: \.available)?.ref
+        modelID = ModelCatalog.resolvedRef(for: store.defaultModel ?? fallback, in: folders)?.description ?? ""
+        mode = store.defaultPermissionMode
+        window.composerFocusToken &+= 1
+    }
+
+    private func cycleMode() {
+        let all = PermissionMode.allCases
+        let index = all.firstIndex(of: mode) ?? 0
+        mode = all[(index + 1) % all.count]
     }
 
     private func chooseFolder() {
@@ -126,204 +280,23 @@ struct NewSessionPage: View {
         if !directory.isEmpty { panel.directoryURL = URL(fileURLWithPath: directory) }
         if panel.runModal() == .OK, let url = panel.url {
             directory = url.path
-            draftFocused = true
         }
     }
 
-    // MARK: Worktree
-
-    /// Why the chosen folder cannot get a copy ("" when it can, nil while checking).
-    private var worktreeReason: String? { store.worktrees.availability[directory] }
-
-    /// Shown for folders in a git repository.
-    private var showsWorktreeOption: Bool {
-        guard !directory.isEmpty, let reason = worktreeReason else { return false }
-        return reason != WorktreeStatusControls.notRepository
-    }
-
-    private var worktreeAvailable: Bool { worktreeReason == "" }
-    private var usesWorktree: Bool { inWorktree && worktreeAvailable }
-
-    private var worktreeCard: some View {
-        Button {
-            inWorktree.toggle()
-        } label: {
-            HStack(spacing: theme.z(10)) {
-                Text(usesWorktree ? "Turn off Worktree" : "Turn on Worktree")
-                    .font(theme.font(size: 13, weight: .medium))
-                    .foregroundStyle(worktreeAvailable ? theme.textPrimary : theme.textTertiary)
-                Text(worktreeAvailable
-                     ? (usesWorktree ? "New branch in .ensemble/worktrees" : "Session runs in this folder")
-                     : (worktreeReason ?? ""))
-                    .font(theme.font(size: 13))
-                    .foregroundStyle(theme.textTertiary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, theme.z(14))
-            .frame(height: theme.z(40))
-            .background(RoundedRectangle(cornerRadius: theme.z(12), style: .continuous).fill(theme.elevated))
-            .overlay(RoundedRectangle(cornerRadius: theme.z(12), style: .continuous)
-                .strokeBorder(usesWorktree ? theme.accent.opacity(0.6) : theme.border))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!worktreeAvailable)
-        .help("Work in a copy: the session gets its own checkout on a new branch, inside this folder")
-    }
-
-    // MARK: Composer
-
-    private var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-    private var composer: some View {
-        HStack(alignment: .bottom, spacing: theme.z(10)) {
-            TextField("Describe a task or ask a question", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(theme.font(size: 14))
-                .foregroundStyle(theme.textPrimary)
-                .lineLimit(1...10)
-                .focused($draftFocused)
-                .onSubmit(send)
-                .padding(.vertical, theme.z(5))
-            Button(action: send) {
-                Image(systemName: creating ? "ellipsis" : "arrow.up")
-                    .font(theme.font(size: 13, weight: .bold))
-                    .foregroundStyle(canSend ? theme.onAccent : theme.textTertiary)
-                    .frame(width: theme.z(30), height: theme.z(30))
-                    .background(Circle().fill(canSend ? theme.accent : theme.hover))
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .help("Start the session and send (Return)")
-            .accessibilityLabel("Start the session and send")
-        }
-        .padding(.leading, theme.z(16))
-        .padding(.trailing, theme.z(10))
-        .padding(.vertical, theme.z(10))
-        .background(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).fill(theme.elevated))
-        .overlay(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).strokeBorder(theme.border))
-        .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(10), y: theme.z(3))
-    }
-
-    private var canSend: Bool { hasText && !directory.isEmpty && !creating }
-
-    private var chipRow: some View {
-        HStack(spacing: theme.z(4)) {
-            Menu {
-                ForEach(Array(store.projects.map(\.directory).prefix(8)), id: \.self) { folder in
-                    Button(Format.folderName(folder)) { directory = folder }
-                }
-                Divider()
-                Button("Choose another folder...", action: chooseFolder)
-            } label: {
-                chipLabel(symbol: "folder", title: directory.isEmpty ? "Choose a folder" : Format.folderName(directory))
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(directory)
-
-            if showsWorktreeOption {
-                Toggle(isOn: Binding(get: { usesWorktree }, set: { inWorktree = $0 })) {
-                    Text("Worktree").font(theme.font(size: 12.5))
-                }
-                .toggleStyle(.checkbox)
-                .foregroundStyle(theme.textSecondary)
-                .disabled(!worktreeAvailable)
-                .padding(.leading, theme.z(6))
-            }
-
-            Spacer(minLength: theme.z(8))
-
-            Menu {
-                ForEach(ModelCatalog.folders(store.models, billing: modelBilling)) { folder in
-                    Section(folder.maker.name) {
-                        ForEach(folder.all) { choice in
-                            if let route = ModelCatalog.pickerRoute(for: choice, selected: ModelRef(string: modelID)) {
-                                Button("\(choice.name)  (\(route.providerName))") { modelID = route.ref.description }
-                                    .disabled(!choice.available)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                chipLabel(symbol: nil, title: modelTitle)
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-
-            Menu {
-                ForEach(PermissionMode.allCases, id: \.self) { choice in
-                    Button(choice.label) { mode = choice }
-                }
-            } label: {
-                chipLabel(symbol: nil, title: mode.label, tint: mode.isDangerous ? theme.danger : nil)
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(mode.summary)
-        }
-        .padding(.horizontal, theme.z(6))
-    }
-
-    private var modelTitle: String {
-        guard let ref = ModelRef(string: modelID) else { return "Choose a model" }
-        return store.modelName(ref)
-    }
-
-    private func chipLabel(symbol: String?, title: String, tint: Color? = nil) -> some View {
-        HStack(spacing: theme.z(5)) {
-            if let symbol { Image(systemName: symbol).font(theme.font(size: 11.5)) }
-            Text(title).font(theme.font(size: 12.5)).lineLimit(1)
-            Image(systemName: "chevron.down").font(theme.font(size: 8, weight: .bold)).opacity(0.7)
-        }
-        .foregroundStyle(tint ?? theme.textSecondary)
-        .padding(.horizontal, theme.z(8))
-        .frame(height: theme.z(28))
-        .contentShape(Rectangle())
-    }
-
-    // MARK: Actions
-
-    private func prepare() {
-        error = nil
-        inWorktree = initialWorktree
-        if !initialDraft.isEmpty { draft = initialDraft }
-        directory = !initialDirectory.isEmpty ? initialDirectory
-            : (window.newSessionDirectory ?? store.selected?.directory ?? store.projects.first?.directory ?? "")
-        seedModel()
-        mode = store.defaultPermissionMode
-        if !isSnapshot { draftFocused = true }
-    }
-
-    /// The default model, or the first available one.
-    private func seedModel() {
-        let folders = ModelCatalog.folders(store.models, billing: modelBilling)
-        let fallback = folders.lazy.flatMap(\.all).first(where: \.available)?.primary?.ref
-            ?? store.models.first(where: \.available)?.ref
-        let seed = store.defaultModel ?? fallback
-        modelID = ModelCatalog.resolvedRef(for: seed, in: folders)?.description ?? ""
-    }
-
-    private func send() {
+    private func create() {
         guard canSend else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         creating = true
         error = nil
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = ModelRef(string: modelID)
         Task {
             do {
-                let session = try await store.newSession(directory: directory, model: ModelRef(string: modelID),
-                                                         permissionMode: mode, inWorktree: usesWorktree)
-                draft = ""
+                let session = try await store.newSession(directory: directory, model: model, permissionMode: mode,
+                                                         inWorktree: inWorktree && worktreeAvailable)
+                text = ""
                 window.open(session.id, store: store)
                 window.composerFocusToken &+= 1
-                await store.send(text, to: session.id)
+                await store.send(message, to: session.id)
             } catch {
                 self.error = "Could not start the session: \(error.localizedDescription)"
             }
@@ -332,48 +305,66 @@ struct NewSessionPage: View {
     }
 }
 
-/// One row of the folder card.
-private struct FolderRow: View {
-    let symbol: String
-    let title: String
-    let detail: String?
-    let selected: Bool
-    let action: () -> Void
+/// Recent folders with a check on the current one, then Choose Folder: the composer's popover look.
+private struct FolderMenuContent: View {
+    let folders: [String]
+    let current: String
+    let onPick: (String) -> Void
+    let onChoose: () -> Void
     @Environment(\.theme) private var theme
-    @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: theme.z(10)) {
-                Image(systemName: symbol)
-                    .font(theme.font(size: 13))
-                    .foregroundStyle(theme.textSecondary)
-                    .frame(width: theme.z(20))
+        VStack(alignment: .leading, spacing: theme.z(2)) {
+            ForEach(folders, id: \.self) { folder in
+                Button { onPick(folder) } label: {
+                    row(symbol: "folder", title: Format.folderName(folder), detail: Format.abbreviatedPath(folder),
+                        checked: folder == current)
+                }
+                .buttonStyle(RowButtonStyle(selected: false, cornerRadius: theme.z(7), raised: true))
+            }
+            if !folders.isEmpty {
+                HLine()
+                    .padding(.vertical, theme.z(4))
+                    .padding(.horizontal, theme.z(6))
+            }
+            Button(action: onChoose) {
+                row(symbol: "folder.badge.plus", title: "Choose folder", detail: nil, checked: false)
+            }
+            .buttonStyle(RowButtonStyle(selected: false, cornerRadius: theme.z(7), raised: true))
+        }
+        .padding(theme.z(6))
+        .frame(width: theme.z(300))
+        .background(theme.popover)
+    }
+
+    private func row(symbol: String, title: String, detail: String?, checked: Bool) -> some View {
+        HStack(spacing: theme.z(10)) {
+            Image(systemName: symbol)
+                .font(theme.font(size: 12.5))
+                .foregroundStyle(theme.textSecondary)
+                .frame(width: theme.z(18), height: theme.z(18))
+            VStack(alignment: .leading, spacing: theme.z(1)) {
                 Text(title)
-                    .font(theme.font(size: 14))
+                    .font(theme.font(size: 13, weight: .medium))
                     .foregroundStyle(theme.textPrimary)
                     .lineLimit(1)
-                Spacer(minLength: theme.z(8))
                 if let detail {
                     Text(detail)
-                        .font(theme.font(size: 12))
+                        .font(theme.font(size: 11))
                         .foregroundStyle(theme.textTertiary)
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(theme.font(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.accent)
-                }
             }
-            .padding(.horizontal, theme.z(12))
-            .frame(height: theme.z(38))
-            .background(RoundedRectangle(cornerRadius: theme.z(9), style: .continuous)
-                .fill(selected ? theme.raisedSelection : (hovering ? theme.raisedHover : .clear)))
-            .contentShape(Rectangle())
+            Spacer(minLength: theme.z(8))
+            if checked {
+                Image(systemName: "checkmark")
+                    .font(theme.font(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .padding(.horizontal, theme.z(10))
+        .padding(.vertical, theme.z(6))
+        .contentShape(Rectangle())
     }
 }
