@@ -196,6 +196,35 @@ private struct HandoffRepo {
         #expect(first.fingerprint != second.fingerprint)
     }
 
+    @Test func originalRequestIsPinnedOnlyWhenEarlyTurnsWereDropped() async throws {
+        let repo = try HandoffRepo()
+        defer { repo.remove() }
+        let (store, openCode, claude) = makeStore(trust: repo.trust)
+        await store.start()
+        defer { store.stopListening() }
+
+        // Short conversation: the first prompt is already in the transcript part, so it is not pinned again.
+        let short = try await store.newSession(directory: repo.root, model: gpt, permissionMode: .ask)
+        await store.send("Fix the build", to: short.id)
+        try await finishTurn(openCode, backing: short.id, session: short)
+        await store.continueOnModel(haiku, for: short.id)
+        let shortSent = try #require(claude.recordedPrompts(for: store.backingSessionID(for: short.id)).first)
+        #expect(!shortSent.contains("Original request:"))
+
+        // Long conversation: early turns are dropped, so the first prompt is pinned.
+        let long = try await store.newSession(directory: repo.root, model: gpt, permissionMode: .ask)
+        await store.send("Fix the build in the parser module", to: long.id)
+        try await finishTurn(openCode, backing: long.id, session: long)
+        for turn in 0..<12 {
+            await store.send("Step \(turn): " + String(repeating: "more detail ", count: 150), to: long.id)
+            try await finishTurn(openCode, backing: long.id, session: long)
+        }
+        await store.continueOnModel(haiku, for: long.id)
+        let longSent = try #require(claude.recordedPrompts(for: store.backingSessionID(for: long.id)).first)
+        #expect(longSent.contains("(Earlier turns omitted to fit context budget)"))
+        #expect(longSent.contains("Original request:\nFix the build in the parser module"))
+    }
+
     @Test func sectionsGoInsideThePreamble() {
         let transcript = CrossEngineHandoff.preambleHeader + "\nUser: hi\n" + CrossEngineHandoff.preambleFooter
         let joined = CrossEngineHandoff.appending("Git branch: main", to: transcript)
