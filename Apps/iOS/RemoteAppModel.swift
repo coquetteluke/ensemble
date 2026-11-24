@@ -20,6 +20,8 @@ enum RemoteTab: String, Hashable {
 @MainActor @Observable
 final class RemoteAppModel {
     private(set) var client: RemoteClient?
+    @ObservationIgnored private var fontSync: FontSyncClient?
+    @ObservationIgnored private var fontSyncTask: Task<Void, Never>?
     private(set) var isDemo = false
     private let store = RemotePairingStore()
     /// Local notifications for what needs you, from the live connection.
@@ -42,6 +44,8 @@ final class RemoteAppModel {
     var roomsPath: [ChatRoute] = []
     /// Unsent composer text per chat.
     var drafts: [String: String] = [:]
+    /// Unsent photos and files per chat, kept across Duo fold/unfold and rotation.
+    var pendingAttachments: [String: [StagedRemoteAttachment]] = [:]
     /// `@agent` picked in the room composer, per chat.
     var addressees: [String: String] = [:]
     /// Transcript row at the bottom of the screen, per chat, so the position survives a layout change.
@@ -74,9 +78,13 @@ final class RemoteAppModel {
         isActive && (tab == .hub || tab == .rooms) && selectedChat?.sessionID == sessionID
     }
 
-    /// Switches the sidebar between Hub and Rooms (inner screen).
+    /// Switches the sidebar between Hub and Rooms (inner screen) without leaving Usage or Settings.
     func showList(_ list: RemoteTab) {
-        tab = list == .rooms ? .rooms : .hub
+        let target: RemoteTab = list == .rooms ? .rooms : .hub
+        listTab = target
+        if tab == .hub || tab == .rooms {
+            tab = target
+        }
     }
 
     init() {
@@ -115,6 +123,7 @@ final class RemoteAppModel {
     func unpair() {
         client?.stop()
         client = nil
+        followFonts(nil)
         isDemo = false
         resetNavigation()
         try? store.delete()
@@ -134,9 +143,10 @@ final class RemoteAppModel {
         client?.stop()
         if client != nil { resetNavigation() }
         let demo = RemoteClient(inProcessHost: DemoRemoteHost(data: .showcase()), macName: "Demo Mac")
-        watchAlerts(demo)
+        configure(demo)
         demo.start()
         client = demo
+        followFonts(nil)
         isDemo = true
     }
 
@@ -188,18 +198,57 @@ final class RemoteAppModel {
         }
     }
 
-    /// Shows what newly needs you as a notification.
-    private func watchAlerts(_ client: RemoteClient) {
+    /// Connects client callbacks for alerts and session replacements (for example cross-engine restarts).
+    private func configure(_ client: RemoteClient) {
         client.onAlert = { [weak self] alert in self?.notifier.post(alert) }
+        client.onSessionReplaced = { [weak self] oldSessionID, newSession in
+            self?.handleSessionReplaced(oldSessionID: oldSessionID, newSession: newSession)
+        }
+    }
+
+    /// Rewrites navigation routes and migrates per-chat UI state when a session is replaced on the Mac.
+    private func handleSessionReplaced(oldSessionID: String, newSession: SessionSummary) {
+        guard oldSessionID != newSession.id else { return }
+        let replacementTitle = newSession.title
+        hubPath = hubPath.map { route in
+            guard route.sessionID == oldSessionID else { return route }
+            return ChatRoute(sessionID: newSession.id, title: replacementTitle.isEmpty ? route.title : replacementTitle)
+        }
+        roomsPath = roomsPath.map { route in
+            guard route.sessionID == oldSessionID else { return route }
+            return ChatRoute(sessionID: newSession.id, title: replacementTitle.isEmpty ? route.title : replacementTitle)
+        }
+        if let draft = drafts.removeValue(forKey: oldSessionID), drafts[newSession.id] == nil {
+            drafts[newSession.id] = draft
+        }
+        if let addressee = addressees.removeValue(forKey: oldSessionID), addressees[newSession.id] == nil {
+            addressees[newSession.id] = addressee
+        }
+        if let anchor = scrollAnchors.removeValue(forKey: oldSessionID), scrollAnchors[newSession.id] == nil {
+            scrollAnchors[newSession.id] = anchor
+        }
+        notifier?.clear(sessionID: oldSessionID)
     }
 
     private func connect(_ pairing: RemotePairing) {
         client?.stop()
-        let c = RemoteClient(pairing: pairing, deviceName: UIDevice.current.name, deviceID: Self.deviceID())
-        watchAlerts(c)
+        let c = RemoteClient(pairing: pairing, deviceName: UIDevice.current.name, deviceID: Self.deviceID(), pairingStore: store)
+        configure(c)
         c.start()
         client = c
+        followFonts(c)
         if RemoteNotifier.enabled { Task { await RemoteNotifier.requestAuthorization() } }
+    }
+
+    /// Keeps the font choices and the added fonts in step with the paired Mac (`FontSync`). Not in the demo.
+    private func followFonts(_ client: RemoteClient?) {
+        fontSyncTask?.cancel()
+        fontSyncTask = nil
+        fontSync = nil
+        guard let client, !client.isInProcess else { return }
+        let sync = FontSyncClient(transport: client)
+        fontSync = sync
+        fontSyncTask = sync.follow(client)
     }
 
     private static func deviceID() -> String {

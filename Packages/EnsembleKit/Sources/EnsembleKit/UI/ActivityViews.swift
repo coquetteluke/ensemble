@@ -10,11 +10,17 @@ public struct ActivityGroupView: View {
     @State private var expanded: Bool
     @State private var hovering = false
     @Environment(\.theme) private var theme
+    @Environment(\.transcriptFindHighlight) private var findHighlight
 
     public init(items: [TranscriptItem], resolutions: [String: PermissionResolution] = [:], expanded: Bool = false) {
         self.items = items
         self.resolutions = resolutions
         self._expanded = State(initialValue: expanded)
+    }
+
+    private var containsActiveFindMatch: Bool {
+        guard let activeID = findHighlight?.activeItemID else { return false }
+        return items.contains { $0.id == activeID }
     }
 
     public var body: some View {
@@ -69,6 +75,19 @@ public struct ActivityGroupView: View {
                 .transition(.opacity)
             }
         }
+        .onAppear {
+            if containsActiveFindMatch, !expanded { expanded = true }
+        }
+        .onChange(of: findHighlight?.activeItemID) {
+            if containsActiveFindMatch, !expanded {
+                withAnimation(.easeOut(duration: 0.15)) { expanded = true }
+            }
+        }
+        .onChange(of: findHighlight?.scrollToken) {
+            if containsActiveFindMatch, !expanded {
+                withAnimation(.easeOut(duration: 0.15)) { expanded = true }
+            }
+        }
     }
 
     @ViewBuilder private func step(_ item: TranscriptItem) -> some View {
@@ -79,8 +98,8 @@ public struct ActivityGroupView: View {
             } else {
                 ToolCardView(tool: tool)
             }
-        case .reasoning(_, let text, let streaming):
-            ReasoningRow(text: text, streaming: streaming)
+        case .reasoning(let id, let text, let streaming):
+            ReasoningRow(id: id, text: text, streaming: streaming)
         case .permission(let request):
             PermissionCardView(request: request, resolution: resolutions[request.id])
         default:
@@ -91,8 +110,9 @@ public struct ActivityGroupView: View {
 
 // MARK: - Working row
 
-/// The app icon's constellation, alive: four stars drift on their own orbits, the shape sways, and the links between them draw one after
-/// another, so the shape keeps connecting while an agent works. Still in snapshots and with Reduce Motion.
+/// The app icon's constellation, alive: four stars wander on their own orbits, the shape swings and breathes, and the links between
+/// them draw one after another with a flash where each one lands, so the shape keeps connecting while an agent works. The motion is
+/// wide on purpose: at 18 points a star has to travel a few points to be seen moving. Still in snapshots and with Reduce Motion.
 public struct ConstellationSpinner: View {
     var size: CGFloat
     /// A fixed moment to draw instead of animating (snapshots of single frames).
@@ -112,9 +132,9 @@ public struct ConstellationSpinner: View {
     /// The icon's five links.
     static let links: [(from: Int, to: Int)] = [(0, 1), (1, 3), (3, 2), (2, 0), (1, 2)]
     /// One full round of links, in seconds.
-    public static let period = 2.2
+    public static let period = 1.6
     /// Each star's own drift: frequencies (cycles a second) and phases, so they never move in step.
-    static let drift: [(fx: Double, fy: Double, phase: Double)] = [(0.55, 0.42, 0.0), (0.48, 0.62, 1.7), (0.66, 0.51, 3.1), (0.44, 0.58, 4.6)]
+    static let drift: [(fx: Double, fy: Double, phase: Double)] = [(0.83, 0.61, 0.0), (0.71, 0.93, 1.7), (0.97, 0.77, 3.1), (0.67, 0.87, 4.6)]
 
     public var body: some View {
         let side = theme.z(size)
@@ -152,40 +172,41 @@ public struct ConstellationSpinner: View {
                 var base = Path()
                 base.move(to: a)
                 base.addLine(to: b)
-                context.stroke(base, with: .color(line.opacity(0.25)), lineWidth: lineWidth)
+                context.stroke(base, with: .color(line.opacity(0.32)), lineWidth: lineWidth)
                 let state = Self.linkState(index: index, time: time)
                 guard state.alpha > 0 else { continue }
                 var drawn = Path()
                 drawn.move(to: a)
                 drawn.addLine(to: CGPoint(x: a.x + (b.x - a.x) * state.progress, y: a.y + (b.y - a.y) * state.progress))
-                context.stroke(drawn, with: .color(line.opacity(state.alpha)), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                context.stroke(drawn, with: .color(line.opacity(state.alpha)), style: StrokeStyle(lineWidth: lineWidth * 1.25, lineCap: .round))
                 glow[link.to] = max(glow[link.to], state.arrival)
             }
             let radius = side * 0.085
             for (index, point) in points.enumerated() {
                 let pulse = glow[index]
-                let halo = radius * (1.5 + 0.3 * pulse)
+                let halo = radius * (1.5 + 0.7 * pulse)
                 context.fill(Path(ellipseIn: CGRect(x: point.x - halo, y: point.y - halo, width: halo * 2, height: halo * 2)),
-                             with: .color(colors[index].opacity(0.14 + 0.16 * pulse)))
-                let core = radius * (1 + 0.18 * pulse)
+                             with: .color(colors[index].opacity(0.16 + 0.24 * pulse)))
+                let core = radius * (1 + 0.35 * pulse)
                 context.fill(Path(ellipseIn: CGRect(x: point.x - core, y: point.y - core, width: core * 2, height: core * 2)),
                              with: .color(colors[index]))
             }
         }
     }
 
-    /// Each star's place at `time`: its spot in the icon plus a small drift.
+    /// Each star's place at `time`: its spot in the icon, swung and scaled with the whole shape, plus its own drift.
     static func positions(at time: Double, side: CGFloat) -> [CGPoint] {
-        let reach = 0.07
-        // The whole constellation also sways a little around its middle.
-        let sway = 0.14 * sin(2 * .pi * 0.17 * time)
+        let reach = 0.1
+        // The whole constellation swings around its middle (about 24 degrees each way) and opens and closes a little.
+        let sway = 0.42 * sin(2 * .pi * 0.23 * time)
+        let breathe = 0.83 + 0.05 * sin(2 * .pi * 0.31 * time + 1.1)
         let center = (x: 0.52, y: 0.51)
         return stars.indices.map { index in
             let star = stars[index], move = drift[index]
-            let dx = star.x - center.x, dy = star.y - center.y
+            let dx = (star.x - center.x) * breathe, dy = (star.y - center.y) * breathe
             let x = center.x + dx * cos(sway) - dy * sin(sway) + reach * sin(2 * .pi * move.fx * time + move.phase)
             let y = center.y + dx * sin(sway) + dy * cos(sway) + reach * cos(2 * .pi * move.fy * time + move.phase * 0.7)
-            // A small inset keeps a glowing star inside the frame at the far end of its drift.
+            // The shape is drawn a little small so a glowing star stays inside the frame at the far end of its drift.
             return CGPoint(x: (0.06 + x * 0.88) * side, y: (0.06 + y * 0.88) * side)
         }
     }
@@ -207,6 +228,72 @@ public struct ConstellationSpinner: View {
         default:
             return (0, 0, 0)
         }
+    }
+}
+
+/// Crisp static Constellation emblem matching Ensemble's app icon (four linked stars: pearl, teal, amber, rose).
+/// Used in the sidebar brand header and the Launchpad empty state.
+public struct ConstellationMark: View {
+    var size: CGFloat
+    var badge: Bool
+    @Environment(\.theme) private var theme
+
+    public init(size: CGFloat = 18, badge: Bool = false) {
+        self.size = size
+        self.badge = badge
+    }
+
+    public var body: some View {
+        let side = theme.z(size)
+        Canvas { context, canvas in
+            let s = min(canvas.width, canvas.height)
+            let pad = s * (badge ? 0.18 : 0.10)
+            let span = s - pad * 2
+            let pts = ConstellationSpinner.stars.map { CGPoint(x: pad + $0.x * span, y: pad + $0.y * span) }
+            let lineColor = theme.isDark ? Color(hex: 0xA294FF) : theme.accent
+            let lineWidth = max(0.9, s * 0.055)
+            for link in ConstellationSpinner.links {
+                var path = Path()
+                path.move(to: pts[link.from])
+                path.addLine(to: pts[link.to])
+                context.stroke(path, with: .color(lineColor.opacity(theme.isDark ? 0.55 : 0.48)),
+                               style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            }
+            let colors: [Color] = [
+                theme.isDark ? Color(hex: 0xF6F6FE) : theme.accent,
+                Color(hex: 0x2ED6B3),
+                Color(hex: 0xF5AE3B),
+                Color(hex: 0xF266A7),
+            ]
+            let r = max(1.4, s * (badge ? 0.095 : 0.115))
+            for (i, pt) in pts.enumerated() {
+                let halo = r * 1.65
+                context.fill(Path(ellipseIn: CGRect(x: pt.x - halo, y: pt.y - halo, width: halo * 2, height: halo * 2)),
+                             with: .color(colors[i].opacity(theme.isDark ? 0.22 : 0.18)))
+                context.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+                             with: .color(colors[i]))
+            }
+        }
+        .frame(width: side, height: side)
+        .background {
+            if badge {
+                RoundedRectangle(cornerRadius: side * 0.28, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: theme.isDark
+                                ? [Color(hex: 0x2F2B6A), Color(hex: 0x16143A)]
+                                : [Color(hex: 0xECEBFF), Color(hex: 0xDDE2FA)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: side * 0.28, style: .continuous)
+                            .strokeBorder(theme.accent.opacity(theme.isDark ? 0.45 : 0.3), lineWidth: 1)
+                    )
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -234,14 +321,18 @@ public struct WorkingRow: View {
             Button {
                 withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
             } label: {
-                HStack(spacing: theme.z(10)) {
+                // Same 16 pt icon column and spacing as `ActivityGroupView`, so the text starts at the same x as the rows above.
+                HStack(spacing: theme.z(8)) {
                     if waitingForPermission {
                         Image(systemName: "hand.raised")
                             .font(theme.font(size: 12))
                             .foregroundStyle(theme.warning)
                             .frame(width: theme.z(16))
                     } else {
-                        ConstellationSpinner(size: 16).frame(width: theme.z(16))
+                        // The spinner is drawn larger than the column, centred over it, without widening it.
+                        Color.clear
+                            .frame(width: theme.z(16), height: theme.z(16))
+                            .overlay { ConstellationSpinner(size: 20) }
                     }
                     Text(Self.currentStep(items, waiting: waitingForPermission, baseDirectory: baseDirectory))
                         .font(theme.font(size: 13))
@@ -332,30 +423,51 @@ public struct WorkingRow: View {
 
 // MARK: - Task list
 
-/// The agent's todo list, pinned under the newest message: check marks for done, a spinner for the
-/// item in progress, dashed circles for the rest.
+/// The agent's task list, pinned under the newest message: a filled check for done, three dots in a circle for
+/// the step in progress, dashed circles for the rest. Background work still running for the session is counted
+/// on a line under the step in progress ("1 running task").
 public struct TaskListCard: View {
     let items: [TodoItem]
+    let runningTasks: Int
     @Environment(\.theme) private var theme
 
-    public init(items: [TodoItem]) { self.items = items }
+    public init(items: [TodoItem], runningTasks: Int = 0) {
+        self.items = items
+        self.runningTasks = runningTasks
+    }
+
+    /// "1 running task", "2 running tasks"; nil when nothing runs.
+    public static func runningLabel(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count == 1 ? "1 running task" : "\(count) running tasks"
+    }
 
     public var body: some View {
         let iconBaseline = theme.z(4.5)
+        // The line goes under the first step in progress only.
+        let runningRow = Self.runningLabel(runningTasks).flatMap { _ in items.firstIndex { $0.status == .inProgress } }
         VStack(alignment: .leading, spacing: theme.z(11)) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                 HStack(alignment: .firstTextBaseline, spacing: theme.z(10)) {
                     icon(item.status)
                         .frame(width: theme.z(16), height: theme.z(16))
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + iconBaseline }
-                    Text(item.status == .inProgress ? (item.activeForm ?? item.content) : item.content)
-                        .font(theme.font(size: 13.5))
-                        .foregroundStyle(color(item.status))
-                        .strikethrough(item.status == .cancelled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: theme.z(5)) {
+                        Text(item.status == .inProgress ? (item.activeForm ?? item.content) : item.content)
+                            .font(theme.font(size: 13.5))
+                            .foregroundStyle(color(item.status))
+                            .strikethrough(item.status == .cancelled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if offset == runningRow, let running = Self.runningLabel(runningTasks) {
+                            Text(running)
+                                .font(theme.font(size: 12.5).monospacedDigit())
+                                .foregroundStyle(theme.textPrimary)
+                                .padding(.leading, theme.z(10))
+                        }
+                    }
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(item.content), \(label(item.status))")
+                .accessibilityLabel(accessibilityText(item, running: offset == runningRow))
             }
         }
         .padding(.horizontal, theme.z(16))
@@ -375,7 +487,9 @@ public struct TaskListCard: View {
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(theme.background, theme.textSecondary)
         case .inProgress:
-            Spinner(size: 12.5, lineWidth: 1.6)
+            Image(systemName: "ellipsis.circle")
+                .font(theme.font(size: 14))
+                .foregroundStyle(theme.textPrimary)
         case .pending:
             Circle()
                 .strokeBorder(theme.textSecondary, style: StrokeStyle(lineWidth: theme.z(1.3), dash: [theme.z(2.4), theme.z(2.1)]))
@@ -387,12 +501,19 @@ public struct TaskListCard: View {
         }
     }
 
+    /// Only the step in progress is bright; done and to-do steps step back.
     private func color(_ status: TodoItem.Status) -> Color {
         switch status {
-        case .completed: theme.textSecondary
+        case .inProgress: theme.textPrimary
+        case .completed, .pending: theme.textSecondary
         case .cancelled: theme.textTertiary
-        case .inProgress, .pending: theme.textPrimary
         }
+    }
+
+    private func accessibilityText(_ item: TodoItem, running: Bool) -> String {
+        var text = "\(item.content), \(label(item.status))"
+        if running, let label = Self.runningLabel(runningTasks) { text += ", \(label)" }
+        return text
     }
 
     private func label(_ status: TodoItem.Status) -> String {

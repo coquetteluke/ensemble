@@ -1,13 +1,8 @@
-Ensemble Serif is a modified version of Merriweather, made for Ensemble in 2026 (weights
-remapped, renamed). It is licensed, like Merriweather, under the SIL Open Font
-License 1.1 below. "Merriweather" is a Reserved Font Name, so the modified font has a new name.
-Build script: tools/fonts/build-ensemble-serif.py
-
-Copyright 2020 The Merriweather Project Authors (https://github.com/EbenSorkin/Merriweather4) with Reserved Font Name "Merriweather".
+Copyright 2020 The Roboto Serif Project Authors (https://github.com/googlefonts/RobotoSerif)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-https://openfontlicense.org
+http://scripts.sil.org/OFL
 
 
 -----------------------------------------------------------

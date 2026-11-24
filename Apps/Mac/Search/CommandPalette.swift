@@ -9,7 +9,6 @@ struct CommandPalettePanel: View {
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
     @State private var contentHeight: CGFloat = 0
 
     static let width: CGFloat = 620
@@ -35,7 +34,7 @@ struct CommandPalettePanel: View {
     }
 
     private var context: CommandContext {
-        CommandContext(store: store, window: window, search: search, openWindow: openWindow, openSettings: openSettings)
+        CommandContext(store: store, window: window, search: search, openWindow: openWindow, openSettings: { window.openSettings() })
     }
 
     var body: some View {
@@ -71,13 +70,13 @@ struct CommandPalettePanel: View {
         .padding(.vertical, theme.z(6))
 
         if isSnapshot {
-            rows.frame(maxHeight: theme.z(430), alignment: .top).fixedSize(horizontal: false, vertical: true).clipped()
+            rows.frame(maxHeight: theme.z(420), alignment: .top).fixedSize(horizontal: false, vertical: true).clipped()
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
                     rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
-                .frame(height: min(max(contentHeight, theme.z(44)), theme.z(430)))
+                .frame(height: min(max(contentHeight, theme.z(44)), theme.z(420)))
                 .onChange(of: search.paletteSelection) {
                     guard entries.indices.contains(search.paletteSelection) else { return }
                     proxy.scrollTo(entries[search.paletteSelection].id)
@@ -116,7 +115,7 @@ private struct CommandRow: View {
         }
         .padding(.horizontal, theme.z(10))
         .frame(height: theme.z(34))
-        .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(selected ? theme.selection : (hovering ? theme.hover : .clear)))
+        .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(selected ? theme.raisedSelection : (hovering ? theme.raisedHover : .clear)))
         .padding(.horizontal, theme.z(8))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }

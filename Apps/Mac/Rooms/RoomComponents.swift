@@ -11,6 +11,7 @@ extension RoomMode {
         case .team: "person.3"
         case .debate: "bubble.left.and.bubble.right"
         case .roundTable: "circle.hexagongrid"
+        case .compete: "trophy"
         }
     }
 
@@ -19,13 +20,79 @@ extension RoomMode {
         switch self {
         case .team: "The lead splits the work, everyone builds at once, and each piece is reviewed by another agent."
         case .debate: "Agents argue a question in rounds, then the judge writes the verdict. No file edits."
+        case .compete: "Every agent builds the same task in parallel in its own branch; compare results and keep the winner."
         case .roundTable: "Agents agree on one plan in turns, then one builds while the others review each step."
         case .solo: "One agent, like a normal chat."
         }
     }
 
     /// Display order in the new room sheet.
-    static let sheetOrder: [RoomMode] = [.team, .debate, .roundTable, .solo]
+    static let sheetOrder: [RoomMode] = [.team, .debate, .compete, .roundTable, .solo]
+}
+
+/// One-click room presets shown in the New Room sheet and Launchpad.
+enum RoomTemplate: String, CaseIterable, Identifiable {
+    case buildAndReview
+    case blindDebate
+    case compete
+    case redTeam
+    case council
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .buildAndReview: "Build & Review"
+        case .blindDebate: "Blind Debate"
+        case .compete: "Compete"
+        case .redTeam: "Red Team"
+        case .council: "Council"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .buildAndReview: "hammer"
+        case .blindDebate: "eye.slash"
+        case .compete: "trophy"
+        case .redTeam: "shield.lefthalf.filled"
+        case .council: "circle.hexagongrid"
+        }
+    }
+
+    var mode: RoomMode {
+        switch self {
+        case .buildAndReview: .team
+        case .blindDebate, .redTeam: .debate
+        case .compete: .compete
+        case .council: .roundTable
+        }
+    }
+
+    var blindDebate: Bool { self == .blindDebate }
+
+    var debateRounds: Int {
+        switch self {
+        case .blindDebate: 2
+        case .redTeam: 3
+        default: 3
+        }
+    }
+
+    var agentRoles: [(name: String, role: String)] {
+        switch self {
+        case .buildAndReview:
+            [("Lead", "Architect & task planner"), ("Builder", "Implementation & tests"), ("Reviewer", "Code quality & edge cases")]
+        case .blindDebate:
+            [("Advocate", "Argue the clearest, strongest path"), ("Skeptic", "Challenge assumptions and failure modes"), ("Pragmatist", "Weigh maintenance, cost, and speed")]
+        case .compete:
+            [("Contender 1", "Clean, minimal implementation"), ("Contender 2", "Performance-focused implementation"), ("Contender 3", "Comprehensive, test-first implementation")]
+        case .redTeam:
+            [("Designer", "Propose the architecture"), ("Security", "Find exploits, leaks, and race conditions"), ("Ops", "Stress-test failure recovery and scale")]
+        case .council:
+            [("Architect", "System design and interfaces"), ("Implementer", "Build step by step"), ("Verifier", "Review diffs and catch regressions")]
+        }
+    }
 }
 
 extension AgentActivity {
@@ -102,15 +169,16 @@ struct AgentDot: View {
 struct AgentDots: View {
     let colors: [String]
     var size: CGFloat = 7
+    var maxCount: Int = 6
     var ring: Color
     @Environment(\.theme) private var theme
     var body: some View {
         HStack(spacing: theme.z(-2)) {
-            ForEach(Array(colors.prefix(6).enumerated()), id: \.offset) { _, hex in
+            ForEach(Array(colors.prefix(maxCount).enumerated()), id: \.offset) { _, hex in
                 Circle()
                     .fill(Color(hexString: hex))
                     .frame(width: theme.z(size), height: theme.z(size))
-                    .overlay(Circle().stroke(ring, lineWidth: 1.5))
+                    .overlay(Circle().stroke(ring, lineWidth: theme.z(1.5)))
             }
         }
     }
@@ -126,9 +194,11 @@ struct RoomTag: View {
         Text(text)
             .font(theme.font(size: 10.5, weight: .semibold))
             .foregroundStyle(color ?? theme.textSecondary)
+            .lineLimit(1)
             .padding(.horizontal, theme.z(6))
             .frame(height: theme.z(17))
             .background(RoundedRectangle(cornerRadius: theme.z(4.5), style: .continuous).fill((color ?? theme.textSecondary).opacity(0.13)))
+            .fixedSize()
     }
 }
 
@@ -143,11 +213,14 @@ struct RoomSectionTitle: View {
             Text(text)
                 .font(theme.font(size: 13, weight: .semibold))
                 .foregroundStyle(theme.textPrimary)
-            Spacer(minLength: 4)
+                .lineLimit(1)
+            Spacer(minLength: theme.z(4))
             if let trailing {
                 Text(trailing)
                     .font(theme.font(size: 11.5).monospacedDigit())
                     .foregroundStyle(theme.textTertiary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
         }
     }
@@ -174,11 +247,13 @@ struct ChoiceChip<Value: Hashable>: View {
             HStack(spacing: theme.z(6)) {
                 if let dotHex { AgentDot(hex: dotHex, size: 8) }
                 if let symbol { Image(systemName: symbol).font(theme.font(size: 11.5)) }
-                Text(title)
-                    .font(theme.font(size: 12.5))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: maxWidth, alignment: .leading)
+                if !title.isEmpty {
+                    Text(title)
+                        .font(theme.font(size: 12.5))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: maxWidth.map { theme.z($0) }, alignment: .leading)
+                }
                 Image(systemName: "chevron.down")
                     .font(theme.font(size: 8, weight: .bold))
                     .opacity(0.7)
@@ -242,7 +317,7 @@ struct ChoiceList<Value: Hashable>: View {
                         .padding(.vertical, theme.z(6))
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .buttonStyle(RowButtonStyle(cornerRadius: theme.z(6)))
+                    .buttonStyle(RowButtonStyle(cornerRadius: theme.z(6), raised: true))
                     .disabled(!option.enabled)
                 }
             }
@@ -270,7 +345,7 @@ struct RoomTextEditor: View {
                 Text(text.isEmpty ? placeholder : text)
                     .font(font)
                     .foregroundStyle(text.isEmpty ? theme.textTertiary : theme.textPrimary)
-                    .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: theme.z(minHeight), alignment: .topLeading)
                     .padding(.horizontal, theme.z(10))
                     .padding(.vertical, theme.z(8))
             } else {
@@ -288,7 +363,7 @@ struct RoomTextEditor: View {
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, theme.z(5))
                     .padding(.vertical, theme.z(8))
-                    .frame(minHeight: minHeight, maxHeight: maxHeight)
+                    .frame(minHeight: theme.z(minHeight), maxHeight: theme.z(maxHeight))
             }
         }
         .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(theme.isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.035)))
@@ -316,7 +391,12 @@ struct RoomHeaderButton: View {
         Button(action: action) {
             HStack(spacing: theme.z(5)) {
                 Image(systemName: symbol).font(theme.font(size: 11, weight: .medium))
-                if !compact { Text(title).font(theme.font(size: 12.5, weight: .medium)) }
+                if !compact {
+                    Text(title)
+                        .font(theme.font(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
             .foregroundStyle(tint ?? theme.textPrimary)
             .padding(.horizontal, theme.z(10))

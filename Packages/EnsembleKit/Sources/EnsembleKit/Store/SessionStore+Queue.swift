@@ -82,16 +82,20 @@ extension SessionStore {
 
     /// What Send now would do for this session right now.
     public func sendNowBehavior(for sessionID: String) -> SendNowBehavior {
-        guard let session = byID[sessionID], session.isWorking else { return .send }
-        return steeringControl?.canSteer(sessionID) == true ? .steer : .stopAndSend
+        let primaryID = primarySessionID(for: sessionID)
+        guard let session = byID[primaryID], session.isWorking else { return .send }
+        if pendingNextModel[primaryID] != nil { return .stopAndSend }
+        return steeringControl?.canSteer(primaryID) == true ? .steer : .stopAndSend
     }
 
-    /// Holds the message when the session is working. Returns true when it was held.
+    /// Holds the message when the session is working or already delivering a send. Returns true when it was held.
     func enqueueIfBusy(_ text: String, files: [URL], to sessionID: String) -> Bool {
-        guard let session = byID[sessionID], session.isWorking else { return false }
+        let primaryID = primarySessionID(for: sessionID)
+        guard let session = byID[primaryID],
+              session.isWorking || deliveringSessionIDs.contains(primaryID) else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !files.isEmpty else { return true }
-        queues[sessionID, default: []].append(QueuedMessage(text: trimmed, files: files))
+        queues[primaryID, default: []].append(QueuedMessage(text: trimmed, files: files))
         return true
     }
 
@@ -109,51 +113,70 @@ extension SessionStore {
         return message
     }
 
+    /// Sends a message right now while the agent works (Option-Return in the composer): steers into the running
+    /// turn when the engine allows it, otherwise stops and sends immediately. When idle, sends normally.
+    public func steerNow(_ text: String, files: [URL] = [], in sessionID: String) async {
+        guard let session = byID[sessionID] else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !files.isEmpty else { return }
+        if !session.isWorking {
+            await send(trimmed, files: files, to: sessionID)
+            return
+        }
+        let message = QueuedMessage(text: trimmed, files: files)
+        queues[sessionID, default: []].append(message)
+        await sendNow(message.id, in: sessionID)
+    }
+
     /// Sends one held message now. While the agent works it joins the running turn when the engine allows that
     /// (the agent reads it after the tool calls in flight); otherwise the turn is stopped and the message sent.
     public func sendNow(_ messageID: UUID, in sessionID: String) async {
-        guard let session = byID[sessionID], let message = takeQueued(messageID, in: sessionID) else { return }
-        switch sendNowBehavior(for: sessionID) {
+        let primaryID = primarySessionID(for: sessionID)
+        guard let session = byID[primaryID], let message = takeQueued(messageID, in: primaryID) else { return }
+        switch sendNowBehavior(for: primaryID) {
         case .send:
-            await deliver(message.text, files: message.files, to: sessionID)
+            await deliver(message.text, files: message.files, to: primaryID)
 
         case .steer:
             guard let control = steeringControl else { return }
-            let item = TranscriptItem.user(id: "user-\(UUID().uuidString)", text: Self.shownText(message.text, files: message.files), date: Date())
+            // The row shows what was typed; attached pictures and files hang on it, as in `deliver`.
+            let item = TranscriptItem.user(id: "user-\(UUID().uuidString)", text: message.text, date: Date())
+            let attached = MessageAttachments.forFiles(message.files)
+            if !attached.isEmpty { session.attachments[item.id] = attached }
+            if let refusal = spendingCapRefusal(model: effectiveModel(for: session)) {
+                session.items.append(item)
+                session.items.append(.error(id: "cap-\(UUID().uuidString)", message: "Not sent. " + refusal.message))
+                session.touch()
+                return
+            }
             session.items.append(item)
             session.info.updated = Date()
             session.touch()
+            noteUserMessageSent(primaryID, text: message.text)
             do {
-                try await control.steer(sessionID, text: message.text, files: message.files)
+                try await control.steer(primaryID, text: message.text, files: message.files)
             } catch {
                 session.items.removeAll { $0.id == item.id }
                 session.touch()
-                queues[sessionID, default: []].insert(message, at: 0)
+                queues[primaryID, default: []].insert(message, at: 0)
                 lastError = "Could not send: \(error.localizedDescription)"
             }
 
         case .stopAndSend:
-            queueRuntime[sessionID, default: QueueRuntime()].sending = true
-            defer { queueRuntime[sessionID]?.sending = false }
+            queueRuntime[primaryID, default: QueueRuntime()].sending = true
+            defer { queueRuntime[primaryID]?.sending = false }
             do {
-                try await engine.interrupt(sessionID)
+                try await engine.interrupt(backingSessionID(for: primaryID))
             } catch {
-                queues[sessionID, default: []].insert(message, at: 0)
+                queues[primaryID, default: []].insert(message, at: 0)
                 lastError = "Could not stop the agent: \(error.localizedDescription)"
                 return
             }
-            await waitUntilIdle(sessionID, timeout: .seconds(10))
+            await waitUntilIdle(primaryID, timeout: .seconds(10))
             // Let the stopped turn's last events land first, so they cannot mark the new turn idle.
             try? await Task.sleep(for: Self.queueSettleDelay)
-            await deliver(message.text, files: message.files, to: sessionID)
+            await deliver(message.text, files: message.files, to: primaryID)
         }
-    }
-
-    /// The text shown in the transcript for a message with attachments.
-    static func shownText(_ text: String, files: [URL]) -> String {
-        guard !files.isEmpty else { return text }
-        let names = files.map(\.lastPathComponent).joined(separator: ", ")
-        return text.isEmpty ? "Attached: \(names)" : "\(text)\n\nAttached: \(names)"
     }
 
     /// Stops held messages from going out on their own (the user stopped the turn). It holds whether or not the
@@ -201,7 +224,7 @@ extension SessionStore {
         guard let session = byID[sessionID], session.activity == .idle,
               let list = queues[sessionID], !list.isEmpty else { return }
         let runtime = queueRuntime[sessionID] ?? QueueRuntime()
-        guard !runtime.held, !runtime.sending else { return }
+        guard !runtime.held, !runtime.sending, !deliveringSessionIDs.contains(sessionID) else { return }
         let batch = queuedDelivery(for: sessionID) == .combined ? list : [list[0]]
         let rest = Array(list.dropFirst(batch.count))
         queues[sessionID] = rest.isEmpty ? nil : rest

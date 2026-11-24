@@ -29,10 +29,26 @@ enum SnapshotRenderer {
     static func run(outputDirectory: URL) {
         let zoom = requestedZoom
         _ = NSApplication.shared
+        // Snapshots draw the default fonts, whatever is chosen on this Mac, and never read added fonts.
+        // `--chat-font <id>` and `--interface-font <id>` draw every snapshot in another built-in font.
+        FontStore.shared = .temporary()
+        for role in FontRole.allCases {
+            let arguments = CommandLine.arguments
+            guard let index = arguments.firstIndex(of: "--\(role.rawValue)-font"), index + 1 < arguments.count,
+                  let font = FontStore.shared.choices.first(where: { $0.id == arguments[index + 1] }) else { continue }
+            FontStore.shared.select(font, for: role)
+        }
         do {
             try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         } catch {
             print("Could not create \(outputDirectory.path): \(error.localizedDescription)")
+            return
+        }
+
+        // `--only parity` renders just the screens in `ParitySnapshots`, for a quick look while working on them.
+        if let index = CommandLine.arguments.firstIndex(of: "--only"), index + 1 < CommandLine.arguments.count,
+           CommandLine.arguments[index + 1] == "parity" {
+            ParitySnapshots.render(to: outputDirectory, zoom: zoom)
             return
         }
 
@@ -107,6 +123,23 @@ enum SnapshotRenderer {
             VStack(spacing: 0) {
                 SettingsTabStrip(selected: "Accounts")
                 AccountsSettingsView(store: store)
+            }
+        }
+
+        // First launch without the engine: ready to install (with and without Homebrew), downloading, and a failure.
+        let noHomebrew = EngineSetup(homebrewInstalled: false, openCodeInstalled: false)
+        let withHomebrew = EngineSetup(homebrewInstalled: true, openCodeInstalled: false)
+        let setups: [(String, EngineSetup, EngineSetupView.Install)] = [
+            ("engine-setup", noHomebrew, .idle),
+            ("engine-setup-homebrew", withHomebrew, .idle),
+            ("engine-setup-downloading", noHomebrew, .working(.downloading(fraction: 0.43))),
+            ("engine-setup-failed", noHomebrew, .failed(EngineInstaller.InstallError.wrongChecksum.localizedDescription)),
+        ]
+        for (name, setup, install) in setups {
+            for scheme in [ColorScheme.dark, .light] {
+                save("\(name)-\(scheme == .dark ? "dark" : "light")", width: 980, height: 620, scheme: scheme) {
+                    EngineSetupView(retry: {}, fixedSetup: setup, install: install)
+                }
             }
         }
 
@@ -240,6 +273,28 @@ enum SnapshotRenderer {
         }
         checkSidePane()
 
+        // The new session page in the centre of the window (it replaced the sheet).
+        let newSessionWindow = WindowState()
+        newSessionWindow.showSidebar = true
+        newSessionWindow.showContextPanel = true
+        newSessionWindow.beginNewSession()
+        for scheme in [ColorScheme.dark, .light] {
+            save("main-window-new-session-\(scheme == .dark ? "dark" : "light")", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: newSessionWindow, rooms: roomSeed.controller, remoteControlOverride: true,
+                         zoomOverride: zoom)
+            }
+        }
+
+        // Settings as a page in the window.
+        let settingsWindow = WindowState()
+        settingsWindow.showSidebar = true
+        settingsWindow.showContextPanel = true
+        settingsWindow.openSettings()
+        save("main-window-settings-dark", width: 1440, height: 900) {
+            MainView(store: store, window: settingsWindow, rooms: roomSeed.controller, remoteControlOverride: true,
+                     zoomOverride: zoom)
+        }
+
         // The review pane in the window's right-hand pane, for a session and for a room.
         let reviewWindow = WindowState()
         reviewWindow.showSidebar = true
@@ -286,6 +341,12 @@ enum SnapshotRenderer {
         written += ModelPickerSnapshots.render(to: outputDirectory, zoom: zoom)
         written += ConstellationSnapshots.render(to: outputDirectory, zoom: zoom)
         written += PlanUsageSnapshots.render(to: outputDirectory, zoom: zoom)
+        written += RelaySnapshots.render(to: outputDirectory, zoom: zoom)
+        written += ParitySnapshots.render(to: outputDirectory, zoom: zoom)
+        written += FontSnapshots.render(to: outputDirectory, zoom: zoom)
+        written += LinkedSessionsSnapshots.render(to: outputDirectory, zoom: zoom)
+        written += TranscriptParitySnapshots.render(to: outputDirectory, zoom: zoom)
+        written += SettingsSnapshots.render(to: outputDirectory, zoom: zoom)
 
         print("Rendered \(written.count) snapshots:")
         for path in written { print(path) }

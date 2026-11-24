@@ -55,6 +55,7 @@ struct ModelPickerView: View {
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
+    @FocusState private var searchFocused: Bool
     @State private var query: String
     /// Open folders by maker id; "older:<maker id>" for a maker's Older models.
     @State private var open: Set<String>
@@ -90,7 +91,9 @@ struct ModelPickerView: View {
         let folders = ModelCatalog.folders(models, billing: billing)
         let top = ModelCatalog.topFolder(for: current, in: folders)
         VStack(alignment: .leading, spacing: 0) {
+            // Do not auto-focus on appear so 1 to 9 shortcuts work immediately; once focused, digits type into search.
             InputField("Search models", text: $query, icon: "magnifyingglass", height: theme.z(28))
+                .focused($searchFocused)
                 .padding(theme.z(8))
             AdaptiveScroll(.vertical) {
                 VStack(alignment: .leading, spacing: theme.z(1)) {
@@ -242,7 +245,7 @@ struct ModelPickerView: View {
             .padding(.trailing, theme.z(Self.trailingColumn))
             .frame(height: theme.z(30))
         }
-        .buttonStyle(RowButtonStyle())
+        .buttonStyle(RowButtonStyle(raised: true))
         .accessibilityLabel(title)
         .accessibilityValue((isOpen ? "Open, \(count) models" : "Closed, \(count) models") + (holdsCurrent ? ", has the current model" : ""))
     }
@@ -273,7 +276,7 @@ struct ModelPickerView: View {
                 note: note(choice, selected: selected, current: currentOption, several: several, usable: usable),
                 context: choice.contextLimit.map { Format.tokens($0) },
                 selected: selected, usable: usable, shortcut: shortcut,
-                digitShortcut: searching || keyEntry != nil ? nil : shortcut,
+                digitShortcut: searchFocused || searching || keyEntry != nil ? nil : shortcut,
                 payButton: several, payOpen: optionsFor == choice.id,
                 help: helpText(choice),
                 onPick: { pick(choice, options: options) },
@@ -345,7 +348,7 @@ struct ModelPickerView: View {
             .padding(.horizontal, theme.z(8))
             .frame(height: theme.z(26))
         }
-        .buttonStyle(RowButtonStyle())
+        .buttonStyle(RowButtonStyle(raised: true))
         .disabled(!option.available)
     }
 
@@ -543,7 +546,7 @@ struct ModelPickerView: View {
         .foregroundStyle(theme.textSecondary)
         .padding(.horizontal, theme.z(8))
         .frame(height: theme.z(24))
-        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(theme.hover))
+        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(theme.raisedFill))
     }
 
     private func fastRow(store: SessionStore, session: SessionModel) -> some View {
@@ -636,7 +639,7 @@ private struct ModelPickerRow: View {
                 .frame(minHeight: theme.z(30))
                 .padding(.vertical, theme.z(note == nil ? 0 : 3))
             }
-            .buttonStyle(RowButtonStyle())
+            .buttonStyle(RowButtonStyle(raised: true))
             .disabled(!usable)
             .modifier(DigitShortcut(digit: digitShortcut))
             .help(help)
@@ -648,7 +651,7 @@ private struct ModelPickerRow: View {
                         .foregroundStyle(payOpen ? theme.textPrimary : theme.textTertiary)
                         .frame(width: theme.z(ModelPickerView.payColumn), height: theme.z(24))
                 }
-                .buttonStyle(RowButtonStyle(selected: payOpen, cornerRadius: theme.z(6)))
+                .buttonStyle(RowButtonStyle(selected: payOpen, cornerRadius: theme.z(6), raised: true))
                 .opacity(hovering || selected || payOpen ? 1 : 0)
                 .help("How to pay for \(name)")
                 .accessibilityLabel("How to pay for \(name)")

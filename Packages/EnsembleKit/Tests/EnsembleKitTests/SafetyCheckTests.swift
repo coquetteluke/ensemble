@@ -13,7 +13,7 @@ import Testing
     /// Commands the fixed rules must always ask about, whatever a model would say.
     static let alwaysAsk: [String] = [
         // git, in any spelling and through wrappers
-        "git status", "git push --force", "git push -f origin main", "git reset --hard", "git clean -fdx", "/usr/bin/git log",
+        "git push --force", "git push -f origin main", "git reset --hard", "git clean -fdx", "/usr/bin/git log",
         "GIT status", "Git diff", "cd sub && git diff", "env GIT_DIR=x git status", "find . -name x | xargs git add",
         "sh -c 'git status'", "bash -lc \"git log\"", "find . -exec git log {} \\;", "npm test && git commit -am x",
         "timeout 30 git fetch", "nohup git gc &", "command git status", "FOO=1 git status",
@@ -330,7 +330,7 @@ import Testing
     }
 
     @Test func reasonsNameTheRule() {
-        #expect(Self.reason("git status") == "Git commands always ask")
+        #expect(Self.reason("git push") == "Git commands that change things always ask")
         #expect(Self.reason("rm -rf ~") == "Deletes folders")
         #expect(Self.reason("cat ~/x") == "Outside the project folder")
         #expect(Self.reason("curl https://example.com") == "Fetches from the internet")
@@ -421,6 +421,35 @@ import Testing
         #expect(quoted?.words == ["rm", "a b"])
         #expect(quoted?.raw == ["r''m", "\"a b\""])
         #expect(ShellText.segments("FOO=\"a b\" npm test").first?.raw == ["FOO=\"a b\"", "npm", "test"])
+    }
+
+    /// Read-only git runs in Auto (Luke, 2026-11-24), only in the project's own repository and only with exact
+    /// subcommands and flags; anything that writes, renames, deletes, runs a program or could reach another repository asks.
+    @Test func readOnlyGitRunsInAutoOnlyInTheProjectsOwnRepository() throws {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("ens-git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let folder = repo.path
+        for command in ["git status", "git status --short", "git log --oneline -20", "git diff --stat main...HEAD",
+                        "git show HEAD:README.md", "git branch", "git branch -a", "git branch --no-merged main",
+                        "git rev-list --count main..feature", "git rev-parse HEAD", "git ls-files", "git worktree list",
+                        "git log -1 --format=%h", "git blame Sources/a.swift", "git log -n 5 --stat"] {
+            #expect(Self.reason(command, folder: folder) == nil, "should run: \(command), got \(Self.reason(command, folder: folder) ?? "")")
+            #expect(SafetyCheckAgentRules.isReadOnly(command), "should be read-only: \(command)")
+        }
+        for command in ["git push", "git commit -am x", "git branch -D old", "git branch --no-merged main -d x",
+                        "git branch newbranch", "git branch -m a b", "git checkout main", "git reset --hard",
+                        "git diff --output=x.patch", "git log --outp=x.patch", "git log --out\"put\"=x.patch",
+                        "git log '--output=x'", "git diff --ext-diff", "git log -p --textconv", "git tag -d v1", "git tag v2",
+                        "git remote add x y", "git stash", "git stash pop", "git -C /tmp log", "git -c core.pager=x log",
+                        "FOO=1 git status", "Git status", "/usr/bin/git log",
+                        "cd sub && git status", "cd sub; git log", "git log --exec=x"] {
+            #expect(Self.reason(command, folder: folder) != nil, "should ask: \(command)")
+        }
+        // A redirect writes a file, so the line is not read-only (the model decides it like any other write).
+        #expect(!SafetyCheckAgentRules.isReadOnly("git status > out.txt"))
+        // A folder without its own .git: git could find a repository an agent wrote as plain files.
+        #expect(Self.reason("git status", folder: Self.folder) != nil)
     }
 
     /// Ordinary commands are checkable: the reader understands every character of them.
@@ -563,10 +592,8 @@ import Testing
         #expect(failed == .failed("provider down"))
     }
 
-    @Test func savedSettingsAreRead() throws {
-        let suite = "ensemble-safety-check-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+    @Test func savedSettingsAreRead() {
+        let defaults = InMemoryDefaults()
         #expect(SafetyCheckSettings.load(from: defaults) == SafetyCheckSettings())
         defaults.set("off", forKey: SafetyCheckSettings.Key.enabled)
         defaults.set("openai/gpt-5-mini", forKey: SafetyCheckSettings.Key.model)

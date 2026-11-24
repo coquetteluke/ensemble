@@ -12,12 +12,31 @@ extension RoomEngine {
     func startDebate(question: String) async {
         let rounds = max(1, state.spec.debateRounds)
         let judge = debateJudgeID
+        let blind = state.spec.blindDebate
+        var labels: [UUID: String] = [:]
+        if blind {
+            let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+            // Deterministic per-run shuffle so ordering does not reveal roster position.
+            let shuffled = activeAgentIDs.shuffled()
+            for (index, id) in shuffled.enumerated() {
+                let letter = index < letters.count ? String(letters[index]) : "\(index + 1)"
+                labels[id] = "Response \(letter)"
+            }
+        }
         update {
             $0.phase = .debating
-            $0.debate = DebateState(question: question, round: 1, totalRounds: rounds, judgeID: judge)
+            $0.debate = DebateState(question: question, round: 1, totalRounds: rounds, judgeID: judge,
+                                    blind: blind, blindLabels: labels, revealed: false)
         }
         let text = debateOpeningText(question: question, rounds: rounds)
         await deliverAll(activeAgentIDs.map { ($0, OutgoingMessage(channel: .synthetic, text: text, duty: .argue(round: 1))) })
+    }
+
+    /// Reveals the agent and model names of a blind debate.
+    public func revealBlindDebate() {
+        guard state.debate?.blind == true, state.debate?.revealed == false else { return }
+        update { $0.debate?.revealed = true }
+        notice("Models revealed for this blind debate.")
     }
 
     func argued(_ id: UUID, round: Int, text: String) async {
@@ -49,8 +68,12 @@ extension RoomEngine {
     }
 
     func startJudging() async {
-        update { $0.phase = .judging }
-        if let judge = state.debate?.judgeID, isActive(judge) {
+        let judge = debateJudgeID
+        update {
+            $0.phase = .judging
+            $0.debate?.judgeID = judge
+        }
+        if let judge, isActive(judge) {
             await deliver(judge, OutgoingMessage(channel: .synthetic, text: judgeText(), duty: .verdict))
         } else {
             update { $0.pendingDecision = .judge }

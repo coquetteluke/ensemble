@@ -28,16 +28,8 @@ struct SafetyCheckSettingsSection: View {
                 get: { check.isOn },
                 set: { enabledSetting = $0 ? "on" : "off" }
             ))
-            Picker("Model", selection: $modelSetting) {
-                Text("Same provider as each session").tag("")
-                ForEach(check.models) { model in
-                    Text(Self.label(model)).tag(model.ref.description)
-                }
-                if !modelSetting.isEmpty, !check.models.contains(where: { $0.ref.description == modelSetting }) {
-                    Text("\(modelSetting) (not available, each session's provider is used)").tag(modelSetting)
-                }
-            }
-            .disabled(!check.isOn)
+            SettingsPicker("Model", selection: $modelSetting, options: modelOptions(check.models), menuWidth: 380)
+                .disabled(!check.isOn)
             Toggle("Also check commands in Accept edits", isOn: $checkAcceptEdits)
                 .disabled(!check.isOn)
         } header: {
@@ -46,7 +38,7 @@ struct SafetyCheckSettingsSection: View {
             VStack(alignment: .leading, spacing: theme.z(6)) {
                 Text("OpenCode agents in Auto ask before any command outside a short read-only list. With this on, a model reads each such command with your latest message and may approve it only if it is a build, a test, a linter or a read-only command such as ls or grep. Everything else asks as before, and so does every command when the model is unsure, answers in any other way, fails or takes longer than 5 seconds. Approved tool cards show Checked, and each session lists the decisions in its side panel.")
                 Text(dataLine)
-                Text("Always asks, whatever the model says: git, network access, files outside the project, hidden and protected files, commands such as rm -r, sudo, installs and publishing packages, and shell syntax the check cannot read, such as wildcards or $(...).")
+                Text("Read-only git (status, log, diff, show, branch lists) runs on its own. Always asks, whatever the model says: git that changes things, network access, files outside the project, hidden and protected files, commands such as rm -r, sudo, installs and publishing packages, and shell syntax the check cannot read, such as wildcards or $(...).")
                 Text("Gemini agents in Auto ask Ensemble before every edit and command. Edits inside the project, except hidden and protected files, and the same read-only commands run on their own, and a request to run outside Antigravity's sandbox always asks. Other commands go to the model chosen above. With Same provider as each session they ask, because Gemini's provider is not one this check can use.")
                 Text("Not a sandbox: an approved command runs with your permissions, and project scripts it starts, such as npm test or make, can do anything. Claude agents use their own auto mode.")
             }
@@ -61,6 +53,16 @@ struct SafetyCheckSettingsSection: View {
         .onChange(of: enabledSetting) { apply() }
         .onChange(of: modelSetting) { apply() }
         .onChange(of: checkAcceptEdits) { apply() }
+    }
+
+    /// "Same provider as each session", each model the check can use, and the saved model when it is no longer offered.
+    private func modelOptions(_ models: [SafetyCheckModel]) -> [SettingsOption<String>] {
+        var options = [SettingsOption(value: "", title: "Same provider as each session")]
+        options += models.map { SettingsOption(value: $0.ref.description, title: Self.label($0)) }
+        if !modelSetting.isEmpty, !models.contains(where: { $0.ref.description == modelSetting }) {
+            options.append(SettingsOption(value: modelSetting, title: "\(modelSetting) (not available, each session's provider is used)"))
+        }
+        return options
     }
 
     /// Copies the saved choices into the store.

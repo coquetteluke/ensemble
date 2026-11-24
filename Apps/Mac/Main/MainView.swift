@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import EnsembleKit
 
 /// The main window: sidebar, centre (transcript and composer, two to four sessions side by side, a room, or Hub /
@@ -10,14 +11,22 @@ struct MainView: View {
     var rooms: RoomsController?
     /// Search, command palette, shortcut list and file links for this window (the app passes its own).
     var search = SearchCenter()
-    /// Snapshots pass a fixed value; the app uses the stored setting.
+    /// Remote Control for the iPhone app; nil before the app has made the controller.
+    var remote: RemoteControlController?
+    /// Snapshots pass a fixed value; the app shows and changes the real switch.
     var remoteControlOverride: Bool?
 
-    @AppStorage("remoteControlEnabled") private var remoteControl = false
     @AppStorage(Zoom.storageKey) private var zoom = 1.0
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @Environment(\.openSettings) private var openSettings
+    @State private var showPromoteSheet = false
+    @State private var promotingToRoom = false
+    /// Widths the user dragged the sidebar and the right-hand pane to (before zoom); the pane's per kind of pane.
+    @AppStorage("sidebarWidth") private var storedSidebarWidth = Double(MainView.sidebarWidth)
+    @AppStorage("sidePaneWidths") private var storedPaneWidths = ""
+    @State private var sidebarDragStart: CGFloat?
+    @State private var paneDragStart: CGFloat?
+    private var isFullScreen: Bool { FullScreenState.shared.isOn }
 
     static let sidebarWidth: CGFloat = 260
     static let panelWidth: CGFloat = 303
@@ -47,28 +56,67 @@ struct MainView: View {
     }
 
     private var content: some View {
-        GeometryReader { proxy in
-            HStack(spacing: 0) {
+        let inset = theme.z(6)
+        let corner = theme.z(12)
+        return GeometryReader { proxy in
+            HStack(spacing: inset) {
                 if window.showSidebar {
-                    SidebarView(store: store, window: window, rooms: rooms)
-                        .frame(width: theme.z(Self.sidebarWidth))
+                    SidebarView(store: store, window: window, rooms: rooms, search: search)
+                        .frame(width: theme.z(currentSidebarWidth))
                         .transition(.move(edge: .leading))
-                    VLine()
                 }
-                CenterColumn(store: store, window: window, rooms: rooms)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // A side panel that fills the window covers the conversation until it is put back.
+                if !sidePaneFillsWindow {
+                    CenterColumn(store: store, window: window, rooms: rooms, remote: remote)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(theme.background)
+                        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                                .strokeBorder(theme.border.opacity(theme.isDark ? 0.65 : 0.85), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(theme.isDark ? 0.30 : 0.05), radius: theme.z(10), y: theme.z(2))
+                        .overlay(alignment: .leading) {
+                            if window.showSidebar && !isSnapshot { sidebarHandle(inset: inset) }
+                        }
+                        .overlay(alignment: .trailing) {
+                            if showsSidePane && !isSnapshot { sidePaneHandle(inset: inset, windowWidth: proxy.size.width) }
+                        }
+                        .padding(.vertical, inset)
+                        .padding(.leading, window.showSidebar ? 0 : inset)
+                        .padding(.trailing, showsSidePane ? 0 : inset)
+                }
                 if showsSidePane {
-                    VLine()
+                    let width = sidePaneFillsWindow
+                        ? proxy.size.width - (window.showSidebar ? theme.z(currentSidebarWidth) + inset * 2 : inset * 2)
+                        : sidePaneWidth(windowWidth: proxy.size.width)
                     sidePane
-                        .frame(width: sidePaneWidth(windowWidth: proxy.size.width))
-                        .frame(maxHeight: proxy.size.height, alignment: .top)
-                        .clipped()
+                        .frame(width: width)
+                        .frame(maxHeight: max(0, proxy.size.height - inset * 2), alignment: .top)
+                        .background(theme.panel)
+                        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                        .overlay(alignment: .topLeading) {
+                            if window.sidePane != .context {
+                                // The band above the pane: tabs on the left, the window's buttons on the right.
+                                SidePaneTabStrip(window: window)
+                                    .padding(.leading, sidePaneFillsWindow && !window.showSidebar ? (isFullScreen ? 36 : 110) : 0)
+                                    .frame(width: max(0, width - Self.toolbarButtonsWidth), alignment: .leading)
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                                .strokeBorder(theme.border.opacity(theme.isDark ? 0.65 : 0.85), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.05), radius: theme.z(10), y: theme.z(2))
+                        .padding(.vertical, inset)
+                        .padding(.leading, sidePaneFillsWindow && !window.showSidebar ? inset : 0)
+                        .padding(.trailing, inset)
                         .transition(.move(edge: .trailing))
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
         }
-        .background(theme.background)
+        .background(theme.canvas)
         .overlay(alignment: .topLeading) { if isSnapshot { SnapshotWindowChrome(window: window) } }
         .ignoresSafeArea()
         .environment(\.transcriptActions, actions)
@@ -80,49 +128,57 @@ struct MainView: View {
         .modifier(SplitWindowSync(store: store, window: window))
         .modifier(BrowserWindowSync(store: store))
         .modifier(AgentToolsWindowSync(store: store, window: window))
-        .navigationTitle(windowTitle)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                BackgroundToolbarButton(store: store, window: window, rooms: rooms)
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                ReviewToolbarButton(isOpen: window.reviewOpen) { window.toggleReview() }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                BrowserToolbarButton(isOpen: window.browserOpen) { window.toggleBrowser() }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                TerminalToolbarButton(isOpen: window.terminalOpen) { window.toggleTerminal() }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .navigation) {
-                IconButton("sidebar.left", help: window.showSidebar ? "Hide sidebar" : "Show sidebar", size: 28) {
-                    window.toggleSidebar()
-                }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                IconButton("puzzlepiece.extension", help: "Customizations: what each agent loads in this folder", size: 28) {
-                    CustomizationsFocus.shared.show(folder: currentFolder)
-                    openSettings()
-                }
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                IconButton("sidebar.right", help: window.contextPanelVisible ? "Hide context panel (Option-Command-I)" : "Show context panel (Option-Command-I)",
-                           size: 28, active: window.contextPanelVisible) {
-                    window.toggleContextPanel()
-                }
-            }
-            .sharedBackgroundVisibility(.hidden)
+        .onChange(of: store.selectedSessionID, initial: true) { _, id in
+            if let id, window.route == .session { window.registerTab(.session(id)) }
         }
+        .navigationTitle(windowTitle)
+        .overlay(alignment: .top) {
+            if !isSnapshot {
+                WindowTopBar(store: store, window: window, rooms: rooms, isFullScreen: isFullScreen) {
+                    CustomizationsFocus.shared.show(folder: currentFolder)
+                    window.openSettings()
+                }
+                .ignoresSafeArea()
+            }
+        }
+        // An empty toolbar keeps the traffic lights centred in the top row of a normal window. In full screen the
+        // system draws a toolbar as its own thick strip, so there it is hidden and the row above does the work.
+        .toolbar {
+            ToolbarItem(placement: .navigation) { Color.clear.frame(width: 1, height: 1) }
+                .sharedBackgroundVisibility(.hidden)
+        }
+        .toolbar(isFullScreen ? .hidden : .visible, for: .windowToolbar)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .sheet(isPresented: $window.showNewSession) {
-            NewSessionSheet(store: store, window: window)
+        .sheet(isPresented: $showPromoteSheet) {
+            if let session = store.selected, let activeRooms {
+                PromoteToRoomSheet(
+                    store: store,
+                    session: session,
+                    rooms: activeRooms,
+                    isCreating: $promotingToRoom
+                ) { roomID in
+                    window.openRoom(roomID, rooms: activeRooms)
+                }
                 .ensembleTheme()
+            }
+        }
+        .background { if !isSnapshot { commandShortcuts } }
+        .onReceive(NotificationCenter.default.publisher(for: .ensemblePromoteToRoom)) { _ in
+            openPromoteSheet()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .ensembleCopyTranscriptMarkdown)) { _ in
+            copyTranscriptMarkdown()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .ensembleFindInCurrentView)) { _ in
+            window.findRequestToken &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .ensembleShowReview)) { _ in
+            if !window.reviewOpen { window.openSidePane(.review) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .ensembleJumpToMessage)) { note in
+            guard let sessionID = note.userInfo?["sessionID"] as? String, let itemID = note.userInfo?["itemID"] as? String,
+                  sessionID == store.selectedSessionID else { return }
+            search.jump(to: itemID, in: sessionID)
         }
         .claudeImport(store: store)
         .alert("Something went wrong", isPresented: errorShown, presenting: store.lastError) { _ in
@@ -138,6 +194,85 @@ struct MainView: View {
         } message: { pending in
             Text(Self.trustMessage(pending))
         }
+    }
+
+    private var activeRooms: RoomsController? {
+        rooms ?? RoomsController.live ?? AgentToolsCenter.shared.rooms
+    }
+
+    private var commandShortcuts: some View {
+        ZStack {
+            Button("Switch model") {
+                if window.route == .session, store.selected != nil { window.requestedMenu = .model }
+            }
+            .appShortcut(.switchModel)
+            Button("Open Session Hub") {
+                window.route = .hub
+            }
+            .appShortcut(.openHub)
+            Button("Focus composer") {
+                if window.route == .session, store.selected != nil { window.composerFocusToken &+= 1 }
+            }
+            .appShortcut(.focusComposer)
+            // Control-Tab steps through sessions like tabs in a browser; the menu items carry the bracket keys.
+            Button("Next session") { window.openNeighbourSession(1, store: store) }
+                .keyboardShortcut(.tab, modifiers: .control)
+            Button("Previous session") { window.openNeighbourSession(-1, store: store) }
+                .keyboardShortcut(.tab, modifiers: [.control, .shift])
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    private func openPromoteSheet() {
+        guard window.route == .session, let session = store.selected,
+              !session.isSubagent, store.sessionAgentIDs[session.id] == nil,
+              store.models.filter(\.available).count >= 2,
+              activeRooms != nil, !promotingToRoom else { return }
+        showPromoteSheet = true
+    }
+
+    private func copyTranscriptMarkdown() {
+        let markdown: String
+        if window.route == .room, let engine = activeRooms?.selectedEngine {
+            let agentsByID = Dictionary(engine.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let items: [TranscriptItem] = engine.state.board.map { message in
+                switch message.from {
+                case .user:
+                    .user(id: message.id.uuidString, text: message.text, date: message.date)
+                case .agent(let agentID):
+                    if message.to.isEmpty {
+                        .agentText(id: message.id.uuidString, text: message.text, agentID: agentID, streaming: false)
+                    } else {
+                        .board(id: message.id.uuidString, fromAgentID: agentID, toAgentIDs: message.to, text: message.text, date: message.date)
+                    }
+                case .room:
+                    .notice(id: message.id.uuidString, text: message.text)
+                }
+            }
+            markdown = TranscriptExport.markdown(
+                title: engine.state.spec.title,
+                directory: engine.state.spec.directory,
+                modelName: nil,
+                items: items,
+                agents: agentsByID
+            )
+        } else if window.route == .session, let session = store.selected {
+            markdown = TranscriptExport.markdown(
+                title: session.title,
+                directory: session.directory,
+                modelName: store.modelName(session.info.model),
+                items: session.items,
+                agents: store.agents,
+                attachments: session.attachments
+            )
+        } else {
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(markdown, forType: .string)
     }
 
     private var trustShown: Binding<Bool> {
@@ -157,6 +292,11 @@ struct MainView: View {
         return reason + " Trusting \(folder) also trusts the folders inside it. You can remove it in Settings, General."
     }
 
+    /// True while a side panel tab (not the context panel) fills the window.
+    private var sidePaneFillsWindow: Bool {
+        window.sidePaneMaximized && showsSidePane && window.sidePane != .context
+    }
+
     /// The right-hand pane: always for a session; elsewhere only a file or review pane (a room shows its own panel
     /// in place of the context panel).
     private var showsSidePane: Bool {
@@ -168,19 +308,22 @@ struct MainView: View {
     @ViewBuilder private var sidePane: some View {
         switch window.sidePane {
         case .context:
-            ContextPanelView(store: store, session: store.selected, remoteControl: remoteControlBinding)
+            ContextPanelView(store: store, session: store.selected, remoteControl: remoteControlBinding, topInset: 46)
         case .file(let path, let line):
-            FileViewerPane(link: search.filePreview ?? FileLink(path: path, line: line), base: paneBaseDirectory,
-                           onClose: { window.closeSidePane() }, content: snapshotFileContent)
-                .id(path)
+            FilesPane(link: search.filePreview ?? FileLink(path: path, line: line), base: paneBaseDirectory,
+                      onOpen: { search.openFile(FileLink(path: $0)) }, onClose: { window.closeSidePane() },
+                      snapshotContent: snapshotFileContent)
+        case .files:
+            FilesPane(link: nil, base: paneBaseDirectory, onOpen: { search.openFile(FileLink(path: $0)) },
+                      onClose: { window.closeSidePane() })
         case .review:
             if let snapshotReview {
-                ReviewPane(model: snapshotReview, topInset: 52, onClose: { window.closeSidePane() })
+                ReviewPane(model: snapshotReview, topInset: 46, onClose: { window.closeSidePane() })
             } else if window.route == .room, let room = rooms?.selectedEngine {
-                ReviewPane(store: store, room: room, topInset: 52, onClose: { window.closeSidePane() })
+                ReviewPane(store: store, room: room, topInset: 46, onClose: { window.closeSidePane() })
                     .id(room.state.id)
             } else if let session = store.selected {
-                ReviewPane(store: store, session: session, topInset: 52, onClose: { window.closeSidePane() })
+                ReviewPane(store: store, session: session, topInset: 46, onClose: { window.closeSidePane() })
                     .id(session.id)
             } else {
                 SidePanePlaceholder(symbol: "plus.forwardslash.minus", title: "Changes", detail: "No session selected") {
@@ -218,10 +361,75 @@ struct MainView: View {
     /// The pane's own width, narrowed (down to the context panel's width) so the centre keeps
     /// `centreMinWidth` when the window is small or zoomed in.
     private func sidePaneWidth(windowWidth: CGFloat) -> CGFloat {
-        let wanted = theme.z(window.sidePane.width)
-        let sidebar = window.showSidebar ? theme.z(Self.sidebarWidth) : 0
-        let room = windowWidth - sidebar - theme.z(Self.centreMinWidth)
-        return max(theme.z(Self.panelWidth), min(wanted, room))
+        let wanted = theme.z(savedPaneWidth(window.sidePane) ?? window.sidePane.width)
+        let sidebar = window.showSidebar ? theme.z(currentSidebarWidth) : 0
+        let chromeMargins = theme.z(18)
+        let room = windowWidth - sidebar - chromeMargins - theme.z(Self.centreMinWidth)
+        return max(theme.z(Self.sidePaneMinWidth), min(wanted, room))
+    }
+
+    // MARK: Resizing the sidebar and the right-hand pane
+
+    static let sidebarWidthRange: ClosedRange<CGFloat> = 200...440
+    static let sidePaneMinWidth: CGFloat = 260
+
+    private var currentSidebarWidth: CGFloat {
+        if isSnapshot { return Self.sidebarWidth }
+        return min(max(CGFloat(storedSidebarWidth), Self.sidebarWidthRange.lowerBound), Self.sidebarWidthRange.upperBound)
+    }
+
+    private func savedPaneWidth(_ pane: SidePane) -> CGFloat? {
+        guard !isSnapshot else { return nil }
+        let pairs = storedPaneWidths.split(separator: ";").map { $0.split(separator: "=") }
+        guard let pair = pairs.first(where: { $0.count == 2 && $0[0] == pane.widthKey }), let value = Double(pair[1]) else { return nil }
+        return CGFloat(value)
+    }
+
+    private func savePaneWidth(_ width: CGFloat, for pane: SidePane) {
+        var pairs = storedPaneWidths.split(separator: ";").map(String.init).filter { !$0.hasPrefix(pane.widthKey + "=") }
+        pairs.append("\(pane.widthKey)=\(Int(width.rounded()))")
+        storedPaneWidths = pairs.joined(separator: ";")
+    }
+
+    /// The gap between the sidebar and the centre: drag to resize the sidebar, double-click for its usual width.
+    private func sidebarHandle(inset: CGFloat) -> some View {
+        ResizeHandle(width: theme.z(10))
+            .offset(x: -(inset / 2) - theme.z(5))
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = sidebarDragStart ?? currentSidebarWidth
+                        if sidebarDragStart == nil { sidebarDragStart = start }
+                        let wanted = start + value.translation.width / max(theme.scale, 0.1)
+                        storedSidebarWidth = Double(min(max(wanted, Self.sidebarWidthRange.lowerBound), Self.sidebarWidthRange.upperBound))
+                    }
+                    .onEnded { _ in sidebarDragStart = nil }
+            )
+            .onTapGesture(count: 2) { storedSidebarWidth = Double(Self.sidebarWidth) }
+            .help("Drag to resize the sidebar. Double-click for its usual width.")
+    }
+
+    /// The gap between the centre and the right-hand pane: drag to resize the pane, double-click for its usual width.
+    private func sidePaneHandle(inset: CGFloat, windowWidth: CGFloat) -> some View {
+        ResizeHandle(width: theme.z(10))
+            .offset(x: (inset / 2) + theme.z(5))
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let pane = window.sidePane
+                        let start = paneDragStart ?? (sidePaneWidth(windowWidth: windowWidth) / max(theme.scale, 0.1))
+                        if paneDragStart == nil { paneDragStart = start }
+                        let wanted = start - value.translation.width / max(theme.scale, 0.1)
+                        savePaneWidth(max(wanted, Self.sidePaneMinWidth), for: pane)
+                    }
+                    .onEnded { _ in
+                        // Keep what the window could actually show, so the next drag starts from the edge on screen.
+                        savePaneWidth(sidePaneWidth(windowWidth: windowWidth) / max(theme.scale, 0.1), for: window.sidePane)
+                        paneDragStart = nil
+                    }
+            )
+            .onTapGesture(count: 2) { savePaneWidth(window.sidePane.width, for: window.sidePane) }
+            .help("Drag to resize this pane. Double-click for its usual width.")
     }
 
     private var windowTitle: String {
@@ -229,9 +437,12 @@ struct MainView: View {
         return store.selected?.title ?? "Ensemble"
     }
 
+    /// The panel's Remote Control switch is the same switch as the one in Settings: it reads whether the Mac is
+    /// accepting the iPhone app right now and turns that on or off.
     private var remoteControlBinding: Binding<Bool> {
         if let remoteControlOverride { return .constant(remoteControlOverride) }
-        return $remoteControl
+        guard let remote else { return .constant(false) }
+        return Binding(get: { remote.isOn }, set: { on in Task { await remote.setEnabled(on) } })
     }
 
     private var errorShown: Binding<Bool> {
@@ -262,9 +473,12 @@ struct MainView: View {
                 store.beginRewind(sessionID, messageID: messageID)
             },
             edit: { messageID in
+                // The message's pictures and files go back into the message box with its text.
+                let files = MessageAttachments.files(store.session(sessionID)?.attachments[messageID] ?? [])
                 Task {
                     if let text = await store.editMessage(sessionID, messageID: messageID) {
                         paneWindow.drafts[sessionID] = text
+                        if !files.isEmpty { paneWindow.attachments[sessionID, default: []].append(contentsOf: files) }
                         paneWindow.composerFocusToken &+= 1
                     }
                 }
@@ -287,20 +501,37 @@ struct CenterColumn: View {
     let store: SessionStore
     @Bindable var window: WindowState
     var rooms: RoomsController?
+    /// For the Settings page's Remote section.
+    var remote: RemoteControlController?
     @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
         VStack(spacing: 0) {
+            SessionTabsBar(
+                store: store,
+                window: window,
+                rooms: rooms,
+                leadingInset: window.showSidebar ? 0 : 110,
+                trailingInset: (window.route == .room || !window.showContextPanel) ? MainView.toolbarButtonsWidth : 0
+            )
             // A room draws its own header (title, mode, phase, Pause, Stop, Take over); split panes draw one each.
-            if window.route != .room && !showsSplit { CenterHeader(store: store, window: window) }
+            if window.route != .room && window.route != .settings && !showsSplit {
+                CenterHeader(store: store, window: window, rooms: rooms)
+            }
+            if !isSnapshot {
+                AttentionStripView(store: store, window: window, rooms: rooms)
+            }
             switch window.route {
             case .session:
                 if showsSplit {
                     SplitSessionsView(store: store, window: window)
+                        .modifier(SessionDropTarget(store: store, window: window))
                 } else if let session = store.selected {
                     ConversationView(store: store, session: session, window: window)
+                        .modifier(SessionDropTarget(store: store, window: window))
                 } else {
-                    EmptySessionView(store: store, window: window)
+                    EmptySessionView(store: store, window: window, rooms: rooms)
                 }
             case .hub:
                 HubView(store: store, window: window, rooms: rooms)
@@ -308,6 +539,11 @@ struct CenterColumn: View {
                 ScheduledView(store: store, window: window)
             case .usage:
                 UsageScreen(store: store)
+            case .newSession:
+                NewSessionPage(store: store, window: window)
+            case .settings:
+                SettingsPage(store: store, remote: remote, onClose: { window.closeSettings() },
+                             leadingInset: window.showSidebar ? 0 : 110)
             case .room:
                 if let rooms, let engine = rooms.selectedEngine {
                     RoomView(controller: rooms, engine: engine,
@@ -335,11 +571,9 @@ struct NoRoomView: View {
 
     var body: some View {
         VStack(spacing: theme.z(14)) {
-            Color.clear.frame(height: 52)
+            Color.clear.frame(height: 46)
             Spacer()
-            Image(systemName: "person.3")
-                .font(theme.font(size: 28, weight: .light))
-                .foregroundStyle(theme.textTertiary)
+            ConstellationMark(size: 34, badge: true)
             Text("No room selected")
                 .font(theme.font(size: 15, weight: .medium))
                 .foregroundStyle(theme.textPrimary)
@@ -364,7 +598,7 @@ struct SidePanePlaceholder: View {
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(0)) {
             // The window's toolbar button sits in this strip.
-            Color.clear.frame(height: 52)
+            Color.clear.frame(height: 46)
             HStack(spacing: theme.z(8)) {
                 Image(systemName: symbol)
                     .font(theme.font(size: 12))
@@ -459,12 +693,25 @@ private struct RoomsWindowSync: ViewModifier {
 struct CenterHeader: View {
     let store: SessionStore
     @Bindable var window: WindowState
+    var rooms: RoomsController? = nil
     @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var showPromoteSheet = false
+    @State private var promotingToRoom = false
+
+    private var activeRooms: RoomsController? {
+        rooms ?? RoomsController.live ?? AgentToolsCenter.shared.rooms
+    }
+
+    private func addAgentDisabled(for session: SessionModel) -> Bool {
+        store.models.filter(\.available).count < 2 || promotingToRoom || activeRooms == nil
+    }
 
     var body: some View {
         HStack(spacing: theme.z(8)) {
             if !window.showSidebar {
-                Color.clear.frame(width: 110, height: 1)
+                // Room for the traffic lights and the sidebar button, or only the button in full screen.
+                Color.clear.frame(width: FullScreenState.shared.isOn ? 36 : 110, height: 1)
             }
             switch window.route {
             case .session:
@@ -486,10 +733,7 @@ struct CenterHeader: View {
                             .font(theme.font(size: 10))
                             .foregroundStyle(theme.accent)
                     }
-                    Text(session.title)
-                        .font(theme.font(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.textPrimary)
-                        .lineLimit(1)
+                    SessionTitleControl(store: store, session: session, window: window)
                     Text(Format.abbreviatedPath(session.directory))
                         .font(theme.font(size: 12))
                         .foregroundStyle(theme.textTertiary)
@@ -498,49 +742,216 @@ struct CenterHeader: View {
                     SessionGoalPill(store: store, sessionID: session.id)
                 }
             case .hub:
-                Text("Session Hub").font(theme.font(size: 13, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                HStack(spacing: theme.z(7)) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(theme.font(size: 12, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                    Text("Session Hub").font(theme.font(size: 13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                }
             case .scheduled:
-                Text("Scheduled").font(theme.font(size: 13, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                HStack(spacing: theme.z(7)) {
+                    Image(systemName: "clock")
+                        .font(theme.font(size: 12, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                    Text("Scheduled").font(theme.font(size: 13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                }
             case .usage:
                 Text("Usage").font(theme.font(size: 13, weight: .semibold)).foregroundStyle(theme.textPrimary)
-            case .room:
+            case .newSession:
+                Text("New session").font(theme.font(size: 13, weight: .semibold)).foregroundStyle(theme.textPrimary)
+            case .room, .settings:
                 EmptyView()
             }
-            Spacer(minLength: theme.z(60))
-            if window.route == .session, store.selected != nil {
+            Spacer(minLength: theme.z(12))
+            if window.route == .session, let session = store.selected {
+                if !session.isSubagent, store.sessionAgentIDs[session.id] == nil, !isSnapshot {
+                    let disabled = addAgentDisabled(for: session)
+                    Button {
+                        if activeRooms != nil { showPromoteSheet = true }
+                    } label: {
+                        HStack(spacing: theme.z(5)) {
+                            Image(systemName: "person.badge.plus")
+                                .font(theme.font(size: 11, weight: .medium))
+                            Text(promotingToRoom ? "Creating..." : "Add agent")
+                                .font(theme.font(size: 12, weight: .medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(disabled)
+                    .help(disabled ? "Needs at least 2 available models" : "Add agents and continue in a room")
+                }
+                SessionOutlineButton(session: session, window: window)
+            if window.isZenMode {
+                Button {
+                    window.toggleZenMode()
+                } label: {
+                    HStack(spacing: theme.z(4)) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(theme.font(size: 10, weight: .semibold))
+                        Text("Exit Zen")
+                            .font(theme.font(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(theme.accent)
+                    .padding(.horizontal, theme.z(8))
+                    .frame(height: theme.z(22))
+                    .background(Capsule().fill(theme.accent.opacity(0.14)))
+                    .overlay(Capsule().strokeBorder(theme.accent.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+                .help("Exit Zen focus mode (Option-Command-Z)")
+            }
                 // Room for the window's toolbar button when no pane is open on the right.
                 TranscriptViewModeMenu()
-                    .padding(.trailing, window.showContextPanel ? theme.z(12) : MainView.toolbarButtonsWidth)
+                    .padding(.trailing, window.showContextPanel ? theme.z(14) : MainView.toolbarButtonsWidth)
             }
         }
-        .padding(.leading, theme.z(20))
-        .frame(height: 52)
+        .padding(.leading, theme.z(18))
+        .frame(height: 46)
         .background(theme.background)
+        .overlay(alignment: .bottom) { HLine(color: theme.separator.opacity(0.7)) }
         .zIndex(1)
+        .sheet(isPresented: $showPromoteSheet) {
+            if let session = store.selected, let activeRooms {
+                PromoteToRoomSheet(
+                    store: store,
+                    session: session,
+                    rooms: activeRooms,
+                    isCreating: $promotingToRoom
+                ) { roomID in
+                    window.openRoom(roomID, rooms: activeRooms)
+                }
+                .ensembleTheme()
+            }
+        }
     }
 }
 
-/// Shown when no session is selected.
+/// Ensemble Launchpad shown when no session is selected: Constellation mark, quick-launch actions, and recent folders.
 struct EmptySessionView: View {
     let store: SessionStore
     @Bindable var window: WindowState
+    var rooms: RoomsController?
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(spacing: theme.z(14)) {
-            Image(systemName: "square.and.pencil")
-                .font(theme.font(size: 28, weight: .light))
-                .foregroundStyle(theme.textTertiary)
-            Text(store.isLoaded ? "No session selected" : "Loading sessions")
-                .font(theme.font(size: 15, weight: .medium))
-                .foregroundStyle(theme.textPrimary)
+        VStack(spacing: theme.z(22)) {
+            VStack(spacing: theme.z(12)) {
+                ZStack {
+                    Circle()
+                        .fill(theme.accent.opacity(theme.isDark ? 0.14 : 0.10))
+                        .frame(width: theme.z(74), height: theme.z(74))
+                        .blur(radius: theme.z(14))
+                    ConstellationMark(size: 46, badge: true)
+                }
+                Text(store.isLoaded ? "Ensemble" : "Loading sessions")
+                    .font(theme.font(size: 20, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                if store.isLoaded {
+                    Text("Code with one model, run a parallel team, or pit models head to head.")
+                        .font(theme.font(size: 13))
+                        .foregroundStyle(theme.textSecondary)
+                }
+            }
+
             if store.isLoaded {
-                Button("New session") { window.beginNewSession() }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .keyboardShortcut(.defaultAction)
+                let columns = [GridItem(.fixed(theme.z(220)), spacing: theme.z(10)), GridItem(.fixed(theme.z(220)), spacing: theme.z(10))]
+                LazyVGrid(columns: columns, spacing: theme.z(10)) {
+                    LaunchpadCard(symbol: "square.and.pencil", tint: theme.accent, title: "Solo session",
+                                  detail: "Start a chat in a folder", shortcut: "\u{2318}N") {
+                        window.beginNewSession()
+                    }
+                    LaunchpadCard(symbol: "person.3", tint: theme.accentSecondary, title: "Team room",
+                                  detail: "Parallel builders and peer review", shortcut: "\u{2318}\u{21E7}N") {
+                        rooms?.beginNewRoom(template: .buildAndReview)
+                    }
+                    LaunchpadCard(symbol: "trophy", tint: theme.warning, title: "Compete head to head",
+                                  detail: "Same task across models, keep the best", shortcut: nil) {
+                        rooms?.beginNewRoom(template: .compete)
+                    }
+                    LaunchpadCard(symbol: "eye.slash", tint: theme.contextBlue, title: "Blind debate",
+                                  detail: "Compare answers with models hidden", shortcut: nil) {
+                        rooms?.beginNewRoom(template: .blindDebate)
+                    }
+                }
+
+                if !store.projects.isEmpty {
+                    VStack(spacing: theme.z(8)) {
+                        Text("Recent folders")
+                            .font(theme.font(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.textTertiary)
+                        HStack(spacing: theme.z(6)) {
+                            ForEach(store.projects.prefix(5), id: \.directory) { project in
+                                Button {
+                                    window.beginNewSession(in: project.directory)
+                                } label: {
+                                    HStack(spacing: theme.z(5)) {
+                                        Image(systemName: "folder")
+                                            .font(theme.font(size: 10.5))
+                                            .foregroundStyle(theme.textTertiary)
+                                        Text(Format.folderName(project.directory))
+                                            .font(theme.font(size: 12))
+                                            .foregroundStyle(theme.textSecondary)
+                                    }
+                                    .padding(.horizontal, theme.z(10))
+                                    .frame(height: theme.z(26))
+                                    .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(theme.elevated))
+                                    .overlay(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).strokeBorder(theme.border))
+                                }
+                                .buttonStyle(.plain)
+                                .help("New session in \(Format.abbreviatedPath(project.directory))")
+                            }
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct LaunchpadCard: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    let detail: String
+    let shortcut: String?
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: theme.z(6)) {
+                HStack {
+                    Image(systemName: symbol)
+                        .font(theme.font(size: 13, weight: .medium))
+                        .foregroundStyle(tint)
+                        .frame(width: theme.z(26), height: theme.z(26))
+                        .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(tint.opacity(0.14)))
+                    Spacer(minLength: 0)
+                    if let shortcut {
+                        Text(shortcut)
+                            .font(theme.font(size: 11, weight: .medium))
+                            .foregroundStyle(theme.textTertiary)
+                    }
+                }
+                Text(title)
+                    .font(theme.font(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Text(detail)
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(theme.z(12))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous).fill(hovering ? theme.elevatedHover : theme.elevated))
+            .overlay(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous).strokeBorder(hovering ? tint.opacity(0.55) : theme.border))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -583,5 +994,18 @@ struct SnapshotWindowChrome: View {
             .padding(.trailing, 20)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// An invisible strip with the column-resize pointer; the caller adds the drag.
+struct ResizeHandle: View {
+    let width: CGFloat
+
+    var body: some View {
+        Color.clear
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .pointerStyle(.columnResize)
     }
 }

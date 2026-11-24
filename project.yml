@@ -13,8 +13,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.1.4"
+    CURRENT_PROJECT_VERSION: "5"
     GENERATE_INFOPLIST_FILE: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 packages:
@@ -65,6 +65,30 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "-"
         SKIP_INSTALL: YES
+  # "Install Ensemble": the graphical installer on the disk image. scripts/make-installer.sh puts the built
+  # Ensemble.app into its Resources. It compiles three EnsembleKit files directly and links nothing else.
+  EnsembleInstaller:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/Installer
+      - path: Apps/Mac/Assets.xcassets
+      - path: Packages/EnsembleKit/Sources/EnsembleKit/Engine/EngineSetup.swift
+      - path: Packages/EnsembleKit/Sources/EnsembleKit/Install/AppInstaller.swift
+      - path: Packages/EnsembleKit/Sources/EnsembleKit/Install/EngineInstaller.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.coquetteluke.ensemble.installer
+        PRODUCT_NAME: Install Ensemble
+        INFOPLIST_KEY_CFBundleDisplayName: Install Ensemble
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSHumanReadableCopyright: "MIT License"
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
   EnsembleRemote:
     type: application
     platform: iOS
@@ -80,9 +104,11 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        INFOPLIST_KEY_NSCameraUsageDescription: "Scan the pairing code shown on your Mac."
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "Scan the pairing code shown on your Mac or take photos to attach to messages."
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect to Ensemble on your Mac."
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -91,6 +117,12 @@ schemes:
     build:
       targets:
         Ensemble: all
+    run:
+      config: Debug
+  EnsembleInstaller:
+    build:
+      targets:
+        EnsembleInstaller: all
     run:
       config: Debug
   EnsembleRemote:

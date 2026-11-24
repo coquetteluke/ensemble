@@ -78,7 +78,10 @@ final class AppEngine {
         // Ensemble's tools for agents (propose_session, the browser tools); never in previews.
         if !Self.usePreview { AgentToolsCenter.shared.start(store: newStore) }
         let remoteHost = MacRemoteHost(store: newStore)
-        let remoteControl = RemoteControlController(host: remoteHost)
+        let remoteControl = RemoteControlController(
+            host: remoteHost,
+            tokenStore: Self.usePreview ? InMemoryRemoteTokenStore() : KeychainRemoteTokenStore(),
+            identityStore: Self.usePreview ? InMemoryRelayIdentityStore() : KeychainRelayIdentityStore())
         remote = remoteControl
         // Sample data keeps its rooms in memory and never runs git, so it never touches saved rooms or real folders.
         let roomsController = RoomsController(api: newStore.engine,
@@ -150,6 +153,7 @@ struct EnsembleApp: App {
     @State private var search = SearchCenter()
     @State private var power = PowerController.makeForMac()
     @AppStorage("appearance") private var appearance = AppearanceSetting.dark.rawValue
+    @AppStorage(Zoom.storageKey) private var zoom = 1.0
 
     init() {
         // `--render-snapshots <dir>` writes PNGs of key views and quits before any window opens.
@@ -165,16 +169,24 @@ struct EnsembleApp: App {
         (AppearanceSetting(rawValue: appearance) ?? .dark).colorScheme
     }
 
+    /// The running engine's version for the About window; nil while it is starting or missing.
+    private var engineVersionText: String? {
+        if case .running(let version, _) = app.status, version != "preview" { return version }
+        return nil
+    }
+
     var body: some Scene {
         Window("Ensemble", id: "main") {
             Group {
                 if let store = app.store {
-                    MainView(store: store, window: window, rooms: app.rooms, search: search)
+                    MainView(store: store, window: window, rooms: app.rooms, search: search, remote: app.remote)
                 } else {
                     EngineStatusView(status: app.status, retry: app.retry)
                 }
             }
             .frame(minWidth: 980, minHeight: 620)
+            // In full screen the toolbar would be its own empty strip over the title row; MainView draws the buttons.
+            .windowToolbarFullScreenVisibility(.onHover)
             .ensembleTheme()
             .preferredColorScheme(colorScheme)
             .environment(power)
@@ -188,35 +200,35 @@ struct EnsembleApp: App {
         .commands {
             EnsembleCommands(app: app, window: window)
             FindingCommands(search: search, hasStore: app.store != nil)
+            UpdateCommands()
         }
+
+        Window("About Ensemble", id: "about") {
+            AboutView(engineVersion: engineVersionText)
+                .ensembleTheme()
+                .environment(\.zoom, 1)
+                .preferredColorScheme(colorScheme)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
 
         Window("Pair iPhone", id: "pair-iphone") {
             Group {
                 if let remote = app.remote {
-                    RemoteControlSettingsView(controller: remote)
+                    ScrollView {
+                        RemoteControlSettingsView(controller: remote)
+                            .padding(24)
+                    }
                 } else {
                     EngineStatusView(status: app.status, retry: app.retry)
                 }
             }
-            .frame(minWidth: 480, minHeight: 520)
+            .frame(minWidth: 520, minHeight: 580)
             .ensembleTheme()
+            .environment(\.zoom, CGFloat(Zoom.clamped(zoom)))
             .preferredColorScheme(colorScheme)
         }
         .defaultSize(width: 520, height: 600)
-
-        Settings {
-            Group {
-                if let store = app.store {
-                    SettingsView(store: store)
-                } else {
-                    EngineStatusView(status: app.status, retry: app.retry)
-                        .frame(width: 520, height: 320)
-                }
-            }
-            .ensembleTheme()
-            .preferredColorScheme(colorScheme)
-            .environment(power)
-        }
     }
 }
 
@@ -226,16 +238,20 @@ struct EngineStatusView: View {
     let retry: () -> Void
 
     var body: some View {
+        if status == .notInstalled {
+            // The guided setup: the install commands, Open Terminal and Check again.
+            EngineSetupView(retry: retry)
+        } else {
+            message
+        }
+    }
+
+    private var message: some View {
         VStack(spacing: 14) {
             switch status {
-            case .starting, .running:
+            case .starting, .running, .notInstalled:
                 ProgressView().controlSize(.large)
                 Text("Starting the engine").font(.title3)
-            case .notInstalled:
-                Text("Ensemble needs OpenCode").font(.title3.weight(.semibold))
-                Text("Install it with Homebrew, then press Try again.").foregroundStyle(.secondary)
-                Text("brew install opencode").font(.body.monospaced()).textSelection(.enabled)
-                Button("Try again", action: retry).keyboardShortcut(.defaultAction)
             case .tooOld(let found, let required):
                 Text("OpenCode \(found) is too old").font(.title3.weight(.semibold))
                 Text("Ensemble needs \(required) or newer. Update it, then press Try again.").foregroundStyle(.secondary)
@@ -266,12 +282,23 @@ struct EnsembleCommands: Commands {
         // Nothing to print; this also frees Shift-Command-P (Page Setup) for the command palette.
         CommandGroup(replacing: .printItem) {}
 
+        // Settings is a page in the main window, not a separate window.
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings...") { window.openSettings() }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(app.store == nil)
+        }
+
         CommandGroup(replacing: .newItem) {
             Button("New Session") { window.beginNewSession() }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(app.store == nil)
             Button("New Room") { app.rooms?.beginNewRoom() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(app.rooms == nil)
+            Button("New Compete Room") { app.rooms?.beginNewRoom(template: .compete) }
+                .disabled(app.rooms == nil)
+            Button("New Blind Debate") { app.rooms?.beginNewRoom(template: .blindDebate) }
                 .disabled(app.rooms == nil)
             Divider()
             Button("Import Claude Sessions...") { if let store = app.store { ClaudeImportCenter.shared.show(store: store) } }
@@ -285,6 +312,47 @@ struct EnsembleCommands: Commands {
             Button("Stop") { if let store = app.store { Task { await store.stop() } } }
                 .keyboardShortcut(.escape, modifiers: [])
                 .disabled(window.route != .session || !(app.store?.selected?.isWorking ?? false))
+            Button("Prompt Library") { window.showPromptLibrary.toggle() }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(window.route != .session || app.store?.selected == nil)
+            Divider()
+            Button("Jump to Next Waiting Agent") {
+                if let store = app.store { window.jumpToNextNeedsYou(store: store, rooms: app.rooms) }
+            }
+            .keyboardShortcut("j", modifiers: .option)
+            .disabled(app.store == nil)
+            Button("Session Hub") { window.route = .hub }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(app.store == nil)
+            Button("Usage & Scoreboard") { window.route = .usage }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+                .disabled(app.store == nil)
+            Divider()
+            Button("Next Tab") {
+                if let store = app.store { window.selectAdjacentTab(1, store: store, rooms: app.rooms) }
+            }
+            .disabled(window.openTabs.count < 2)
+            Button("Previous Tab") {
+                if let store = app.store { window.selectAdjacentTab(-1, store: store, rooms: app.rooms) }
+            }
+            .disabled(window.openTabs.count < 2)
+            Button("Close Tab") {
+                if let store = app.store { window.closeCurrentTab(store: store, rooms: app.rooms) }
+            }
+            .keyboardShortcut("w", modifiers: [.command, .option])
+            .disabled(window.openTabs.isEmpty)
+            Button("Reopen Closed Tab") {
+                if let store = app.store { window.reopenLastClosedTab(store: store, rooms: app.rooms) }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(window.closedTabs.isEmpty)
+            Divider()
+            Button("Next Session") { if let store = app.store { window.openNeighbourSession(1, store: store) } }
+                .appShortcut(.nextSession)
+                .disabled((app.store?.sessions.count ?? 0) < 2)
+            Button("Previous Session") { if let store = app.store { window.openNeighbourSession(-1, store: store) } }
+                .appShortcut(.previousSession)
+                .disabled((app.store?.sessions.count ?? 0) < 2)
             Divider()
 
             let order = app.store.map { AttentionCenter.shared.sidebarOrder(store: $0) } ?? []
@@ -306,9 +374,16 @@ struct EnsembleCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .control])
             Button(window.contextPanelVisible ? "Hide Context Panel" : "Show Context Panel") { window.toggleContextPanel() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+            Button(window.isZenMode ? "Exit Zen Focus Mode" : "Enter Zen Focus Mode") { window.toggleZenMode() }
+                .keyboardShortcut("z", modifiers: [.command, .option])
             ReviewMenuCommand(isOpen: window.reviewOpen, isAvailable: reviewAvailable) { window.toggleReview() }
             BrowserMenuCommand(isOpen: window.browserOpen) { window.toggleBrowser() }
             TerminalMenuCommand(isOpen: window.terminalOpen, isAvailable: app.store != nil) { window.toggleTerminal() }
+            Button("Close Side Pane Tab") { window.closeSidePane() }
+                .appShortcut(.closeSidePaneTab)
+                .disabled(!(window.showContextPanel && window.sidePane != .context))
+            Button(window.sidePaneMaximized ? "Put Side Pane Back" : "Fill Window with Side Pane") { window.toggleSidePaneMaximized() }
+                .disabled(!(window.showContextPanel && window.sidePane != .context))
             Divider()
             // Command-= also zooms in (handled by WindowState.installZoomShortcut).
             Button("Zoom In") { window.zoomIn() }

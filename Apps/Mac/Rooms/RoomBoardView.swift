@@ -7,6 +7,7 @@ struct RoomBoardThread: View {
     let messages: [BoardMessage]
     let agents: [UUID: AgentSpec]
     let models: [ModelInfo]
+    var blindLabels: [UUID: String] = [:]
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
 
@@ -24,12 +25,14 @@ struct RoomBoardThread: View {
             VStack(alignment: .leading, spacing: theme.z(0)) {
                 if let round = roundStart(message, previous: previous) {
                     RoundDivider(round: round)
-                        .padding(.top, index == 0 ? 0 : 18)
+                        .padding(.top, index == 0 ? 0 : theme.z(18))
                         .padding(.bottom, theme.z(4))
                 }
                 BoardMessageRow(message: message, agents: agents, models: models,
+                                blindLabels: blindLabels,
                                 continued: continues(message, previous: previous))
             }
+            .id(message.id)
             .padding(.top, index == 0 ? 0 : theme.z(spacing(message, previous: previous)))
         }
     }
@@ -62,6 +65,7 @@ struct BoardMessageRow: View {
     let message: BoardMessage
     let agents: [UUID: AgentSpec]
     let models: [ModelInfo]
+    var blindLabels: [UUID: String] = [:]
     var continued = false
     @Environment(\.theme) private var theme
 
@@ -75,9 +79,10 @@ struct BoardMessageRow: View {
             if message.kind == .assignment {
                 AssignmentBoardRow(from: agents[id], to: recipients, text: message.text)
             } else if !message.to.isEmpty {
-                AgentToAgentRow(from: agents[id], to: recipients, message: message, continued: continued)
+                AgentToAgentRow(from: agents[id], to: recipients, message: message, blindLabels: blindLabels, continued: continued)
             } else {
-                AgentBoardRow(agent: agents[id], message: message, models: models, roster: Array(agents.values), continued: continued)
+                AgentBoardRow(agent: agents[id], message: message, models: models, roster: Array(agents.values),
+                              blindAlias: blindLabels[id], continued: continued)
             }
         }
     }
@@ -86,19 +91,31 @@ struct BoardMessageRow: View {
 
     private var userRow: some View {
         VStack(alignment: .trailing, spacing: theme.z(5)) {
-            if !message.to.isEmpty || message.kind.tag != nil {
+            if !message.to.isEmpty || message.kind.tag != nil || message.isPrivate {
                 HStack(spacing: theme.z(5)) {
+                    if message.isPrivate {
+                        HStack(spacing: theme.z(3)) {
+                            Image(systemName: "lock.fill")
+                                .font(theme.font(size: 9))
+                            Text("Private")
+                                .font(theme.font(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(theme.accentSecondary)
+                        .padding(.horizontal, theme.z(6))
+                        .frame(height: theme.z(17))
+                        .background(RoundedRectangle(cornerRadius: theme.z(4.5), style: .continuous).fill(theme.accentSecondary.opacity(0.14)))
+                    }
                     if let tag = message.kind.tag { RoomTag(text: tag) }
                     if !recipients.isEmpty {
                         Text("You to")
                             .foregroundStyle(theme.textTertiary)
-                        RecipientNames(agents: recipients)
+                        RecipientNames(agents: recipients, blindLabels: blindLabels)
                     }
                 }
                 .font(theme.font(size: 11.5))
             }
             HStack {
-                Spacer(minLength: 72)
+                Spacer(minLength: theme.z(72))
                 Group {
                     if message.kind == .plan || message.kind == .verdict {
                         MarkdownView(message.text, fontSize: 13.5, textColor: theme.textPrimary)
@@ -114,6 +131,7 @@ struct BoardMessageRow: View {
                 .padding(.horizontal, theme.z(14))
                 .padding(.vertical, theme.z(9))
                 .background(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous).fill(theme.userBubble))
+                .overlay(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous).strokeBorder(theme.userBubbleBorder, lineWidth: 1))
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -127,6 +145,7 @@ struct AgentBoardRow: View {
     let models: [ModelInfo]
     /// The room's agents, to colour the owners in a plan's ASSIGN lines.
     var roster: [AgentSpec] = []
+    var blindAlias: String?
     var continued = false
     @Environment(\.theme) private var theme
 
@@ -135,7 +154,7 @@ struct AgentBoardRow: View {
         VStack(alignment: .leading, spacing: theme.z(6)) {
             if !continued {
                 HStack(spacing: theme.z(6)) {
-                    AgentHeader(agent: agent, models: models)
+                    AgentHeader(agent: agent, models: models, blindAlias: blindAlias)
                     if let keyword = shown.keyword {
                         RoomTag(text: keyword.label, color: keyword.color(theme))
                     } else if let tag = message.kind.tag, message.kind != .argument {
@@ -167,6 +186,7 @@ struct AgentBoardRow: View {
                                 Text(item.agent?.name ?? item.name)
                                     .font(theme.font(size: 12.5, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
+                                    .lineLimit(1)
                                     .frame(minWidth: theme.z(60), alignment: .leading)
                                 Text(item.task)
                                     .font(theme.font(size: 13))
@@ -176,6 +196,9 @@ struct AgentBoardRow: View {
                             }
                         }
                     }
+                    .padding(theme.z(10))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(theme.codeBackground))
                 }
             }
                 .padding(theme.z(12))
@@ -230,28 +253,34 @@ struct AgentToAgentRow: View {
     let from: AgentSpec?
     let to: [AgentSpec]
     let message: BoardMessage
+    var blindLabels: [UUID: String] = [:]
     var continued = false
     @Environment(\.theme) private var theme
 
     var body: some View {
-        let color = from.map { Color(hexString: $0.colorHex) } ?? theme.border
+        let maskedFrom = from.flatMap { blindLabels[$0.id] }
+        let color = maskedFrom != nil ? theme.accent : (from.map { Color(hexString: $0.colorHex) } ?? theme.border)
         HStack(alignment: .top, spacing: theme.z(0)) {
             Image(systemName: "arrow.turn.down.right")
                 .font(theme.font(size: 11, weight: .medium))
                 .foregroundStyle(theme.textTertiary)
                 .frame(width: theme.z(26), height: theme.z(20), alignment: .center)
+                .padding(.top, theme.z(7))
                 .opacity(continued ? 0 : 1)
             HStack(alignment: .top, spacing: theme.z(10)) {
                 RoundedRectangle(cornerRadius: theme.z(1.5)).fill(color).frame(width: theme.z(3))
                 VStack(alignment: .leading, spacing: theme.z(5)) {
                     if !continued {
                         HStack(spacing: theme.z(5)) {
-                            if let from {
+                            if let maskedFrom {
+                                Circle().fill(theme.accent).frame(width: theme.z(7), height: theme.z(7))
+                                Text(maskedFrom).fontWeight(.semibold).foregroundStyle(theme.textPrimary)
+                            } else if let from {
                                 AgentDot(hex: from.colorHex, size: 7)
-                                Text(from.name).fontWeight(.semibold).foregroundStyle(theme.textPrimary)
+                                Text(from.name).fontWeight(.semibold).foregroundStyle(theme.textPrimary).lineLimit(1)
                             }
-                            Text("to").foregroundStyle(theme.textTertiary)
-                            RecipientNames(agents: to)
+                            Text("to").foregroundStyle(theme.textTertiary).fixedSize()
+                            RecipientNames(agents: to, blindLabels: blindLabels)
                             if let tag = message.kind.tag { RoomTag(text: tag) }
                         }
                         .font(theme.font(size: 12))
@@ -263,6 +292,7 @@ struct AgentToAgentRow: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .background(RoundedRectangle(cornerRadius: theme.z(9), style: .continuous).fill(color.opacity(theme.isDark ? 0.07 : 0.08)))
+            .overlay(RoundedRectangle(cornerRadius: theme.z(9), style: .continuous).strokeBorder(color.opacity(theme.isDark ? 0.16 : 0.22), lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: theme.z(9), style: .continuous))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -314,38 +344,61 @@ struct AssignmentBoardRow: View {
 /// Recipient names, each in its own colour.
 struct RecipientNames: View {
     let agents: [AgentSpec]
+    var blindLabels: [UUID: String] = [:]
     @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: theme.z(4)) {
             ForEach(Array(agents.enumerated()), id: \.element.id) { index, agent in
                 HStack(spacing: theme.z(4)) {
-                    AgentDot(hex: agent.colorHex, size: 7)
-                    Text(agent.name + (index < agents.count - 1 ? "," : ""))
-                        .fontWeight(.semibold)
-                        .foregroundStyle(theme.textPrimary)
+                    if let alias = blindLabels[agent.id] {
+                        Circle().fill(theme.accent).frame(width: theme.z(7), height: theme.z(7))
+                        Text(alias + (index < agents.count - 1 ? "," : ""))
+                            .fontWeight(.semibold)
+                            .foregroundStyle(theme.textPrimary)
+                            .lineLimit(1)
+                    } else {
+                        AgentDot(hex: agent.colorHex, size: 7)
+                        Text(agent.name + (index < agents.count - 1 ? "," : ""))
+                            .fontWeight(.semibold)
+                            .foregroundStyle(theme.textPrimary)
+                            .lineLimit(1)
+                    }
                 }
             }
         }
     }
 }
 
-/// Dot, name and model of an agent.
+/// Dot, name and model of an agent (or anonymized alias during a blind debate).
 struct AgentHeader: View {
     let agent: AgentSpec?
     let models: [ModelInfo]
+    var blindAlias: String?
     @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: theme.z(6)) {
-            if let agent {
+            if let blindAlias {
+                Image(systemName: "eye.slash")
+                    .font(theme.font(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.accentSecondary)
+                Text(blindAlias)
+                    .font(theme.font(size: 12.5, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Text("Hidden model")
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textTertiary)
+            } else if let agent {
                 AgentDot(hex: agent.colorHex, size: 8)
                 Text(agent.name)
                     .font(theme.font(size: 12.5, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
                 Text(shortModelName(agent.model, models: models))
                     .font(theme.font(size: 11.5))
                     .foregroundStyle(theme.textTertiary)
+                    .lineLimit(1)
             } else {
                 Text("Removed agent")
                     .font(theme.font(size: 12.5, weight: .semibold))
@@ -364,14 +417,15 @@ struct RoomNoticeRow: View {
         HStack(alignment: .firstTextBaseline, spacing: theme.z(8)) {
             Image(systemName: symbol)
                 .font(theme.font(size: 11))
+                .foregroundStyle(theme.textTertiary)
                 .frame(width: theme.z(16))
             Text(text)
                 .font(theme.font(size: 12.5))
+                .foregroundStyle(theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .selectableText()
             Spacer(minLength: 0)
         }
-        .foregroundStyle(theme.textTertiary)
         .frame(minHeight: theme.z(18))
     }
 
@@ -408,13 +462,14 @@ struct LiveAgentRow: View {
     let agent: AgentSpec
     let text: String
     let models: [ModelInfo]
+    var blindAlias: String?
     @Environment(\.theme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(6)) {
             HStack(spacing: theme.z(6)) {
-                AgentHeader(agent: agent, models: models)
-                Spinner(size: 10, color: Color(hexString: agent.colorHex))
+                AgentHeader(agent: agent, models: models, blindAlias: blindAlias)
+                Spinner(size: 10, color: blindAlias != nil ? theme.accent : Color(hexString: agent.colorHex))
             }
             MarkdownView(text, fontSize: 14, textColor: theme.textPrimary)
                 .opacity(0.92)

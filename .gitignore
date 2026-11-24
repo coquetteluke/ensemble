@@ -41,3 +41,9 @@ Config/Local.xcconfig
 
 # Agent worktrees made by Claude Code
 .claude/worktrees/
+
+# Local agent scratch
+.superpowers/
+
+# Installer output (scripts/make-installer.sh)
+dist/

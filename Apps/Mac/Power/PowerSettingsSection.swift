@@ -1,7 +1,7 @@
 import SwiftUI
 import EnsembleKit
 
-/// Power settings for a grouped `Form`: idle time before release, lid lock setup status, current state.
+/// Power settings for a settings `Form`: idle time before release, lid lock setup status, current state.
 struct PowerSettingsSection: View {
     @Environment(PowerController.self) private var power: PowerController?
     @Environment(\.theme) private var theme
@@ -14,13 +14,11 @@ struct PowerSettingsSection: View {
 
     private func section(_ power: PowerController) -> some View {
         Section {
-            Picker("Release after idle for", selection: Binding(
+            SettingsPicker("Release after idle for", selection: Binding(
                 get: { power.gracePeriod },
-                set: { power.setGracePeriod($0) })) {
-                ForEach(choices(power), id: \.self) { seconds in
-                    Text(PowerFormat.duration(seconds)).tag(seconds)
-                }
-            }
+                set: { power.setGracePeriod($0) }),
+                options: choices(power).map { SettingsOption(value: $0, title: PowerFormat.duration($0)) },
+                menuWidth: 200)
 
             if power.hasLid {
                 LabeledContent("Lid lock setup") {
@@ -88,12 +86,13 @@ struct PowerSettingsSection: View {
     }
 }
 
-/// `PowerSettingsSection` in its own grouped form, for a Settings tab.
+/// `PowerSettingsSection` in its own settings form, for the Settings page.
 struct PowerSettingsTab: View {
     var body: some View {
         Form {
             PowerSettingsSection()
         }
-        .formStyle(.grouped)
+        .settingsControls()
+        .zoomedForm()
     }
 }

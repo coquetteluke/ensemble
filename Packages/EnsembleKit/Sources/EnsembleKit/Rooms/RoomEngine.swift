@@ -65,6 +65,8 @@ public final class RoomEngine {
 
     @ObservationIgnored var listener: Task<Void, Never>?
     @ObservationIgnored var busy: Set<UUID> = []
+    /// Agents currently running post-turn async cleanup (`flushHeld` / `collectText`); guarded from new reservations.
+    @ObservationIgnored var finishing: Set<UUID> = []
     @ObservationIgnored var buffers: [UUID: TextBuffer] = [:]
     @ObservationIgnored var turnDuty: [UUID: TurnPurpose] = [:]
     @ObservationIgnored var lastText: [UUID: String] = [:]
@@ -83,6 +85,10 @@ public final class RoomEngine {
     @ObservationIgnored public var spendingCapCheck: @MainActor (ModelRef) -> SpendingCapRefusal? = { model in
         UsageTracker.appWide?.refusal(for: model)
     }
+    /// Called when the user sends a message or starts a user-initiated run in this room.
+    @ObservationIgnored public var onUserTurn: (@MainActor (UUID, [String]) -> Void)?
+    /// App-wide observer for user turns in rooms (used on macOS to reset cross-session hop limits).
+    public static var appWideUserTurnObserver: (@MainActor (UUID, [String]) -> Void)?
 
     public init(state: RoomState, api: any OpenCodeAPI, store: any RoomStore, git: (any GitOps)? = nil) {
         self.state = state
@@ -128,6 +134,20 @@ public final class RoomEngine {
             engine.update { $0.goal = goal }
         }
         return engine
+    }
+
+    /// Changes the permission mode the room's agents work in. Each agent's session switches through `switchSession`
+    /// (the session store, so Auto's own checks follow the new mode) when it returns true, else straight through the
+    /// engine.
+    public func setPermissionMode(_ mode: PermissionMode,
+                                  switchSession: (@MainActor (String, PermissionMode) async -> Bool)? = nil) async {
+        guard mode != state.spec.permissionMode else { return }
+        update { $0.spec.permissionMode = mode }
+        for sessionID in state.sessions.values {
+            if let switchSession, await switchSession(sessionID, mode) { continue }
+            try? await api.setPermissionMode(sessionID, mode: mode)
+        }
+        notice("Permission mode is now \(mode.label).")
     }
 
     func openSessions() async throws {
@@ -264,8 +284,9 @@ public final class RoomEngine {
 
     /// The user talks to the room. `@name` or `@all` at the start (or `agentIDs`) picks the receivers;
     /// otherwise it goes to everyone. With no run going and no receivers named, it starts a run.
-    /// The user's words go to agents with `prompt`. While the room is paused they wait for resume.
-    public func send(_ text: String, to agentIDs: [UUID] = []) async {
+    /// When `isPrivate` is true and a single agent is addressed, the message goes directly to that agent
+    /// without sharing it with other agents' sessions.
+    public func send(_ text: String, to agentIDs: [UUID] = [], isPrivate: Bool = false) async {
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         var targets = agentIDs.filter { agent($0) != nil }
@@ -275,13 +296,15 @@ public final class RoomEngine {
             guard !body.isEmpty else { return }
         }
         let named = !targets.isEmpty
-        if !named && [.idle, .finished, .stopped].contains(state.phase) {
+        if !named && !isPrivate && [.idle, .finished, .stopped].contains(state.phase) {
             await startRun(task: body, mode: state.spec.mode, fromUser: true)
             return
         }
         if !named { targets = agents.map(\.id) }
-        let everyone = Set(targets) == Set(agents.map(\.id))
-        post(BoardMessage(from: .user, to: everyone ? [] : targets, kind: .chat, text: body))
+        let privateMessage = isPrivate && targets.count == 1
+        let everyone = !privateMessage && Set(targets) == Set(agents.map(\.id))
+        notifyUserTurn()
+        post(BoardMessage(from: .user, to: everyone ? [] : targets, kind: .chat, text: body, isPrivate: privateMessage))
         resetRelayBudget()
         for target in targets {
             guard isActive(target) else {
@@ -293,8 +316,41 @@ public final class RoomEngine {
                 duty = .solo
                 if state.phase != .working { update { $0.phase = .working } }
             }
-            await deliver(target, OutgoingMessage(channel: .prompt, text: body, duty: duty))
+            let payload = privateMessage ? "[Room private message from the user, only to you] \(body)" : body
+            await deliver(target, OutgoingMessage(channel: .prompt, text: payload, duty: duty))
         }
+    }
+
+    /// Delivers a cross-session message from another Ensemble agent to this room without attributing it to the user,
+    /// resetting the room's relay wake budget, or starting a run as a user prompt.
+    public func receiveExternalAgentMessage(_ payload: String, from senderLabel: String? = nil) async {
+        let body = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        let cleanLabel = senderLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let boardText = (cleanLabel?.isEmpty == false) ? "Message from \(cleanLabel!):\n\(body)" : body
+        post(BoardMessage(from: .room, kind: .notice, text: boardText))
+        if [.idle, .finished, .stopped].contains(state.phase) {
+            await startRun(task: body, mode: state.spec.mode, fromUser: false, resetBudget: false)
+            return
+        }
+        for target in agents.map(\.id) {
+            guard isActive(target) else {
+                notice("\(name(target)) has reached its spending cap, so the external agent message was not delivered.")
+                continue
+            }
+            var duty: TurnPurpose?
+            if state.runMode == .solo {
+                duty = .solo
+                if state.phase != .working { update { $0.phase = .working } }
+            }
+            await deliver(target, OutgoingMessage(channel: .synthetic, text: "[Room] \(body)", duty: duty))
+        }
+    }
+
+    private func notifyUserTurn() {
+        let sessionIDs = Array(state.sessions.values)
+        onUserTurn?(state.id, sessionIDs)
+        Self.appWideUserTurnObserver?(state.id, sessionIDs)
     }
 
     /// Interrupts every session and stops scheduling. `resume()` continues from the saved phase.
@@ -308,6 +364,7 @@ public final class RoomEngine {
             lastError = "Every agent has reached its spending cap. Raise a cap to continue."
             return
         }
+        let run = state.run
         let toNudge = state.interruptedAgents.filter { isActive($0) && !(state.duties[$0] ?? []).isEmpty }
         update {
             $0.isPaused = false
@@ -316,8 +373,9 @@ public final class RoomEngine {
         }
         notice("Resumed.")
         resetRelayBudget()
-        for id in agents.map(\.id) where !busy.contains(id) { await flushHeld(id) }
-        for id in toNudge where !busy.contains(id) {
+        for id in agents.map(\.id) where !busy.contains(id) && !finishing.contains(id) { await flushHeld(id) }
+        guard state.run == run, !state.isPaused, state.phase != .stopped else { return }
+        for id in toNudge where !busy.contains(id) && !finishing.contains(id) && !state.isPaused && state.run == run {
             let duty = state.duties[id]?.first?.purpose
             if hasWorkingSubagents(id) {
                 // Its subagents still work; the engine wakes it with their result.
@@ -326,7 +384,7 @@ public final class RoomEngine {
             }
             await deliver(id, OutgoingMessage(channel: .synthetic, text: resumeText(), nudge: duty))
         }
-        for id in agents.map(\.id) where !busy.contains(id) && !hasWorkingSubagents(id) && !state.isPaused {
+        for id in agents.map(\.id) where !busy.contains(id) && !finishing.contains(id) && !hasWorkingSubagents(id) && !state.isPaused && state.run == run {
             if let next = dequeue(id) { await deliver(id, next) }
         }
         await checkQuiescence()
@@ -345,7 +403,10 @@ public final class RoomEngine {
             $0.pendingDecision = nil
             $0.interruptedAgents = []
         }
+        turnDuty = [:]
         deferredDuty = [:]
+        buffers = [:]
+        liveText = [:]
         for task in settleTasks.values { task.cancel() }
         settleTasks = [:]
         notice("Stopped. The sessions and the board stay.")
@@ -385,7 +446,7 @@ public final class RoomEngine {
 
     // MARK: - Runs
 
-    func startRun(task: String, mode: RoomMode, fromUser: Bool) async {
+    func startRun(task: String, mode: RoomMode, fromUser: Bool, resetBudget: Bool = true) async {
         update {
             $0.run += 1
             $0.runMode = mode
@@ -394,6 +455,7 @@ public final class RoomEngine {
             $0.plan = nil
             $0.assignments = []
             $0.roundTable = nil
+            $0.compete = nil
             $0.pendingDecision = nil
             $0.duties = [:]
             $0.outbox = [:]
@@ -402,21 +464,32 @@ public final class RoomEngine {
             $0.interruptedAgents = []
             if mode == .debate { $0.debate = nil }
         }
-        resetRelayBudget()
-        if fromUser { post(BoardMessage(from: .user, kind: .chat, text: task)) }
+        turnDuty = [:]
+        deferredDuty = [:]
+        buffers = [:]
+        liveText = [:]
+        if resetBudget { resetRelayBudget() }
+        if fromUser {
+            notifyUserTurn()
+            post(BoardMessage(from: .user, kind: .chat, text: task))
+        }
+        let run = state.run
         guard !activeAgentIDs.isEmpty else {
             await pauseRoom(reason: "Every agent has reached its spending cap.", interrupt: false)
             return
         }
         if state.briefedMode != mode {
             for id in activeAgentIDs { await inform(id, modeSwitchText(mode)) }
+            guard state.run == run, state.phase != .stopped, !state.isPaused else { return }
             update { $0.briefedMode = mode }
         }
+        guard state.run == run, state.phase != .stopped, !state.isPaused else { return }
         switch mode {
         case .solo: await startSolo(task: task, fromUser: fromUser)
         case .team: await startTeam(task: task)
         case .debate: await startDebate(question: task)
         case .roundTable: await startRoundTable(task: task)
+        case .compete: await startCompete(task: task)
         }
     }
 
@@ -497,25 +570,40 @@ public final class RoomEngine {
     }
 
     func turnEnded(_ id: UUID, outcome: String, error: String?) async {
-        busy.remove(id)
-        await flushHeld(id)
-        // A duty deferred while its subagents worked counts for the turn their result started.
+        let run = state.run
+        // Extract per-turn duty and streamed buffer synchronously before any await so a new turn cannot race with cleanup.
         let duty = turnDuty.removeValue(forKey: id) ?? deferredDuty.removeValue(forKey: id)
-        let text = await collectText(id)
+        let streamedBuffer = buffers.removeValue(forKey: id) ?? TextBuffer()
         liveText[id] = nil
+        busy.remove(id)
+        finishing.insert(id)
+        await flushHeld(id)
+        let text = await collectText(id, streamed: streamedBuffer)
+        finishing.remove(id)
         if state.cappedAgents.contains(id) {
-            activity[id] = .capped
+            if !busy.contains(id) { activity[id] = .capped }
             // A turn that finished as the cap was hit is paid for: show it, but move nothing.
-            if outcome != "interrupted" {
+            if outcome != "interrupted", state.run == run, state.phase != .stopped {
                 let body = parser.parse(text).boardText
                 if !body.isEmpty { post(BoardMessage(from: .agent(id), kind: .chat, text: body)) }
             }
             return
         }
-        activity[id] = .idle
+        if !busy.contains(id) { activity[id] = .idle }
+        if state.run != run {
+            if !state.isPaused, state.phase != .stopped, !busy.contains(id), !hasWorkingSubagents(id), let next = dequeue(id) {
+                await deliver(id, next)
+            }
+            return
+        }
         let interrupted = outcome == "interrupted"
-        if interrupted && (state.isPaused || state.phase == .stopped) { return }
-        if !interrupted, state.interruptedAgents.contains(id) {
+        if interrupted {
+            if state.isPaused || state.phase == .stopped { return }
+            // An interrupted turn (including a delayed interrupt after resume or restart) must never fulfill duties.
+            await afterTurn(id, turnDuty: nil, addressed: false)
+            return
+        }
+        if state.interruptedAgents.contains(id) {
             update { $0.interruptedAgents.removeAll { $0 == id } }
         }
         if outcome == "failed" {
@@ -525,13 +613,14 @@ public final class RoomEngine {
         let parsed = parser.parse(text)
         let purpose = duty ?? state.duties[id]?.first?.purpose ?? .chat
         await postAndRelay(id, parsed: parsed, text: text, purpose: purpose)
-        guard state.phase != .stopped else { return }
+        guard state.run == run, state.phase != .stopped, !state.isPaused else { return }
         await applyDuties(id, parsed: parsed, text: text)
+        guard state.run == run, state.phase != .stopped, !state.isPaused else { return }
         await afterTurn(id, turnDuty: duty, addressed: !parsed.addressed.isEmpty)
     }
 
-    func collectText(_ id: UUID) async -> String {
-        let buffer = buffers.removeValue(forKey: id) ?? TextBuffer()
+    func collectText(_ id: UUID, streamed buffer: TextBuffer? = nil) async -> String {
+        let buffer = buffer ?? (buffers.removeValue(forKey: id) ?? TextBuffer())
         let streamed = buffer.text
         if !streamed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return streamed }
         guard let sid = state.sessions[id], let items = try? await api.transcript(sid) else { return "" }
@@ -552,7 +641,7 @@ public final class RoomEngine {
         switch purpose {
         case .plan: .plan
         case .work, .resolveConflict, .build, .summary: .update
-        case .review, .roundTableReview, .goalCheck: .review
+        case .review, .roundTableReview, .compare, .goalCheck: .review
         case .argue: .argument
         case .verdict: .verdict
         case .propose, .chat, .solo: parsed.boardText.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") ? .question : .chat
@@ -622,20 +711,33 @@ public final class RoomEngine {
     /// Sends a message that asks the agent to act (`prompt` or `injectSynthetic` with `wake: true`).
     /// If the agent is busy or the room is paused, the message waits in the agent's outbox.
     func deliver(_ id: UUID, _ message: OutgoingMessage) async {
+        let run = state.run
+        let allowStopped = state.phase == .stopped && message.channel == .prompt && message.duty == nil && message.nudge == nil
         await flushHeld(id)
+        guard state.run == run, allowStopped || state.phase != .stopped else { return }
         guard let sid = reserve(id, message) else { return }
-        await transmit(id, sid, message)
+        await transmit(id, sid, message, run: run, allowStopped: allowStopped)
     }
 
     /// Delivers several messages so that every duty is on record before the first one is sent.
     func deliverAll(_ items: [(UUID, OutgoingMessage)]) async {
+        let run = state.run
         for id in Set(items.map(\.0)) { await flushHeld(id) }
+        guard state.run == run, state.phase != .stopped else { return }
         var ready: [(UUID, String, OutgoingMessage)] = []
         for (id, message) in items {
             if let sid = reserve(id, message) { ready.append((id, sid, message)) }
         }
-        for (id, sid, message) in ready {
-            await transmit(id, sid, message)
+        for (index, item) in ready.enumerated() {
+            let (id, sid, message) = item
+            guard state.run == run, !state.isPaused, state.phase != .stopped else {
+                let requeue = state.run == run && state.isPaused && state.phase != .stopped
+                for remaining in ready[index...] {
+                    rollbackReserved(remaining.0, remaining.2, requeue: requeue && isActive(remaining.0))
+                }
+                return
+            }
+            await transmit(id, sid, message, run: run, allowStopped: false)
         }
     }
 
@@ -643,7 +745,7 @@ public final class RoomEngine {
     /// `nil` when the message was queued or dropped.
     private func reserve(_ id: UUID, _ message: OutgoingMessage) -> String? {
         guard isActive(id), let sid = state.sessions[id] else { return nil }
-        if state.isPaused || busy.contains(id) || hasWorkingSubagents(id) {
+        if state.isPaused || busy.contains(id) || finishing.contains(id) || hasWorkingSubagents(id) {
             update { $0.outbox[id, default: []].append(message) }
             return nil
         }
@@ -657,13 +759,12 @@ public final class RoomEngine {
         return sid
     }
 
-    private func transmit(_ id: UUID, _ sid: String, _ message: OutgoingMessage) async {
-        if let model = agent(id)?.model, let refusal = spendingCapCheck(model) {
-            // The provider's daily cap is reached: nothing is sent, the message waits in the outbox, and the room
-            // pauses with the reason. Resume sends it once the cap is raised or the day is over.
-            busy.remove(id)
-            turnDuty[id] = nil
-            activity[id] = .idle
+    /// Undoes a `reserve` slot that was not transmitted, optionally putting the message back at the front of the outbox.
+    private func rollbackReserved(_ id: UUID, _ message: OutgoingMessage, requeue: Bool) {
+        busy.remove(id)
+        turnDuty[id] = nil
+        activity[id] = state.cappedAgents.contains(id) ? .capped : .idle
+        if requeue {
             update {
                 if let duty = message.duty, let i = $0.duties[id]?.lastIndex(where: { $0.purpose == duty }) {
                     $0.duties[id]?.remove(at: i)
@@ -671,10 +772,37 @@ public final class RoomEngine {
                 if $0.duties[id]?.isEmpty == true { $0.duties[id] = nil }
                 $0.outbox[id, default: []].insert(message, at: 0)
             }
+        } else if let duty = message.duty, state.duties[id] != nil {
+            update {
+                if let i = $0.duties[id]?.lastIndex(where: { $0.purpose == duty }) {
+                    $0.duties[id]?.remove(at: i)
+                }
+                if $0.duties[id]?.isEmpty == true { $0.duties[id] = nil }
+            }
+        }
+    }
+
+    private func transmit(_ id: UUID, _ sid: String, _ message: OutgoingMessage, run: Int, allowStopped: Bool) async {
+        guard state.run == run, !state.isPaused, allowStopped || state.phase != .stopped, isActive(id) else {
+            let requeue = state.run == run && state.isPaused && (allowStopped || state.phase != .stopped) && isActive(id)
+            rollbackReserved(id, message, requeue: requeue)
+            return
+        }
+        if let model = agent(id)?.model, let refusal = spendingCapCheck(model) {
+            // The provider's daily cap is reached: nothing is sent, the message waits in the outbox, and the room
+            // pauses with the reason. Resume sends it once the cap is raised or the day is over.
+            rollbackReserved(id, message, requeue: true)
             await pauseRoom(reason: "Paused. \(refusal.message)", interrupt: false)
             return
         }
-        if message.duty == .work || message.nudge == .work { await allowWorktreeEdits(id) }
+        if message.duty == .work || message.nudge == .work {
+            await allowWorktreeEdits(id)
+            guard state.run == run, !state.isPaused, allowStopped || state.phase != .stopped, isActive(id) else {
+                let requeue = state.run == run && state.isPaused && (allowStopped || state.phase != .stopped) && isActive(id)
+                rollbackReserved(id, message, requeue: requeue)
+                return
+            }
+        }
         do {
             switch message.channel {
             case .prompt: try await api.prompt(sid, text: message.text, files: [])
@@ -683,7 +811,8 @@ public final class RoomEngine {
         } catch {
             busy.remove(id)
             turnDuty[id] = nil
-            activity[id] = .idle
+            activity[id] = state.cappedAgents.contains(id) ? .capped : .idle
+            guard state.run == run, allowStopped || state.phase != .stopped else { return }
             let reason = "Could not reach \(name(id)): \(error.localizedDescription)"
             lastError = reason
             if let duty = message.duty {
@@ -703,7 +832,7 @@ public final class RoomEngine {
     /// step, so the reply the room parses would gain an answer to it.
     func inform(_ id: UUID, _ text: String) async {
         guard isActive(id), let sid = state.sessions[id] else { return }
-        if busy.contains(id) {
+        if busy.contains(id) || finishing.contains(id) {
             update { $0.held[id, default: []].append(text) }
             return
         }
@@ -771,7 +900,7 @@ public final class RoomEngine {
         case .review: return reply.reviewVerdict != nil
         case .roundTableReview: return reply.takeover || reply.reviewVerdict != nil
         case .verdict: return !(reply.verdict ?? "").isEmpty
-        case .summary, .argue, .propose, .build: return hasText
+        case .summary, .argue, .propose, .build, .compare: return hasText
         case .goalCheck: return GoalVerdictParser.parse(text) != .malformed
         }
     }
@@ -801,7 +930,12 @@ public final class RoomEngine {
         case .chat: break
         case .solo: await soloReplied(id)
         case .plan: await planReady(lead: id, parsed: parsed, text: text)
-        case .work: await pieceDone(id)
+        case .work:
+            if state.runMode == .compete {
+                await competePieceDone(id, text: text)
+            } else {
+                await pieceDone(id)
+            }
         case .review(let author): await reviewDone(reviewer: id, author: author, parsed: parsed)
         case .resolveConflict: await conflictResolved()
         case .summary: await teamFinished()
@@ -810,6 +944,7 @@ public final class RoomEngine {
         case .propose(let round): await proposed(id, round: round, parsed: parsed, text: text)
         case .build: await built(id, parsed: parsed, text: text)
         case .roundTableReview: await roundTableReviewed(id, parsed: parsed)
+        case .compare: await competeCompared(text: text)
         case .goalCheck: await goalChecked(id, text: text)
         }
     }
@@ -862,8 +997,8 @@ public final class RoomEngine {
     /// Called when nobody is busy and nothing is queued. Agents that still owe something get a nudge or
     /// a fallback, so a run never stalls silently.
     func checkQuiescence() async {
-        guard !state.isPaused, state.pendingDecision == nil, state.phase.isRunning, busy.isEmpty, workingSubagents.isEmpty,
-              state.outbox.values.allSatisfy(\.isEmpty) else { return }
+        guard !state.isPaused, state.pendingDecision == nil, state.phase.isRunning, busy.isEmpty, finishing.isEmpty,
+              workingSubagents.isEmpty, state.outbox.values.allSatisfy(\.isEmpty) else { return }
         let waiting = agents.map(\.id).filter { isActive($0) && !(state.duties[$0] ?? []).isEmpty }
         if waiting.isEmpty {
             await roomStalled()
@@ -892,11 +1027,38 @@ public final class RoomEngine {
             await nextSpeaker()
         case .building:
             await concludeReviewRound()
+        case .checkingGoal:
+            await reassignGoalCheck()
         case .planning, .judging:
             await pauseRoom(reason: "Paused: nobody is left to finish this step.", interrupt: false)
         default:
             break
         }
+    }
+
+    /// Reassigns an active goal check when the checking agent is capped or dropped, or blocks cleanly if none remain.
+    func reassignGoalCheck(without excludedID: UUID? = nil) async {
+        guard state.phase == .checkingGoal else { return }
+        guard var goal = state.goal, goal.isActive else {
+            update { $0.phase = .finished }
+            return
+        }
+        if isPending({ $0 == .goalCheck }) { return }
+        let candidate: UUID? = {
+            if let checker = goalCheckerID, checker != excludedID, isActive(checker) { return checker }
+            return activeAgentIDs.first { $0 != excludedID }
+        }()
+        guard let checker = candidate else {
+            let line = GoalDriver.block(&goal, reason: "No agent is left to check the goal")
+            update {
+                $0.goal = goal
+                $0.phase = .finished
+            }
+            if let line { notice(line) }
+            return
+        }
+        notice("\(name(checker)) takes over checking the goal.")
+        await deliver(checker, OutgoingMessage(channel: .synthetic, text: goalCheckText(goal), duty: .goalCheck))
     }
 
     // MARK: - Subagents
@@ -978,6 +1140,10 @@ public final class RoomEngine {
             await pauseRoom(reason: reason, interrupt: true)
             return
         }
+        if state.phase == .checkingGoal || openDuties.contains(.goalCheck) {
+            await reassignGoalCheck(without: id)
+            return
+        }
         switch state.runMode {
         case .solo:
             await pauseRoom(reason: "Paused: \(name(id)) reached its spending cap.", interrupt: true)
@@ -987,6 +1153,8 @@ public final class RoomEngine {
             await debateContinueWithout(id, openDuties: openDuties)
         case .roundTable:
             await roundTableContinueWithout(id, openDuties: openDuties)
+        case .compete:
+            await competeContinueWithout(id, openDuties: openDuties)
         }
     }
 

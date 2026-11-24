@@ -18,9 +18,10 @@ public enum RemoteDispatcher {
                 return .ack
             case .sendMessage(let m):
                 let text = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { throw RemoteError(.badRequest, "The message is empty") }
+                let attachmentIDs = m.attachmentIDs ?? []
+                guard !text.isEmpty || !attachmentIDs.isEmpty else { throw RemoteError(.badRequest, "The message is empty") }
                 let agent = m.agent?.trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).remoteNilIfEmpty
-                try await host.sendMessage(text, to: m.target, agent: agent)
+                try await host.sendMessage(text, to: m.target, agent: agent, attachmentIDs: attachmentIDs)
                 return .ack
             case .replyPermission(let r):
                 try await host.replyPermission(sessionID: r.sessionID, requestID: r.requestID, decision: r.decision)
@@ -48,6 +49,35 @@ public enum RemoteDispatcher {
                 r.text = r.text?.trimmingCharacters(in: .whitespacesAndNewlines).remoteNilIfEmpty
                 try await host.decideRoom(r)
                 return .ack
+            case .changeModel(let m):
+                try await host.changeModel(m)
+                return .ack
+            case .createSession(let s):
+                return .sessionCreated(try await host.createSession(s))
+            case .createRoom(let r):
+                return .roomCreated(try await host.createRoom(r))
+            case .sessionDiff(let sessionID):
+                return .sessionDiff(try await host.sessionDiff(sessionID: sessionID))
+            case .sessionDetails(let sessionID):
+                return .sessionDetails(try await host.sessionDetails(sessionID: sessionID))
+            case .secondOpinion(let req):
+                try await host.requestSecondOpinion(req)
+                return .ack
+            case .archiveSession(let req):
+                try await host.archiveSession(sessionID: req.sessionID, archived: req.archived)
+                return .ack
+            case .fontSync(let phone):
+                return .fontSettings(try await host.syncFonts(phone))
+            case .fontFile(let request):
+                return .fontChunk(try await host.fontChunk(request))
+            case .fontUpload(let chunk):
+                try await host.receiveFontChunk(chunk)
+                return .ack
+            case .attachmentUpload(let chunk):
+                try await host.receiveAttachmentChunk(chunk)
+                return .ack
+            case .attachmentPreview(let req):
+                return .attachmentPreview(try await host.attachmentPreview(sessionID: req.sessionID, attachmentID: req.attachmentID))
             }
         } catch let error as RemoteError {
             return .error(error)

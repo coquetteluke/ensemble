@@ -90,6 +90,11 @@ public enum SafetyCheckAgentRules {
             + PermissionRules.autoAllowedShell.map { PermissionRule("shell", $0, "allow") }
             + askAgain
         for segment in reading.segments {
+            // Read-only git: only lines the fixed rules passed get here, so git is in the project's own repository.
+            if segment.words.first == "git", segment.raw.first == "git",
+               SafetyCheckHardRules.isReadOnlyGit(words: Array(segment.words.dropFirst()), raw: Array(segment.raw.dropFirst())) {
+                continue
+            }
             let text = segment.raw.joined(separator: " ")
             guard PermissionRules.effect(action: "shell", resource: text, rules: rules) == "allow" else { return false }
         }

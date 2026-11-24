@@ -42,6 +42,8 @@ public enum SlashCommands {
         SlashCommand(name: "clear", summary: "Start fresh in the same folder and model", source: .ensemble, symbol: "eraser"),
         SlashCommand(name: "hub", summary: "Open the Session Hub", source: .ensemble, symbol: "square.grid.2x2"),
         SlashCommand(name: "usage", summary: "Show cost and tokens for this session", source: .ensemble, symbol: "chart.bar"),
+        SlashCommand(name: "prompts", summary: "Open the reusable prompt library", source: .ensemble, symbol: "text.book.closed"),
+        SlashCommand(name: "zen", summary: "Toggle distraction-free Zen focus mode", source: .ensemble, symbol: "arrow.up.left.and.arrow.down.right"),
         SlashCommand(name: "help", summary: "List keyboard shortcuts and commands", source: .ensemble, symbol: "questionmark.circle"),
     ]
 

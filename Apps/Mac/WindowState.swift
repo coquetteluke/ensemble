@@ -8,16 +8,22 @@ enum Route: Hashable {
     case scheduled
     /// Usage across sessions, providers and agents (`UsageScreen`).
     case usage
+    /// Starting a session: folder, worktree and first message (`NewSessionPage`).
+    case newSession
     /// The room `RoomsController.selectedRoomID` names.
     case room
+    /// Settings, as a page in the window (`SettingsPage`).
+    case settings
 }
 
 /// What the right-hand pane shows while it is open.
 enum SidePane: Hashable {
     /// The context panel for a session; a room shows its own panel (agents, pieces, rounds).
     case context
-    /// A file, scrolled to a line when given.
+    /// A file, scrolled to a line when given, with the folder's tree beside it (`FilesPane`).
     case file(path: String, line: Int?)
+    /// The Files tab with no file open yet: the folder's tree alone.
+    case files
     /// The review pane (changes of the session or room).
     case review
     /// The browser (`BrowserPane`), with the session's dev servers.
@@ -25,14 +31,59 @@ enum SidePane: Hashable {
     /// Terminal tabs in the session's (or room's) folder (`TerminalPane`).
     case terminal
 
+    /// Name under which a width the user dragged to is saved (all files share one width).
+    var widthKey: String {
+        switch self {
+        case .context: "context"
+        case .file: "file"
+        case .files: "files"
+        case .review: "review"
+        case .browser: "browser"
+        case .terminal: "terminal"
+        }
+    }
+
     /// Width before zoom.
     var width: CGFloat {
         switch self {
         case .context: 303
-        case .file: FileViewerPane.width
+        case .file, .files: FilesPane.width
         case .review: 560
         case .browser: BrowserPane.width
         case .terminal: TerminalPane.width
+        }
+    }
+
+    /// A pane's tab in the side panel. The context panel is not a tab: it is what shows when no tab is in front.
+    enum Kind: String, Hashable, CaseIterable, Sendable {
+        case review, file, browser, terminal
+
+        var title: String {
+            switch self {
+            case .review: "Changes"
+            case .file: "Files"
+            case .browser: "Browser"
+            case .terminal: "Terminal"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .review: "plus.forwardslash.minus"
+            case .file: "folder"
+            case .browser: "globe"
+            case .terminal: "terminal"
+            }
+        }
+    }
+
+    var kind: Kind? {
+        switch self {
+        case .context: nil
+        case .file, .files: .file
+        case .review: .review
+        case .browser: .browser
+        case .terminal: .terminal
         }
     }
 }
@@ -82,16 +133,42 @@ final class WindowState {
     /// What the right-hand pane shows (`showContextPanel` says whether it is open). It follows the focused split pane.
     var sidePane: SidePane {
         get { host?.sidePane ?? sidePaneValue }
-        set { if let host { host.sidePane = newValue } else { sidePaneValue = newValue } }
+        set {
+            if let host {
+                host.sidePane = newValue
+                return
+            }
+            sidePaneValue = newValue
+            // Every pane shown becomes a tab of the side panel, whoever set it.
+            if let kind = newValue.kind {
+                paneTabsValue.open(kind)
+                paneContents[kind] = newValue
+            }
+        }
+    }
+
+    private var paneTabsValue = PaneTabs<SidePane.Kind>()
+    /// What each open tab shows (the file tab remembers its file and line).
+    @ObservationIgnored private var paneContents: [SidePane.Kind: SidePane] = [:]
+    /// The side panel's tabs: the panes opened in this window, in the order they were opened. They stay open while
+    /// another tab, or the context panel, is in front.
+    var paneTabs: PaneTabs<SidePane.Kind> { host?.paneTabs ?? paneTabsValue }
+
+    private var sidePaneMaximizedValue = false
+    /// The side panel fills the window, covering the conversation, until it is restored or its last tab closes.
+    var sidePaneMaximized: Bool {
+        get { host?.sidePaneMaximized ?? sidePaneMaximizedValue }
+        set { if let host { host.sidePaneMaximized = newValue } else { sidePaneMaximizedValue = newValue } }
     }
 
     /// Whether the context panel was open before a file or review pane replaced it.
     @ObservationIgnored private var contextWasOpen = true
 
-    private var showNewSessionValue = false
-    var showNewSession: Bool {
-        get { host?.showNewSession ?? showNewSessionValue }
-        set { if let host { host.showNewSession = newValue } else { showNewSessionValue = newValue } }
+    private var newSessionTokenValue = 0
+    /// Bumped each time New session is chosen, so an open new-session page starts over with the new folder.
+    var newSessionToken: Int {
+        get { host?.newSessionToken ?? newSessionTokenValue }
+        set { if let host { host.newSessionToken = newValue } else { newSessionTokenValue = newValue } }
     }
 
     private var newSessionDirectoryValue: String?
@@ -133,6 +210,27 @@ final class WindowState {
         set { if let pane = activePane { pane.composerFocusToken = newValue } else { focusTokenValue = newValue } }
     }
 
+    private var findRequestTokenValue = 0
+    /// Bumped to open or focus Find in the current view (the focused pane's, in split view).
+    var findRequestToken: Int {
+        get { activePane?.findRequestToken ?? findRequestTokenValue }
+        set { if let pane = activePane { pane.findRequestToken = newValue } else { findRequestTokenValue = newValue } }
+    }
+
+    private var renameRequestTokenValue = 0
+    /// Bumped to start renaming the session on screen in the title row (the palette's Rename session).
+    var renameRequestToken: Int {
+        get { host?.renameRequestToken ?? renameRequestTokenValue }
+        set { if let host { host.renameRequestToken = newValue } else { renameRequestTokenValue = newValue } }
+    }
+
+    private var outlineRequestTokenValue = 0
+    /// Bumped to open the title row's outline (the palette's Jump to a message).
+    var outlineRequestToken: Int {
+        get { host?.outlineRequestToken ?? outlineRequestTokenValue }
+        set { if let host { host.outlineRequestToken = newValue } else { outlineRequestTokenValue = newValue } }
+    }
+
     private var requestedMenuValue: ComposerMenu?
     /// A composer menu a slash command asked to open (the composer opens it and clears this).
     var requestedMenu: ComposerMenu? {
@@ -152,6 +250,39 @@ final class WindowState {
     var hubReplySessionID: String? {
         get { host == nil ? hubReplyValue : host?.hubReplySessionID }
         set { if let host { host.hubReplySessionID = newValue } else { hubReplyValue = newValue } }
+    }
+
+    // MARK: Workspace tabs and Zen focus mode
+
+    private var openTabsValue: [WorkspaceTab] = []
+    /// Open session and room tabs in the centre stage tab strip.
+    var openTabs: [WorkspaceTab] {
+        get { host?.openTabs ?? openTabsValue }
+        set { if let host { host.openTabs = newValue } else { openTabsValue = newValue } }
+    }
+
+    private var closedTabsValue: [WorkspaceTab] = []
+    /// Stack of recently closed tabs for Shift-Command-T reopen.
+    var closedTabs: [WorkspaceTab] {
+        get { host?.closedTabs ?? closedTabsValue }
+        set { if let host { host.closedTabs = newValue } else { closedTabsValue = newValue } }
+    }
+
+    private var zenModeValue = false
+    /// Distraction-free Zen mode: hides both the sidebar and right inspector and restores them on exit.
+    var isZenMode: Bool {
+        get { host?.isZenMode ?? zenModeValue }
+        set { if let host { host.isZenMode = newValue } else { zenModeValue = newValue } }
+    }
+
+    @ObservationIgnored private var preZenSidebar = true
+    @ObservationIgnored private var preZenContextPanel = true
+
+    private var showPromptLibraryValue = false
+    /// Opens the reusable Prompt Library popover or sheet (Shift-Command-L).
+    var showPromptLibrary: Bool {
+        get { host?.showPromptLibrary ?? showPromptLibraryValue }
+        set { if let host { host.showPromptLibrary = newValue } else { showPromptLibraryValue = newValue } }
     }
 
     // MARK: Split view (kept on the window's state)
@@ -194,6 +325,7 @@ final class WindowState {
     func toggleContextPanel() {
         if let host { return host.toggleContextPanel() }
         withAnimation(.easeOut(duration: 0.18)) {
+            sidePaneMaximized = false
             if showContextPanel && sidePane != .context {
                 sidePane = .context
             } else {
@@ -244,23 +376,205 @@ final class WindowState {
         }
     }
 
-    /// Closes a file or review pane: the context panel comes back if it was open before.
+    /// Closes the tab in front of the side panel. Another open tab comes forward; after the last one the context
+    /// panel comes back if it was open before.
     func closeSidePane() {
         if let host { return host.closeSidePane() }
         guard sidePane != .context else { return }
+        if let kind = sidePane.kind {
+            paneContents[kind] = nil
+            if let next = paneTabsValue.close(kind), let pane = paneContents[next] {
+                withAnimation(.easeOut(duration: 0.18)) { sidePane = pane }
+                return
+            }
+        }
         withAnimation(.easeOut(duration: 0.18)) {
+            sidePaneMaximized = false
             sidePane = .context
             showContextPanel = contextWasOpen
         }
     }
 
-    func toggleSidebar() {
-        withAnimation(.easeOut(duration: 0.18)) { showSidebar.toggle() }
+    /// Brings an open tab of the side panel forward.
+    func selectPaneTab(_ kind: SidePane.Kind) {
+        if let host { return host.selectPaneTab(kind) }
+        guard paneTabsValue.contains(kind), let pane = paneContents[kind] else { return }
+        openSidePane(pane)
     }
 
+    /// Closes one tab of the side panel, in front or not.
+    func closePaneTab(_ kind: SidePane.Kind) {
+        if let host { return host.closePaneTab(kind) }
+        if showContextPanel, sidePane.kind == kind {
+            closeSidePane()
+            return
+        }
+        paneTabsValue.close(kind)
+        paneContents[kind] = nil
+    }
+
+    /// Lets the side panel fill the window, or puts it back beside the conversation.
+    func toggleSidePaneMaximized() {
+        guard showContextPanel, sidePane != .context else { return }
+        withAnimation(.easeOut(duration: 0.18)) { sidePaneMaximized.toggle() }
+    }
+
+    func toggleSidebar() {
+        if let host { return host.toggleSidebar() }
+        withAnimation(.easeOut(duration: 0.18)) {
+            showSidebar.toggle()
+            if showSidebar { isZenMode = false }
+        }
+    }
+
+    /// Toggles distraction-free Zen focus mode (Option-Command-Z), remembering the previous panel state.
+    func toggleZenMode() {
+        if let host { return host.toggleZenMode() }
+        withAnimation(.easeOut(duration: 0.18)) {
+            if isZenMode {
+                isZenMode = false
+                showSidebar = preZenSidebar
+                showContextPanel = preZenContextPanel
+            } else {
+                preZenSidebar = showSidebar
+                preZenContextPanel = showContextPanel
+                isZenMode = true
+                showSidebar = false
+                showContextPanel = false
+            }
+        }
+    }
+
+    /// Where Settings' Back returns to.
+    @ObservationIgnored private var routeBeforeSettings: Route = .session
+
+    /// Shows Settings in the centre of the window.
+    func openSettings() {
+        if let host { return host.openSettings() }
+        if route != .settings { routeBeforeSettings = route }
+        route = .settings
+    }
+
+    /// Leaves Settings for the screen it was opened from.
+    func closeSettings() {
+        if let host { return host.closeSettings() }
+        guard route == .settings else { return }
+        route = routeBeforeSettings == .settings ? .session : routeBeforeSettings
+    }
+
+    /// Opens the new session page in the centre of the window (not a sheet), with `directory` preselected.
     func beginNewSession(in directory: String? = nil) {
+        if let host { return host.beginNewSession(in: directory) }
         newSessionDirectory = directory
-        showNewSession = true
+        newSessionToken &+= 1
+        route = .newSession
+    }
+
+    /// Ensures a tab is registered in the workspace tab strip (keeping at most 14 tabs).
+    func registerTab(_ tab: WorkspaceTab) {
+        if let host { return host.registerTab(tab) }
+        if !openTabs.contains(tab) {
+            openTabs.append(tab)
+            if openTabs.count > 14 { openTabs.removeFirst() }
+        }
+        closedTabs.removeAll { $0 == tab }
+    }
+
+    /// Closes a tab and activates a neighbour tab if it was the active one.
+    func closeTab(_ tab: WorkspaceTab, store: SessionStore, rooms: RoomsController?) {
+        if let host { return host.closeTab(tab, store: store, rooms: rooms) }
+        guard let index = openTabs.firstIndex(of: tab) else { return }
+        let wasActive: Bool = switch (route, tab) {
+        case (.session, .session(let id)): store.selectedSessionID == id
+        case (.room, .room(let id)): rooms?.selectedRoomID == id
+        default: false
+        }
+        openTabs.remove(at: index)
+        closedTabs.append(tab)
+        if closedTabs.count > 20 { closedTabs.removeFirst() }
+        guard wasActive else { return }
+        if !openTabs.isEmpty {
+            let nextIndex = min(index, openTabs.count - 1)
+            activateTab(openTabs[nextIndex], store: store, rooms: rooms)
+        } else {
+            store.select(nil)
+            route = .session
+        }
+    }
+
+    /// Closes whichever session or room tab is currently active (Command-W).
+    func closeCurrentTab(store: SessionStore, rooms: RoomsController?) {
+        if let host { return host.closeCurrentTab(store: store, rooms: rooms) }
+        switch route {
+        case .session:
+            if let id = store.selectedSessionID { closeTab(.session(id), store: store, rooms: rooms) }
+        case .room:
+            if let id = rooms?.selectedRoomID { closeTab(.room(id), store: store, rooms: rooms) }
+        default: break
+        }
+    }
+
+    /// Reopens the most recently closed tab (Shift-Command-T).
+    func reopenLastClosedTab(store: SessionStore, rooms: RoomsController?) {
+        if let host { return host.reopenLastClosedTab(store: store, rooms: rooms) }
+        while let last = closedTabs.popLast() {
+            switch last {
+            case .session(let id) where store.session(id).map({ !$0.info.archived }) == true:
+                open(id, store: store)
+                return
+            case .room(let id) where rooms?.state(id) != nil:
+                if let rooms { openRoom(id, rooms: rooms) }
+                return
+            default: continue
+            }
+        }
+    }
+
+    /// Moves forward (+1) or backward (-1) across open workspace tabs (Shift-Command-[ / ]).
+    func selectAdjacentTab(_ step: Int, store: SessionStore, rooms: RoomsController?) {
+        if let host { return host.selectAdjacentTab(step, store: store, rooms: rooms) }
+        guard openTabs.count >= 2 else { return }
+        let current: WorkspaceTab? = switch route {
+        case .session: store.selectedSessionID.map { .session($0) }
+        case .room: rooms?.selectedRoomID.map { .room($0) }
+        default: nil
+        }
+        let idx = current.flatMap { openTabs.firstIndex(of: $0) } ?? 0
+        let next = openTabs[((idx + step) % openTabs.count + openTabs.count) % openTabs.count]
+        activateTab(next, store: store, rooms: rooms)
+    }
+
+    private func activateTab(_ tab: WorkspaceTab, store: SessionStore, rooms: RoomsController?) {
+        switch tab {
+        case .session(let id): open(id, store: store)
+        case .room(let id): if let rooms { openRoom(id, rooms: rooms) }
+        }
+    }
+
+    /// Jumps to the next session or room that needs the user's attention (Option-J / Control-Tab).
+    @discardableResult
+    func jumpToNextNeedsYou(store: SessionStore, rooms: RoomsController?, marks: SessionAttentionMarks = AttentionCenter.shared.marks) -> Bool {
+        if let host { return host.jumpToNextNeedsYou(store: store, rooms: rooms, marks: marks) }
+        let source = HubBoardSource(store: store, marks: marks, rooms: rooms)
+        let waiting = source.sections(now: Date()).first(where: { $0.bucket == .needsYou })?.items ?? []
+        guard !waiting.isEmpty else { return false }
+        let currentID: String? = switch route {
+        case .session: store.selectedSessionID
+        case .room: rooms?.selectedRoomID?.uuidString
+        default: nil
+        }
+        let target: HubCardItem
+        if let currentID, let idx = waiting.firstIndex(where: { $0.id == currentID }) {
+            target = waiting[(idx + 1) % waiting.count]
+        } else {
+            target = waiting[0]
+        }
+        if let roomID = target.roomID, let rooms {
+            openRoom(roomID, rooms: rooms)
+        } else {
+            open(target.id, store: store)
+        }
+        return true
     }
 
     /// Shows a session. In split view it opens in the focused pane (or focuses the pane already showing it); from a
@@ -273,6 +587,7 @@ final class WindowState {
         route = .session
         followSelection(sessionID)
         store.select(sessionID)
+        registerTab(.session(sessionID))
         composerFocusToken &+= 1
     }
 
@@ -280,6 +595,7 @@ final class WindowState {
     func openRoom(_ roomID: UUID, rooms: RoomsController) {
         rooms.select(roomID)
         route = .room
+        registerTab(.room(roomID))
     }
 
     /// Opens the Nth session in sidebar order (Cmd-1 to Cmd-9), in the focused pane in split view.
@@ -287,6 +603,15 @@ final class WindowState {
         let order = AttentionCenter.shared.sidebarOrder(store: store)
         guard number >= 1, number <= order.count else { return }
         open(order[number - 1].id, store: store)
+    }
+
+    /// Opens the session after (step 1) or before (step -1) the selected one in sidebar order, wrapping at the ends
+    /// (Shift-Command-] and Shift-Command-[, Control-Tab and Control-Shift-Tab). In split view it shows in the
+    /// focused pane, like Command-1 to 9.
+    func openNeighbourSession(_ step: Int, store: SessionStore) {
+        let order = AttentionCenter.shared.sidebarOrder(store: store).map(\.id)
+        guard let next = SessionCycling.neighbour(of: store.selectedSessionID, in: order, step: step) else { return }
+        open(next, store: store)
     }
 
     func draft(for sessionID: String) -> String { drafts[sessionID] ?? "" }
@@ -311,6 +636,17 @@ final class WindowState {
         drafts[session.id] = ""
         attachments[session.id] = []
         Task { await store.send(text, files: files, to: session.id) }
+    }
+
+    /// Steers the running agent immediately with the current draft (Option-Return).
+    func steerDraft(store: SessionStore) {
+        guard route == .session, let session = composerSession(store: store) else { return }
+        let text = draft(for: session.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = attachments[session.id] ?? []
+        guard !text.isEmpty || !files.isEmpty else { return }
+        drafts[session.id] = ""
+        attachments[session.id] = []
+        Task { await store.steerNow(text, files: files, in: session.id) }
     }
 
     /// The session whose composer this state serves.
@@ -389,6 +725,42 @@ final class WindowState {
             updateSplit { $0.start(current.id, beside: sessionID) }
         }
         store.select(sessionID)
+        composerFocusToken &+= 1
+    }
+
+    /// A session dragged from the sidebar onto the centre, over pane `paneIndex` (0 when there is no split), on its
+    /// right half when `after`. Starts or grows the split (up to four panes); with four open it replaces that pane.
+    func dropSession(_ sessionID: String, paneIndex: Int, after: Bool, store: SessionStore) {
+        if let host { return host.dropSession(sessionID, paneIndex: paneIndex, after: after, store: store) }
+        guard store.session(sessionID) != nil else { return }
+        route = .session
+        if let pane = split.pane(showing: sessionID) {
+            focusPane(pane.id, store: store)
+            return
+        }
+        if split.isActive {
+            let index = min(max(paneIndex, 0), split.panes.count - 1)
+            if split.isFull {
+                show(sessionID, inPane: split.panes[index].id, store: store)
+                return
+            }
+            updateSplit { $0.insert(sessionID, at: after ? index + 1 : index) }
+        } else {
+            guard let current = store.selected, current.id != sessionID else {
+                open(sessionID, store: store)
+                return
+            }
+            updateSplit { layout in
+                if after {
+                    layout.start(current.id, beside: sessionID)
+                } else {
+                    layout.start(sessionID, beside: current.id)
+                    if let pane = layout.pane(showing: sessionID) { layout.focus(pane.id) }
+                }
+            }
+        }
+        store.select(sessionID)
+        registerTab(.session(sessionID))
         composerFocusToken &+= 1
     }
 
@@ -616,6 +988,10 @@ final class WindowState {
             route = .hub
         case "usage":
             route = .usage
+        case "prompts":
+            showPromptLibrary = true
+        case "zen":
+            toggleZenMode()
         case "btw":
             if let reason = store.sideQuestionUnavailableReason(session.id) {
                 store.addNotice(reason, to: session.id)
