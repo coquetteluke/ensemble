@@ -13,7 +13,7 @@ struct RoomSidePanel: View {
     var replayStep: Binding<Int?> = .constant(nil)
     /// Follow mode picks the agent shown.
     var following = false
-    var topInset: CGFloat = 52
+    var topInset: CGFloat = 46
 
     @Environment(\.theme) private var theme
 
@@ -38,6 +38,9 @@ struct RoomSidePanel: View {
                             PanelDivider()
                         case .debate:
                             DebatePanelSection(engine: engine)
+                            PanelDivider()
+                        case .compete:
+                            CompetePanelSection(engine: engine)
                             PanelDivider()
                         case .roundTable:
                             RoundTablePanelSection(engine: engine)
@@ -154,10 +157,17 @@ private struct AgentPanelRow: View {
 
     var body: some View {
         let spent = engine.state.usage[agent.id]?.costUSD ?? 0
+        let maskedAlias = engine.state.debate?.isMasked == true ? engine.state.debate?.alias(for: agent.id) : nil
         VStack(alignment: .leading, spacing: theme.z(4)) {
                 HStack(spacing: theme.z(7)) {
-                    AgentDot(hex: agent.colorHex, size: 9)
-                    Text(agent.name)
+                    if maskedAlias != nil {
+                        Image(systemName: "eye.slash")
+                            .font(theme.font(size: 10, weight: .semibold))
+                            .foregroundStyle(theme.accentSecondary)
+                    } else {
+                        AgentDot(hex: agent.colorHex, size: 9)
+                    }
+                    Text(maskedAlias ?? agent.name)
                         .font(theme.font(size: 13, weight: .semibold))
                         .foregroundStyle(theme.textPrimary)
                         .lineLimit(1)
@@ -165,10 +175,10 @@ private struct AgentPanelRow: View {
                         RoomTag(text: member.role.label, color: [.lead, .judge].contains(member.role) ? theme.accent : nil)
                     }
                     Spacer(minLength: 4)
-                    MemberStateBadge(state: member.state, agentColor: Color(hexString: agent.colorHex))
+                    MemberStateBadge(state: member.state, agentColor: maskedAlias != nil ? theme.accent : Color(hexString: agent.colorHex))
                         .help(member.state == .stopped && activity == .capped ? "Reached its spending cap" : member.state.label)
                 }
-                Text([shortModelName(agent.model, models: models), agent.role].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+                Text(maskedAlias != nil ? "Model hidden until verdict" : [shortModelName(agent.model, models: models), agent.role].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
                     .font(theme.font(size: 12))
                     .foregroundStyle(theme.textSecondary)
                     .lineLimit(2)
@@ -438,9 +448,14 @@ private struct DebatePanelSection: View {
                 }
                 ForEach(engine.agents) { agent in
                     let count = debate.arguments.filter { $0.agentID == agent.id }.count
+                    let alias = debate.isMasked ? debate.alias(for: agent.id) : nil
                     HStack(spacing: theme.z(7)) {
-                        AgentDot(hex: agent.colorHex, size: 7)
-                        Text(agent.name).foregroundStyle(theme.textPrimary)
+                        if alias != nil {
+                            Circle().fill(theme.accent).frame(width: theme.z(7), height: theme.z(7))
+                        } else {
+                            AgentDot(hex: agent.colorHex, size: 7)
+                        }
+                        Text(alias ?? agent.name).foregroundStyle(theme.textPrimary)
                         Spacer(minLength: 4)
                         Text("\(count) \(count == 1 ? "argument" : "arguments")").foregroundStyle(theme.textTertiary)
                     }
@@ -448,12 +463,31 @@ private struct DebatePanelSection: View {
                 }
                 HStack(spacing: theme.z(7)) {
                     Image(systemName: "scalemass").font(theme.font(size: 11)).foregroundStyle(theme.textTertiary)
-                    Text(debate.judgeID.flatMap { engine.agent($0)?.name }.map { "\($0) judges" } ?? "You judge")
+                    let judgeText: String = {
+                        guard let jid = debate.judgeID, let judge = engine.agent(jid) else { return "You judge" }
+                        return debate.isMasked ? "\(debate.alias(for: jid)) judges" : "\(judge.name) judges"
+                    }()
+                    Text(judgeText)
                         .foregroundStyle(theme.textSecondary)
                     Spacer(minLength: 0)
                     if debate.verdict != nil { RoomTag(text: "Verdict given", color: theme.accent) }
                 }
                 .font(theme.font(size: 12))
+                if debate.isMasked {
+                    Button {
+                        engine.revealBlindDebate()
+                    } label: {
+                        HStack(spacing: theme.z(5)) {
+                            Image(systemName: "eye")
+                                .font(theme.font(size: 10.5))
+                            Text("Reveal models")
+                                .font(theme.font(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, theme.z(2))
+                }
             } else {
                 Text("Ask the room a question to start.")
                     .font(theme.font(size: 12.5))
@@ -466,6 +500,70 @@ private struct DebatePanelSection: View {
         if round < debate.round || [.judging, .verdict, .finished].contains(phase) || debate.verdict != nil { return theme.accent }
         if round == debate.round { return theme.accent.opacity(0.45) }
         return theme.track
+    }
+}
+
+private struct CompetePanelSection: View {
+    let engine: RoomEngine
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let state = engine.state
+        VStack(alignment: .leading, spacing: theme.z(10)) {
+            if let compete = state.compete {
+                let done = compete.attempts.filter { [.approved, .merged].contains($0.status) }.count
+                RoomSectionTitle(text: "Compete", trailing: "\(done) of \(compete.attempts.count) ready")
+                Text(compete.task)
+                    .font(theme.font(size: 12.5))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(compete.attempts) { attempt in
+                    if let agent = engine.agent(attempt.agentID) {
+                        let isWinner = compete.chosenWinnerID == agent.id
+                        let isRec = compete.recommendedWinnerID == agent.id
+                        VStack(alignment: .leading, spacing: theme.z(4)) {
+                            HStack(spacing: theme.z(7)) {
+                                AgentDot(hex: agent.colorHex, size: 8)
+                                Text(agent.name)
+                                    .font(theme.font(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(theme.textPrimary)
+                                Spacer(minLength: 4)
+                                if isWinner {
+                                    RoomTag(text: "Winner", color: theme.success)
+                                } else if isRec {
+                                    RoomTag(text: "Judge pick", color: theme.accentSecondary)
+                                } else {
+                                    RoomTag(text: attempt.status.label, color: attempt.status.color(theme))
+                                }
+                            }
+                            HStack(spacing: theme.z(8)) {
+                                Text("\(attempt.changedFiles.count) \(attempt.changedFiles.count == 1 ? "file" : "files")")
+                                if let sec = attempt.durationSeconds {
+                                    Text(CompeteWinnerCard.formatDuration(sec))
+                                }
+                                if let branch = attempt.branch {
+                                    Text(branch).lineLimit(1).truncationMode(.middle)
+                                }
+                            }
+                            .font(theme.font(size: 11).monospacedDigit())
+                            .foregroundStyle(theme.textTertiary)
+                            .padding(.leading, theme.z(15))
+                        }
+                        .padding(theme.z(9))
+                        .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
+                            .fill(isWinner ? theme.success.opacity(0.08) : theme.elevated.opacity(0.6)))
+                        .overlay(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
+                            .strokeBorder(isWinner ? theme.success.opacity(0.4) : theme.separator))
+                    }
+                }
+            } else {
+                RoomSectionTitle(text: "Compete")
+                Text("Give the room a task and every agent will build it in parallel.")
+                    .font(theme.font(size: 12.5))
+                    .foregroundStyle(theme.textTertiary)
+            }
+        }
     }
 }
 

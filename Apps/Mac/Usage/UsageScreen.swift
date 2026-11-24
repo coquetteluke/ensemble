@@ -71,6 +71,7 @@ struct UsageScreen: View {
                                    ? nil : ("Show all \(report.sessions.count)", { allSessions = true }))
                 }
                 UsageCapsSection(tracker: tracker)
+                ModelScoreboardSection()
                 Text("Engines report running totals without dates, so use from before Ensemble opened counts on each session's "
                      + "last active day.")
                     .font(theme.font(size: 11.5))
@@ -388,4 +389,96 @@ struct UsageCapRow: View {
     }
 
     static func amount(_ value: Double) -> String { String(format: "%.2f", value) }
+}
+
+/// Local leaderboard of models that won Compete rooms or earned Debate votes.
+struct ModelScoreboardSection: View {
+    @Environment(\.theme) private var theme
+    private let scoreboard = ModelScoreboardStore.shared
+
+    var body: some View {
+        let ranked = scoreboard.ranked
+        VStack(alignment: .leading, spacing: theme.z(8)) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: theme.z(3)) {
+                    Text("Model scoreboard")
+                        .font(theme.font(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                    Text("Tracks your winning picks from Compete rooms and Debate upvotes.")
+                        .font(theme.font(size: 11.5))
+                        .foregroundStyle(theme.textTertiary)
+                }
+                Spacer(minLength: 8)
+                if !ranked.isEmpty {
+                    Button("Reset") { scoreboard.reset() }
+                        .buttonStyle(.plain)
+                        .font(theme.font(size: 11.5, weight: .medium))
+                        .foregroundStyle(theme.textTertiary)
+                        .help("Clear all saved wins and votes")
+                }
+            }
+            VStack(spacing: 0) {
+                if ranked.isEmpty {
+                    HStack(spacing: theme.z(8)) {
+                        Image(systemName: "trophy")
+                            .font(theme.font(size: 12))
+                            .foregroundStyle(theme.textTertiary)
+                        Text("Run a Compete room or upvote a Debate verdict to build your personal model rankings.")
+                            .font(theme.font(size: 12.5))
+                            .foregroundStyle(theme.textTertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(theme.z(14))
+                } else {
+                    HStack(spacing: theme.z(10)) {
+                        Text("Model")
+                            .font(theme.font(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.textTertiary)
+                        Spacer(minLength: 0)
+                        colHeader("Compete")
+                        colHeader("Win rate")
+                        colHeader("Votes")
+                    }
+                    .padding(.horizontal, theme.z(14))
+                    .frame(height: theme.z(32))
+                    HLine(color: theme.border)
+                    ForEach(Array(ranked.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 { HLine(color: theme.border.opacity(0.6)).padding(.leading, theme.z(14)) }
+                        HStack(spacing: theme.z(10)) {
+                            Text("#\(index + 1)")
+                                .font(theme.font(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(index == 0 ? theme.warning : theme.textTertiary)
+                                .frame(width: theme.z(22), alignment: .leading)
+                            Text(entry.modelName)
+                                .font(theme.font(size: 13, weight: index == 0 ? .semibold : .regular))
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: theme.z(8))
+                            colValue("\(entry.competeWins)/\(entry.competeRuns)")
+                            colValue(entry.winRate.map { "\(Int(($0 * 100).rounded()))%" } ?? "-")
+                            colValue("\(entry.debateVotes)")
+                        }
+                        .padding(.horizontal, theme.z(14))
+                        .padding(.vertical, theme.z(8))
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).fill(theme.elevated))
+            .overlay(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).strokeBorder(theme.border))
+        }
+    }
+
+    private func colHeader(_ text: String) -> some View {
+        Text(text)
+            .font(theme.font(size: 11.5, weight: .medium))
+            .foregroundStyle(theme.textTertiary)
+            .frame(width: theme.z(76), alignment: .trailing)
+    }
+
+    private func colValue(_ text: String) -> some View {
+        Text(text)
+            .font(theme.font(size: 12.5).monospacedDigit())
+            .foregroundStyle(theme.textSecondary)
+            .frame(width: theme.z(76), alignment: .trailing)
+    }
 }

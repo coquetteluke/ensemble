@@ -27,6 +27,7 @@ struct ComposerView: View {
     @State private var showModeMenu = false
     @State private var showModelMenu = false
     @State private var showEffortMenu = false
+    @State private var showPromptLibrary = false
     @State private var dropTargeted = false
     @State private var slashSelection = 0
     /// The draft the slash menu was closed for with Esc (it stays closed until the text changes).
@@ -91,6 +92,12 @@ struct ComposerView: View {
             case .model: showModelMenu = true
             case .mode: showModeMenu = true
             case .effort: showEffortMenu = true
+            }
+        }
+        .onChange(of: window.showPromptLibrary) {
+            if window.showPromptLibrary {
+                window.showPromptLibrary = false
+                showPromptLibrary = true
             }
         }
         // The rewind sheet for this session (opened from a message's Rewind or `/rewind`).
@@ -295,6 +302,10 @@ struct ComposerView: View {
                     textColor: NSColor(theme.textPrimary),
                     accentColor: NSColor(theme.accent),
                     onSubmit: submit,
+                    onSteer: {
+                        liveDictation.cancel()
+                        window.steerDraft(store: store)
+                    },
                     onCycleMode: { Task { await store.setPermissionMode(store.nextPermissionMode(for: session.id), for: session.id) } },
                     onKey: handleKey,
                     dictation: liveDictation
@@ -372,7 +383,10 @@ struct ComposerView: View {
             }
         } else {
             HStack(spacing: theme.z(4)) {
-                if !level.attachInMore { attachButton }
+                if !level.attachInMore {
+                    attachButton
+                    promptLibraryButton
+                }
                 modeChip(iconOnly: level != .full)
                 if !level.attachInMore { PowerMenuButton(holder: .session(session.id)) }
                 Spacer(minLength: theme.z(8))
@@ -426,6 +440,22 @@ struct ComposerView: View {
         ComposerIconButton(symbol: "paperclip", help: "Attach files", action: attachFiles)
     }
 
+    private var promptLibraryButton: some View {
+        ComposerIconButton(symbol: "text.book.closed", help: "Prompt library (Shift-Command-L)") {
+            showPromptLibrary.toggle()
+        }
+        .popover(isPresented: $showPromptLibrary, arrowEdge: .bottom) {
+            PromptLibraryPopover(currentDraft: draft.wrappedValue, onInsert: { snippet in
+                let existing = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                draft.wrappedValue = existing.isEmpty ? snippet : existing + "\n\n" + snippet
+                window.composerFocusToken &+= 1
+            }, onClose: {
+                showPromptLibrary = false
+            })
+            .ensembleTheme()
+        }
+    }
+
     private func attachFiles() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
@@ -441,7 +471,7 @@ struct ComposerView: View {
     private func modeChip(iconOnly: Bool) -> some View {
         let mode = session.permissionMode
         return ComposerChip(symbol: mode.symbolName, title: mode.label,
-                            tint: mode.isDangerous ? theme.danger : nil, iconOnly: iconOnly) {
+                            tint: modeTint(mode), iconOnly: iconOnly) {
             showModeMenu.toggle()
         }
         .fixedSize()
@@ -454,6 +484,17 @@ struct ComposerView: View {
                 Task { await store.setPermissionMode(newMode, for: session.id) }
             }
             .ensembleTheme()
+        }
+    }
+
+    /// Colour signal per safety level so the active permission posture reads at a glance.
+    private func modeTint(_ mode: PermissionMode) -> Color? {
+        switch mode {
+        case .bypass: theme.danger
+        case .plan: theme.accentSecondary
+        case .auto: theme.accent
+        case .ask: theme.warning
+        case .acceptEdits: theme.contextBlue
         }
     }
 
@@ -557,7 +598,7 @@ struct ComposerView: View {
             }
             .buttonStyle(.plain)
             .disabled(!hasText)
-            .help(session.isWorking ? "Queue (Return): sent when the agent finishes" : "Send (Return)")
+            .help(session.isWorking ? "Return queues, Option-Return steers now" : "Send (Return)")
             .accessibilityLabel(session.isWorking ? "Queue" : "Send")
         }
     }

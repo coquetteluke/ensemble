@@ -2,6 +2,10 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-24
+
+- Constellation Observatory redesign and AI app feature wave: replaced Claude Code warm-grey chrome with floating rounded stages, 4 switchable theme palettes (Observatory, Abyss, Graphite, Rosewood), matching iOS palette, Constellation Launchpad, workspace tabs, Zen focus mode, Bell notification inbox, floating Attention strip, Prompt Library, Option-Return mid-turn steer mode, Session Hub Kanban Board view with J/K/Space/Y/R/E/A triage, Compete (Best-of-N) parallel mode, Blind Debate anonymization + Agreement Map verdicts, live Multi-Agent Lanes, Team Pieces Kanban, Room Templates, Private DMs, Model Scoreboard in Usage, Review pane reviewed flags + Split diff + Unstaged/Staged scopes + hunk discard, and full keyboard shortcuts + unit tests.
+
 ## 2026-11-17
 
 - Picked OpenCode 2.3.0 (MIT, Homebrew) as the engine after comparing OpenCode, Goose, OpenHands, Kilo Code, Cline and Aider. Verified locally: background service, Basic auth `opencode:<password>` from `~/.local/state/opencode/service.json`, 139 endpoints, 98 event types. Spec saved in `docs/reference/`.

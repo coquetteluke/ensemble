@@ -121,7 +121,7 @@ struct RoomSidebarRow: View {
             .padding(.trailing, theme.z(10))
             .frame(height: theme.z(30))
         }
-        .buttonStyle(RowButtonStyle(selected: selected))
+        .buttonStyle(RowButtonStyle(selected: selected, accentBar: true))
         .accessibilityLabel(accessibilityText)
     }
 

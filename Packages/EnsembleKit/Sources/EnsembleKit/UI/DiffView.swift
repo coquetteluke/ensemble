@@ -258,13 +258,17 @@ public struct DiffDisplayOptions: Sendable {
     public var maxLines: Int?
     /// Snapshots draw this line index as if the pointer were over it.
     public var hoveredLine: Int?
+    /// When true, renders a side-by-side split diff (old on left, new on right).
+    public var splitView: Bool
 
-    public init(wrapLines: Bool = false, showGaps: Bool = false, newLineCount: Int? = nil, maxLines: Int? = 40, hoveredLine: Int? = nil) {
+    public init(wrapLines: Bool = false, showGaps: Bool = false, newLineCount: Int? = nil, maxLines: Int? = 40,
+                hoveredLine: Int? = nil, splitView: Bool = false) {
         self.wrapLines = wrapLines
         self.showGaps = showGaps
         self.newLineCount = newLineCount
         self.maxLines = maxLines
         self.hoveredLine = hoveredLine
+        self.splitView = splitView
     }
 }
 
@@ -331,7 +335,9 @@ public struct DiffView: View {
         let numberWidth = CGFloat(max(2, String(largest).count)) * theme.z(7.6) + theme.z(8)
 
         VStack(alignment: .leading, spacing: 0) {
-            if options.wrapLines {
+            if options.splitView {
+                splitStack(shown, numberWidth: numberWidth)
+            } else if options.wrapLines {
                 rowStack(shown, numberWidth: numberWidth)
             } else {
                 AdaptiveScroll(.horizontal, snapshotAlignment: .leading) {
@@ -349,6 +355,121 @@ public struct DiffView: View {
             }
         }
         .padding(.vertical, options.wrapLines ? 0 : theme.z(4))
+    }
+
+    private enum SplitRow: Hashable {
+        case hunk(line: Int, hunk: Int)
+        case gap(id: Int, count: Int)
+        case pair(id: Int, left: DiffLine?, leftIndex: Int?, right: DiffLine?, rightIndex: Int?)
+    }
+
+    /// Pairs consecutive deletion and addition runs side-by-side for Split view.
+    private func splitRows(from rows: [ParsedDiff.Row]) -> [SplitRow] {
+        var out: [SplitRow] = []
+        var i = 0
+        var pairID = 0
+        while i < rows.count {
+            switch rows[i] {
+            case .hunk(let line, let hunk):
+                out.append(.hunk(line: line, hunk: hunk))
+                i += 1
+            case .gap(let id, _, let count, _):
+                out.append(.gap(id: id, count: count))
+                i += 1
+            case .gapLine(let newNum, let oldNum, let text):
+                let l = DiffLine(kind: .context, text: text, oldNumber: oldNum, newNumber: newNum)
+                out.append(.pair(id: pairID, left: l, leftIndex: nil, right: l, rightIndex: nil))
+                pairID += 1
+                i += 1
+            case .line(let idx):
+                let kind = lines[idx].kind
+                if kind == .context {
+                    out.append(.pair(id: pairID, left: lines[idx], leftIndex: idx, right: lines[idx], rightIndex: idx))
+                    pairID += 1
+                    i += 1
+                } else {
+                    var dels: [(DiffLine, Int)] = []
+                    var adds: [(DiffLine, Int)] = []
+                    while i < rows.count, case .line(let k) = rows[i], lines[k].kind == .deletion {
+                        dels.append((lines[k], k))
+                        i += 1
+                    }
+                    while i < rows.count, case .line(let k) = rows[i], lines[k].kind == .addition {
+                        adds.append((lines[k], k))
+                        i += 1
+                    }
+                    let count = max(dels.count, adds.count)
+                    for p in 0..<count {
+                        let l = p < dels.count ? dels[p] : nil
+                        let r = p < adds.count ? adds[p] : nil
+                        out.append(.pair(id: pairID, left: l?.0, leftIndex: l?.1, right: r?.0, rightIndex: r?.1))
+                        pairID += 1
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private func splitStack(_ shown: [ParsedDiff.Row], numberWidth: CGFloat) -> some View {
+        let pairs = splitRows(from: shown)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(pairs, id: \.self) { item in
+                switch item {
+                case .hunk(let index, let hunk):
+                    hunkRow(lines[index].text, hunk: hunk)
+                case .gap(let id, let count):
+                    gapRow(id: id, count: count)
+                case .pair(_, let left, let leftIdx, let right, let rightIdx):
+                    HStack(alignment: .top, spacing: 0) {
+                        splitCell(line: left, index: leftIdx, isRight: false, numberWidth: numberWidth)
+                        Rectangle().fill(theme.separator.opacity(0.65)).frame(width: 1)
+                        splitCell(line: right, index: rightIdx, isRight: true, numberWidth: numberWidth)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    if let left, let accessory = interaction.lineAccessory?(left) {
+                        accessory
+                    }
+                    if let right, right != left, let accessory = interaction.lineAccessory?(right) {
+                        accessory
+                    }
+                }
+            }
+        }
+    }
+
+    private func splitCell(line: DiffLine?, index: Int?, isRight: Bool, numberWidth: CGFloat) -> some View {
+        let num = isRight ? line?.newNumber : line?.oldNumber
+        let bg: Color = {
+            guard let line else { return theme.isDark ? Color.white.opacity(0.015) : Color.black.opacity(0.015) }
+            switch line.kind {
+            case .addition: return theme.diffAddBackground
+            case .deletion: return theme.diffRemoveBackground
+            default: return .clear
+            }
+        }()
+        return HStack(alignment: .top, spacing: 0) {
+            Button {
+                if let line { interaction.onGutterTap?(line) }
+            } label: {
+                Text(num.map(String.init) ?? "")
+                    .frame(width: numberWidth, alignment: .trailing)
+                    .foregroundStyle(theme.textTertiary.opacity(0.75))
+                    .padding(.trailing, theme.z(6))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(line == nil || interaction.onGutterTap == nil)
+            Text(line?.text.isEmpty == true ? " " : (line?.text ?? " "))
+                .foregroundStyle(theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, theme.z(6))
+        }
+        .font(theme.font(size: 11.5, design: .monospaced))
+        .padding(.vertical, theme.z(1.5))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(bg)
     }
 
     private func rowStack(_ shown: [ParsedDiff.Row], numberWidth: CGFloat) -> some View {

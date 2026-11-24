@@ -1,20 +1,21 @@
 import SwiftUI
 
-/// Colours and shapes for the iPhone remote: warm near-black, soft grey secondary text, rounded cards.
+/// Colours and shapes for the iPhone remote: Observatory midnight-indigo surfaces matching the Mac app.
 enum RemoteTheme {
-    static let background = Color(red: 0.102, green: 0.098, blue: 0.094)      // #1A1918
-    static let card = Color(red: 0.149, green: 0.145, blue: 0.137)            // #262523
-    static let cardRaised = Color(red: 0.188, green: 0.184, blue: 0.173)      // #302F2C
-    static let stroke = Color(red: 0.239, green: 0.231, blue: 0.220)          // #3D3B38
-    static let primaryText = Color(red: 0.925, green: 0.918, blue: 0.894)     // #ECEAE4
-    static let secondaryText = Color(red: 0.631, green: 0.620, blue: 0.592)   // #A19E97
-    static let tertiaryText = Color(red: 0.459, green: 0.451, blue: 0.427)    // #75736D
-    static let userBubble = Color(red: 0.200, green: 0.196, blue: 0.184)      // #33322F
-    static let success = Color(red: 0.471, green: 0.722, blue: 0.494)
-    static let warning = Color(red: 0.882, green: 0.690, blue: 0.333)
-    static let danger = Color(red: 0.898, green: 0.420, blue: 0.392)
+    static let background = Color(red: 0.055, green: 0.071, blue: 0.114)      // #0E121D
+    static let card = Color(red: 0.094, green: 0.118, blue: 0.184)            // #181E2F
+    static let cardRaised = Color(red: 0.125, green: 0.157, blue: 0.243)      // #20283E
+    static let stroke = Color(red: 0.173, green: 0.212, blue: 0.314)          // #2C3650
+    static let primaryText = Color(red: 0.945, green: 0.957, blue: 0.984)     // #F1F4FB
+    static let secondaryText = Color(red: 0.561, green: 0.608, blue: 0.722)   // #8F9BB8
+    static let tertiaryText = Color(red: 0.384, green: 0.431, blue: 0.549)    // #626E8C
+    static let userBubble = Color(red: 0.114, green: 0.145, blue: 0.243)      // #1D253E
+    static let accentSecondary = Color(red: 0.180, green: 0.839, blue: 0.702) // #2ED6B3
+    static let success = Color(red: 0.180, green: 0.839, blue: 0.631)         // #2ED6A1
+    static let warning = Color(red: 0.961, green: 0.682, blue: 0.231)         // #F5AE3B
+    static let danger = Color(red: 0.949, green: 0.373, blue: 0.431)          // #F25F6E
 
-    static let cornerRadius: CGFloat = 14
+    static let cornerRadius: CGFloat = 15
 }
 
 extension Color {

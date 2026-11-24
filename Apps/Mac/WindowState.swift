@@ -154,6 +154,39 @@ final class WindowState {
         set { if let host { host.hubReplySessionID = newValue } else { hubReplyValue = newValue } }
     }
 
+    // MARK: Workspace tabs and Zen focus mode
+
+    private var openTabsValue: [WorkspaceTab] = []
+    /// Open session and room tabs in the centre stage tab strip.
+    var openTabs: [WorkspaceTab] {
+        get { host?.openTabs ?? openTabsValue }
+        set { if let host { host.openTabs = newValue } else { openTabsValue = newValue } }
+    }
+
+    private var closedTabsValue: [WorkspaceTab] = []
+    /// Stack of recently closed tabs for Shift-Command-T reopen.
+    var closedTabs: [WorkspaceTab] {
+        get { host?.closedTabs ?? closedTabsValue }
+        set { if let host { host.closedTabs = newValue } else { closedTabsValue = newValue } }
+    }
+
+    private var zenModeValue = false
+    /// Distraction-free Zen mode: hides both the sidebar and right inspector and restores them on exit.
+    var isZenMode: Bool {
+        get { host?.isZenMode ?? zenModeValue }
+        set { if let host { host.isZenMode = newValue } else { zenModeValue = newValue } }
+    }
+
+    @ObservationIgnored private var preZenSidebar = true
+    @ObservationIgnored private var preZenContextPanel = true
+
+    private var showPromptLibraryValue = false
+    /// Opens the reusable Prompt Library popover or sheet (Shift-Command-L).
+    var showPromptLibrary: Bool {
+        get { host?.showPromptLibrary ?? showPromptLibraryValue }
+        set { if let host { host.showPromptLibrary = newValue } else { showPromptLibraryValue = newValue } }
+    }
+
     // MARK: Split view (kept on the window's state)
 
     /// Sessions side by side; inactive (no panes) when the window shows one session.
@@ -255,12 +288,141 @@ final class WindowState {
     }
 
     func toggleSidebar() {
-        withAnimation(.easeOut(duration: 0.18)) { showSidebar.toggle() }
+        if let host { return host.toggleSidebar() }
+        withAnimation(.easeOut(duration: 0.18)) {
+            showSidebar.toggle()
+            if showSidebar { isZenMode = false }
+        }
+    }
+
+    /// Toggles distraction-free Zen focus mode (Option-Command-Z), remembering the previous panel state.
+    func toggleZenMode() {
+        if let host { return host.toggleZenMode() }
+        withAnimation(.easeOut(duration: 0.18)) {
+            if isZenMode {
+                isZenMode = false
+                showSidebar = preZenSidebar
+                showContextPanel = preZenContextPanel
+            } else {
+                preZenSidebar = showSidebar
+                preZenContextPanel = showContextPanel
+                isZenMode = true
+                showSidebar = false
+                showContextPanel = false
+            }
+        }
     }
 
     func beginNewSession(in directory: String? = nil) {
         newSessionDirectory = directory
         showNewSession = true
+    }
+
+    /// Ensures a tab is registered in the workspace tab strip (keeping at most 14 tabs).
+    func registerTab(_ tab: WorkspaceTab) {
+        if let host { return host.registerTab(tab) }
+        if !openTabs.contains(tab) {
+            openTabs.append(tab)
+            if openTabs.count > 14 { openTabs.removeFirst() }
+        }
+        closedTabs.removeAll { $0 == tab }
+    }
+
+    /// Closes a tab and activates a neighbour tab if it was the active one.
+    func closeTab(_ tab: WorkspaceTab, store: SessionStore, rooms: RoomsController?) {
+        if let host { return host.closeTab(tab, store: store, rooms: rooms) }
+        guard let index = openTabs.firstIndex(of: tab) else { return }
+        let wasActive: Bool = switch (route, tab) {
+        case (.session, .session(let id)): store.selectedSessionID == id
+        case (.room, .room(let id)): rooms?.selectedRoomID == id
+        default: false
+        }
+        openTabs.remove(at: index)
+        closedTabs.append(tab)
+        if closedTabs.count > 20 { closedTabs.removeFirst() }
+        guard wasActive else { return }
+        if !openTabs.isEmpty {
+            let nextIndex = min(index, openTabs.count - 1)
+            activateTab(openTabs[nextIndex], store: store, rooms: rooms)
+        } else {
+            store.select(nil)
+            route = .session
+        }
+    }
+
+    /// Closes whichever session or room tab is currently active (Command-W).
+    func closeCurrentTab(store: SessionStore, rooms: RoomsController?) {
+        if let host { return host.closeCurrentTab(store: store, rooms: rooms) }
+        switch route {
+        case .session:
+            if let id = store.selectedSessionID { closeTab(.session(id), store: store, rooms: rooms) }
+        case .room:
+            if let id = rooms?.selectedRoomID { closeTab(.room(id), store: store, rooms: rooms) }
+        default: break
+        }
+    }
+
+    /// Reopens the most recently closed tab (Shift-Command-T).
+    func reopenLastClosedTab(store: SessionStore, rooms: RoomsController?) {
+        if let host { return host.reopenLastClosedTab(store: store, rooms: rooms) }
+        while let last = closedTabs.popLast() {
+            switch last {
+            case .session(let id) where store.session(id).map({ !$0.info.archived }) == true:
+                open(id, store: store)
+                return
+            case .room(let id) where rooms?.state(id) != nil:
+                if let rooms { openRoom(id, rooms: rooms) }
+                return
+            default: continue
+            }
+        }
+    }
+
+    /// Moves forward (+1) or backward (-1) across open workspace tabs (Shift-Command-[ / ]).
+    func selectAdjacentTab(_ step: Int, store: SessionStore, rooms: RoomsController?) {
+        if let host { return host.selectAdjacentTab(step, store: store, rooms: rooms) }
+        guard openTabs.count >= 2 else { return }
+        let current: WorkspaceTab? = switch route {
+        case .session: store.selectedSessionID.map { .session($0) }
+        case .room: rooms?.selectedRoomID.map { .room($0) }
+        default: nil
+        }
+        let idx = current.flatMap { openTabs.firstIndex(of: $0) } ?? 0
+        let next = openTabs[((idx + step) % openTabs.count + openTabs.count) % openTabs.count]
+        activateTab(next, store: store, rooms: rooms)
+    }
+
+    private func activateTab(_ tab: WorkspaceTab, store: SessionStore, rooms: RoomsController?) {
+        switch tab {
+        case .session(let id): open(id, store: store)
+        case .room(let id): if let rooms { openRoom(id, rooms: rooms) }
+        }
+    }
+
+    /// Jumps to the next session or room that needs the user's attention (Option-J / Control-Tab).
+    @discardableResult
+    func jumpToNextNeedsYou(store: SessionStore, rooms: RoomsController?, marks: SessionAttentionMarks = AttentionCenter.shared.marks) -> Bool {
+        if let host { return host.jumpToNextNeedsYou(store: store, rooms: rooms, marks: marks) }
+        let source = HubBoardSource(store: store, marks: marks, rooms: rooms)
+        let waiting = source.sections(now: Date()).first(where: { $0.bucket == .needsYou })?.items ?? []
+        guard !waiting.isEmpty else { return false }
+        let currentID: String? = switch route {
+        case .session: store.selectedSessionID
+        case .room: rooms?.selectedRoomID?.uuidString
+        default: nil
+        }
+        let target: HubCardItem
+        if let currentID, let idx = waiting.firstIndex(where: { $0.id == currentID }) {
+            target = waiting[(idx + 1) % waiting.count]
+        } else {
+            target = waiting[0]
+        }
+        if let roomID = target.roomID, let rooms {
+            openRoom(roomID, rooms: rooms)
+        } else {
+            open(target.id, store: store)
+        }
+        return true
     }
 
     /// Shows a session. In split view it opens in the focused pane (or focuses the pane already showing it); from a
@@ -273,6 +435,7 @@ final class WindowState {
         route = .session
         followSelection(sessionID)
         store.select(sessionID)
+        registerTab(.session(sessionID))
         composerFocusToken &+= 1
     }
 
@@ -280,6 +443,7 @@ final class WindowState {
     func openRoom(_ roomID: UUID, rooms: RoomsController) {
         rooms.select(roomID)
         route = .room
+        registerTab(.room(roomID))
     }
 
     /// Opens the Nth session in sidebar order (Cmd-1 to Cmd-9), in the focused pane in split view.
@@ -311,6 +475,17 @@ final class WindowState {
         drafts[session.id] = ""
         attachments[session.id] = []
         Task { await store.send(text, files: files, to: session.id) }
+    }
+
+    /// Steers the running agent immediately with the current draft (Option-Return).
+    func steerDraft(store: SessionStore) {
+        guard route == .session, let session = composerSession(store: store) else { return }
+        let text = draft(for: session.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = attachments[session.id] ?? []
+        guard !text.isEmpty || !files.isEmpty else { return }
+        drafts[session.id] = ""
+        attachments[session.id] = []
+        Task { await store.steerNow(text, files: files, in: session.id) }
     }
 
     /// The session whose composer this state serves.
@@ -616,6 +791,10 @@ final class WindowState {
             route = .hub
         case "usage":
             route = .usage
+        case "prompts":
+            showPromptLibrary = true
+        case "zen":
+            toggleZenMode()
         case "btw":
             if let reason = store.sideQuestionUnavailableReason(session.id) {
                 store.addNotice(reason, to: session.id)

@@ -96,9 +96,13 @@ public struct PrimaryButtonStyle: ButtonStyle {
                 .padding(.horizontal, theme.z(12))
                 .frame(height: theme.z(28))
                 .background(
-                    RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                    RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
                         .fill(tint ?? theme.accent)
-                        .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
+                        .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.4)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
+                        .strokeBorder(Color.white.opacity(theme.isDark ? 0.16 : 0.2), lineWidth: 0.75)
                 )
                 .contentShape(Rectangle())
         }
@@ -143,22 +147,26 @@ public struct SecondaryButtonStyle: ButtonStyle {
 }
 
 /// Plain row button with a hover and selected background (sidebar rows, menu rows).
+/// Selected sidebar items show a crisp vertical Constellation accent bar on the leading edge.
 public struct RowButtonStyle: ButtonStyle {
     var selected: Bool
     var cornerRadius: CGFloat
-    public init(selected: Bool = false, cornerRadius: CGFloat = 7) {
+    var accentBar: Bool
+    public init(selected: Bool = false, cornerRadius: CGFloat = 8, accentBar: Bool = false) {
         self.selected = selected
         self.cornerRadius = cornerRadius
+        self.accentBar = accentBar
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        StyledLabel(configuration: configuration, selected: selected, cornerRadius: cornerRadius)
+        StyledLabel(configuration: configuration, selected: selected, cornerRadius: cornerRadius, accentBar: accentBar)
     }
 
     private struct StyledLabel: View {
         let configuration: Configuration
         let selected: Bool
         let cornerRadius: CGFloat
+        let accentBar: Bool
         @Environment(\.theme) private var theme
         @State private var hovering = false
 
@@ -166,9 +174,17 @@ public struct RowButtonStyle: ButtonStyle {
             configuration.label
                 .contentShape(Rectangle())
                 .background(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: theme.z(cornerRadius), style: .continuous)
                         .fill(selected ? theme.selection : (hovering || configuration.isPressed ? theme.hover : .clear))
                 )
+                .overlay(alignment: .leading) {
+                    if selected && accentBar {
+                        Capsule()
+                            .fill(theme.accent)
+                            .frame(width: theme.z(2.5), height: theme.z(14))
+                            .padding(.leading, theme.z(2))
+                    }
+                }
                 .onHover { hovering = $0 }
         }
     }
@@ -229,7 +245,7 @@ public struct LetterAvatar: View {
             .frame(width: theme.z(size), height: theme.z(size))
             .background(
                 RoundedRectangle(cornerRadius: theme.z(size * 0.28), style: .continuous)
-                    .strokeBorder(theme.isDark ? Color(hex: 0x2A2A2A) : theme.border, lineWidth: 1)
+                    .strokeBorder(theme.border, lineWidth: 1)
             )
     }
 }

@@ -86,15 +86,17 @@ struct AppShortcut: Hashable {
 
 /// Every command the app has. The order is the palette's order when nothing is typed.
 enum AppCommandID: String, CaseIterable, Identifiable {
-    case newSession, newRoom, searchTranscripts, keyboardShortcuts, commandPalette, settings, customizations, pairIPhone
-    case sendMessage, stopAgent, openHub, openScheduled, archiveSession, forkSession, compactConversation, revealFolder
-    case switchModel, switchMode, modeAsk, modeAcceptEdits, modeAuto, modePlan, modeBypass, changeEffort, toggleFastMode, sideQuestion, focusComposer
+    case newSession, newRoom, newCompeteRoom, newBlindDebate, searchTranscripts, keyboardShortcuts, commandPalette, settings, customizations, pairIPhone
+    case sendMessage, stopAgent, jumpNextWaiting, openHub, openScheduled, openUsage, archiveSession, forkSession, compactConversation, revealFolder
+    case nextTab, previousTab, closeCurrentTab, reopenClosedTab
+    case switchModel, switchMode, modeAsk, modeAcceptEdits, modeAuto, modePlan, modeBypass, changeEffort, toggleFastMode, openPromptLibrary, sideQuestion, focusComposer
     case allowOnce, alwaysAllow, reject
     case nextTranscriptView, viewNormal, viewThinking, viewVerbose
-    case toggleSidebar, toggleContextPanel, toggleBrowser, closeFileViewer, zoomIn, zoomOut, actualSize
+    case toggleSidebar, toggleContextPanel, toggleZenMode, toggleBrowser, closeFileViewer, zoomIn, zoomOut, actualSize
     case openInSplit, closePane, nextPane, previousPane, equalizePanes, closeSplit
     case toggleTerminal, newTerminalTab
     case appearanceDark, appearanceLight, appearanceSystem
+    case paletteObservatory, paletteAbyss, paletteGraphite, paletteRosewood
 
     var id: String { rawValue }
 
@@ -103,6 +105,8 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         switch self {
         case .newSession: "New session"
         case .newRoom: "New room"
+        case .newCompeteRoom: "New Compete room (head-to-head)"
+        case .newBlindDebate: "New Blind Debate room"
         case .searchTranscripts: "Search sessions"
         case .keyboardShortcuts: "Show keyboard shortcuts"
         case .commandPalette: "Command palette"
@@ -111,12 +115,18 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .pairIPhone: "Pair iPhone"
         case .sendMessage: "Send message"
         case .stopAgent: "Stop the agent"
+        case .jumpNextWaiting: "Jump to next waiting agent"
         case .openHub: "Open Session Hub"
         case .openScheduled: "Open Scheduled"
+        case .openUsage: "Open Usage & Scoreboard"
         case .archiveSession: "Archive session"
         case .forkSession: "Fork session"
         case .compactConversation: "Compact conversation"
         case .revealFolder: "Reveal session folder in Finder"
+        case .nextTab: "Next tab"
+        case .previousTab: "Previous tab"
+        case .closeCurrentTab: "Close current tab"
+        case .reopenClosedTab: "Reopen closed tab"
         case .switchModel: "Switch model"
         case .switchMode: "Switch permission mode"
         case .modeAsk: "Permission mode: \(PermissionMode.ask.label)"
@@ -126,6 +136,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .modeBypass: "Permission mode: \(PermissionMode.bypass.label)"
         case .changeEffort: "Change effort"
         case .toggleFastMode: "Turn fast mode on or off"
+        case .openPromptLibrary: "Open Prompt Library"
         case .sideQuestion: "Ask a side question"
         case .focusComposer: "Focus the message field"
         case .allowOnce: "Allow once"
@@ -137,6 +148,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .viewVerbose: "Transcript view: Verbose"
         case .toggleSidebar: "Show or hide the sidebar"
         case .toggleContextPanel: "Show or hide the context panel"
+        case .toggleZenMode: "Toggle Zen focus mode"
         case .toggleBrowser: "Show or hide the browser"
         case .closeFileViewer: "Close the file viewer"
         case .zoomIn: "Zoom in"
@@ -153,20 +165,26 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .appearanceDark: "Appearance: Dark"
         case .appearanceLight: "Appearance: Light"
         case .appearanceSystem: "Appearance: Match system"
+        case .paletteObservatory: "Palette: Observatory"
+        case .paletteAbyss: "Palette: Abyss"
+        case .paletteGraphite: "Palette: Graphite"
+        case .paletteRosewood: "Palette: Rosewood"
         }
     }
 
     var area: CommandArea {
         switch self {
-        case .newSession, .newRoom, .settings, .customizations, .pairIPhone: .general
+        case .newSession, .newRoom, .newCompeteRoom, .newBlindDebate, .settings, .customizations, .pairIPhone: .general
         case .searchTranscripts, .keyboardShortcuts, .commandPalette: .search
-        case .sendMessage, .stopAgent, .openHub, .openScheduled, .archiveSession, .forkSession, .compactConversation, .revealFolder: .sessions
-        case .switchModel, .switchMode, .modeAsk, .modeAcceptEdits, .modeAuto, .modePlan, .modeBypass, .changeEffort, .toggleFastMode, .sideQuestion,
-             .focusComposer: .composer
+        case .sendMessage, .stopAgent, .jumpNextWaiting, .openHub, .openScheduled, .openUsage, .archiveSession,
+             .forkSession, .compactConversation, .revealFolder, .nextTab, .previousTab, .closeCurrentTab, .reopenClosedTab: .sessions
+        case .switchModel, .switchMode, .modeAsk, .modeAcceptEdits, .modeAuto, .modePlan, .modeBypass, .changeEffort,
+             .toggleFastMode, .openPromptLibrary, .sideQuestion, .focusComposer: .composer
         case .allowOnce, .alwaysAllow, .reject: .permissions
         case .nextTranscriptView, .viewNormal, .viewThinking, .viewVerbose: .transcript
-        case .toggleSidebar, .toggleContextPanel, .toggleBrowser, .closeFileViewer, .zoomIn, .zoomOut, .actualSize,
-             .appearanceDark, .appearanceLight, .appearanceSystem: .view
+        case .toggleSidebar, .toggleContextPanel, .toggleZenMode, .toggleBrowser, .closeFileViewer, .zoomIn, .zoomOut, .actualSize,
+             .appearanceDark, .appearanceLight, .appearanceSystem,
+             .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: .view
         case .openInSplit, .closePane, .nextPane, .previousPane, .equalizePanes, .closeSplit: .split
         case .toggleTerminal, .newTerminalTab: .terminal
         }
@@ -176,6 +194,8 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         switch self {
         case .newSession: "square.and.pencil"
         case .newRoom: "person.3"
+        case .newCompeteRoom: "trophy"
+        case .newBlindDebate: "eye.slash"
         case .searchTranscripts: "magnifyingglass"
         case .keyboardShortcuts: "keyboard"
         case .commandPalette: "command"
@@ -184,12 +204,18 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .pairIPhone: "iphone"
         case .sendMessage: "arrow.up"
         case .stopAgent: "stop.circle"
+        case .jumpNextWaiting: "bolt.fill"
         case .openHub: "tray.2"
         case .openScheduled: "clock"
+        case .openUsage: "chart.bar"
         case .archiveSession: "archivebox"
         case .forkSession: "arrow.triangle.branch"
         case .compactConversation: "arrow.down.right.and.arrow.up.left"
         case .revealFolder: "folder"
+        case .nextTab: "chevron.right.square"
+        case .previousTab: "chevron.left.square"
+        case .closeCurrentTab: "xmark.square"
+        case .reopenClosedTab: "arrow.uturn.backward.square"
         case .switchModel: "cpu"
         case .switchMode: "shield.lefthalf.filled"
         case .modeAsk: PermissionMode.ask.symbolName
@@ -199,6 +225,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .modeBypass: PermissionMode.bypass.symbolName
         case .changeEffort: "gauge.with.dots.needle.50percent"
         case .toggleFastMode: "hare"
+        case .openPromptLibrary: "bookmark"
         case .sideQuestion: "questionmark.bubble"
         case .focusComposer: "text.cursor"
         case .allowOnce: "checkmark"
@@ -210,6 +237,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .viewVerbose: TranscriptViewMode.verbose.symbol
         case .toggleSidebar: "sidebar.left"
         case .toggleContextPanel: "sidebar.right"
+        case .toggleZenMode: "arrow.up.left.and.arrow.down.right"
         case .toggleBrowser: "globe"
         case .closeFileViewer: "xmark.rectangle"
         case .zoomIn: "plus.magnifyingglass"
@@ -226,6 +254,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .appearanceDark: "moon"
         case .appearanceLight: "sun.max"
         case .appearanceSystem: "circle.lefthalf.filled"
+        case .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: "paintpalette"
         }
     }
 
@@ -241,6 +270,14 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .pairIPhone: AppShortcut("p", [.command, .shift, .option])
         case .sendMessage: AppShortcut(.return, .command)
         case .stopAgent: AppShortcut(.escape)
+        case .jumpNextWaiting: AppShortcut("j", .option)
+        case .openHub: AppShortcut("h", [.command, .shift])
+        case .openUsage: AppShortcut("u", [.command, .option])
+        case .nextTab: AppShortcut("]", [.command, .shift])
+        case .previousTab: AppShortcut("[", [.command, .shift])
+        case .closeCurrentTab: AppShortcut("w", [.command, .option])
+        case .reopenClosedTab: AppShortcut("t", [.command, .shift])
+        case .openPromptLibrary: AppShortcut("l", [.command, .shift])
         case .sideQuestion: AppShortcut(";")
         case .allowOnce: AppShortcut("y")
         case .alwaysAllow: AppShortcut("y", [.command, .option])
@@ -248,6 +285,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .nextTranscriptView: AppShortcut("o", .control)
         case .toggleSidebar: AppShortcut("s", [.command, .control])
         case .toggleContextPanel: AppShortcut("i", [.command, .option])
+        case .toggleZenMode: AppShortcut("z", [.command, .option])
         case .toggleBrowser: AppShortcut("b", [.command, .option])
         case .zoomIn: AppShortcut("+")
         case .zoomOut: AppShortcut("-")
@@ -264,25 +302,33 @@ enum AppCommandID: String, CaseIterable, Identifiable {
     var keywords: [String] {
         switch self {
         case .newSession: ["chat", "start", "create"]
-        case .newRoom: ["team", "debate", "round table", "agents", "together"]
+        case .newRoom: ["team", "debate", "compete", "round table", "agents", "together"]
+        case .newCompeteRoom: ["arena", "best of n", "head to head", "compare", "race", "models"]
+        case .newBlindDebate: ["anonymous", "unbiased", "judge", "debate", "reveal"]
         case .searchTranscripts: ["find", "transcripts", "messages", "history"]
         case .keyboardShortcuts: ["keys", "help", "hotkeys"]
         case .settings: ["preferences", "options", "api keys", "accounts"]
         case .customizations: ["rules", "memory", "skills", "mcp", "hooks", "plugins", "agents", "claude.md"]
         case .pairIPhone: ["phone", "remote", "qr"]
         case .stopAgent: ["interrupt", "cancel"]
-        case .openHub: ["needs you", "inbox"]
+        case .jumpNextWaiting: ["attention", "needs you", "next", "permission", "waiting"]
+        case .openHub: ["needs you", "inbox", "board", "kanban", "triage"]
         case .openScheduled: ["schedules", "cron"]
+        case .openUsage: ["cost", "tokens", "limits", "scoreboard", "leaderboard"]
+        case .nextTab, .previousTab, .closeCurrentTab, .reopenClosedTab: ["tab", "workspace", "switch"]
         case .switchMode, .modeAsk, .modeAcceptEdits, .modeAuto, .modePlan, .modeBypass: ["permissions", "mode"]
         case .switchModel: ["model", "provider"]
         case .changeEffort: ["thinking", "reasoning"]
+        case .openPromptLibrary: ["templates", "saved", "prompts", "snippets"]
         case .sideQuestion: ["btw", "aside"]
         case .nextTranscriptView, .viewNormal, .viewThinking, .viewVerbose: ["detail", "tools", "thinking", "verbose"]
         case .toggleSidebar: ["sessions list"]
         case .toggleContextPanel: ["context", "usage", "connectors"]
+        case .toggleZenMode: ["focus", "distraction free", "hide panels", "clean"]
         case .toggleBrowser: ["web", "page", "preview", "dev server", "localhost", "launch.json", "console"]
         case .zoomIn, .zoomOut, .actualSize: ["text size", "font size", "scale"]
         case .appearanceDark, .appearanceLight, .appearanceSystem: ["theme", "dark mode", "light mode"]
+        case .paletteObservatory, .paletteAbyss, .paletteGraphite, .paletteRosewood: ["theme", "color", "palette", "skin"]
         case .openInSplit: ["split view", "side by side", "beside", "pane"]
         case .closePane, .nextPane, .previousPane, .equalizePanes, .closeSplit: ["split view", "pane", "side by side"]
         case .toggleTerminal, .newTerminalTab: ["shell", "console", "command line", "zsh", "bash"]
@@ -295,9 +341,13 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         switch self {
         case .toggleSidebar: "Sidebar"
         case .toggleContextPanel: "Context panel"
+        case .toggleZenMode: "Zen focus mode"
         case .toggleBrowser: "Browser"
         case .keyboardShortcuts: "Keyboard shortcuts"
         case .toggleTerminal: "Terminal"
+        case .jumpNextWaiting: "Next waiting agent"
+        case .openPromptLibrary: "Prompt library"
+        case .openUsage: "Usage & scoreboard"
         default: title
         }
     }
@@ -345,12 +395,16 @@ enum CommandRegistry {
     static let notes: [ShortcutNote] = [
         ShortcutNote(title: "Switch to session 1 to 9", area: .sessions, caps: ["\u{2318}", "1\u{2026}9"]),
         ShortcutNote(title: "Open beside (split view)", area: .split, caps: ["\u{2325}", "Click"]),
-        ShortcutNote(title: "Move between Session Hub cards", area: .sessions, caps: ["\u{2191}", "\u{2193}"]),
+        ShortcutNote(title: "Hub: next / prev card", area: .sessions, caps: ["J", "K"]),
+        ShortcutNote(title: "Hub: quick peek", area: .sessions, caps: ["Space"]),
+        ShortcutNote(title: "Hub triage keys", area: .sessions, caps: ["Y", "R", "E", "A"]),
         ShortcutNote(title: "Send a Session Hub reply", area: .sessions, caps: ["\u{2318}", "\u{21A9}"]),
         ShortcutNote(title: "Send", area: .composer, caps: ["\u{21A9}"]),
+        ShortcutNote(title: "Steer now (mid-turn)", area: .composer, caps: ["\u{2325}", "\u{21A9}"]),
         ShortcutNote(title: "New line", area: .composer, caps: ["\u{21E7}", "\u{21A9}"]),
         ShortcutNote(title: "Next permission mode", area: .composer, caps: ["\u{21E7}", "\u{21E5}"]),
         ShortcutNote(title: "Commands and skills", area: .composer, caps: ["/"]),
+        ShortcutNote(title: "Prev / next diff file", area: .view, caps: ["[", "]"]),
         ShortcutNote(title: "Move through results", area: .search, caps: ["\u{2191}", "\u{2193}"]),
         ShortcutNote(title: "Open the result", area: .search, caps: ["\u{21A9}"]),
         ShortcutNote(title: "Next search filter", area: .search, caps: ["\u{21E5}"]),
@@ -383,6 +437,7 @@ enum CommandRegistry {
         switch id {
         case .toggleSidebar: context.window.showSidebar ? "Hide sidebar" : "Show sidebar"
         case .toggleContextPanel: context.window.contextPanelVisible ? "Hide context panel" : "Show context panel"
+        case .toggleZenMode: context.window.isZenMode ? "Exit Zen focus mode" : "Enter Zen focus mode"
         case .toggleBrowser: context.window.browserOpen ? "Hide browser" : "Show browser"
         case .toggleTerminal: context.window.terminalOpen ? "Hide terminal" : "Show terminal"
         case .toggleFastMode: (context.store?.selected?.fastMode ?? false) ? "Turn fast mode off" : "Turn fast mode on"
@@ -394,10 +449,10 @@ enum CommandRegistry {
         let store = context.store
         let session = context.window.route == .session ? store?.selected : nil
         switch id {
-        case .newSession, .searchTranscripts: return store != nil
-        case .newRoom: return context.search.rooms != nil
+        case .newSession, .searchTranscripts, .jumpNextWaiting: return store != nil
+        case .newRoom, .newCompeteRoom, .newBlindDebate: return context.search.rooms != nil
         case .sendMessage, .switchModel, .switchMode, .modeAsk, .modeAcceptEdits, .modeAuto, .modePlan, .modeBypass, .focusComposer,
-             .archiveSession, .revealFolder, .compactConversation, .sideQuestion:
+             .archiveSession, .revealFolder, .compactConversation, .sideQuestion, .openPromptLibrary:
             return session != nil
         case .stopAgent: return session?.isWorking ?? false
         case .forkSession: return session != nil && (store?.supportsHistory ?? false)
@@ -408,7 +463,10 @@ enum CommandRegistry {
         case .allowOnce, .reject: return Self.visiblePrompt(context) != nil
         case .alwaysAllow: return false
         case .closeFileViewer: return context.search.filePreview != nil
-        case .openHub, .openScheduled: return store != nil
+        case .openHub, .openScheduled, .openUsage: return store != nil
+        case .nextTab, .previousTab: return context.window.openTabs.count >= 2
+        case .closeCurrentTab: return !context.window.openTabs.isEmpty
+        case .reopenClosedTab: return !context.window.closedTabs.isEmpty
         case .openInSplit:
             guard let store, store.selected != nil else { return false }
             return context.window.split.isActive ? !context.window.split.isFull : store.sessions.contains { !$0.isSubagent && !$0.info.archived && $0.id != store.selectedSessionID }
@@ -429,6 +487,8 @@ enum CommandRegistry {
         switch id {
         case .newSession: window.beginNewSession()
         case .newRoom: search.rooms?.beginNewRoom()
+        case .newCompeteRoom: search.rooms?.beginNewRoom(template: .compete)
+        case .newBlindDebate: search.rooms?.beginNewRoom(template: .blindDebate)
         case .searchTranscripts: search.show(.search)
         case .keyboardShortcuts: search.show(.shortcuts)
         case .commandPalette: search.show(.palette)
@@ -441,8 +501,11 @@ enum CommandRegistry {
         case .pairIPhone: context.openWindow?(id: "pair-iphone")
         case .sendMessage: if let store { window.sendDraft(store: store) }
         case .stopAgent: if let store { Task { await store.stop() } }
+        case .jumpNextWaiting:
+            if let store { window.jumpToNextNeedsYou(store: store, rooms: search.rooms) }
         case .openHub: window.route = .hub
         case .openScheduled: window.route = .scheduled
+        case .openUsage: window.route = .usage
         case .archiveSession: if let store, let session { Task { await store.archive(session.id) } }
         case .forkSession:
             if let store, let session {
@@ -452,6 +515,14 @@ enum CommandRegistry {
             if let store, let session { window.runSlashCommand("compact", arguments: "", store: store, session: session) }
         case .revealFolder:
             if let session { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.directory)]) }
+        case .nextTab:
+            if let store { window.selectAdjacentTab(1, store: store, rooms: search.rooms) }
+        case .previousTab:
+            if let store { window.selectAdjacentTab(-1, store: store, rooms: search.rooms) }
+        case .closeCurrentTab:
+            if let store { window.closeCurrentTab(store: store, rooms: search.rooms) }
+        case .reopenClosedTab:
+            if let store { window.reopenLastClosedTab(store: store, rooms: search.rooms) }
         case .switchModel: window.requestedMenu = .model
         case .switchMode: window.requestedMenu = .mode
         case .modeAsk: setMode(.ask, context)
@@ -462,6 +533,7 @@ enum CommandRegistry {
         case .changeEffort: window.requestedMenu = .effort
         case .toggleFastMode:
             if let store, let session { Task { await store.setFastMode(!session.fastMode, for: session.id) } }
+        case .openPromptLibrary: window.showPromptLibrary.toggle()
         case .sideQuestion:
             if let store, let session {
                 if let reason = store.sideQuestionUnavailableReason(session.id) {
@@ -480,6 +552,7 @@ enum CommandRegistry {
         case .viewVerbose: UserDefaults.standard.set(TranscriptViewMode.verbose.rawValue, forKey: TranscriptViewMode.storageKey)
         case .toggleSidebar: window.toggleSidebar()
         case .toggleContextPanel: window.toggleContextPanel()
+        case .toggleZenMode: window.toggleZenMode()
         case .toggleBrowser: window.toggleBrowser()
         case .closeFileViewer: search.closeFile()
         case .zoomIn: window.zoomIn()
@@ -501,6 +574,10 @@ enum CommandRegistry {
         case .appearanceDark: UserDefaults.standard.set(AppearanceSetting.dark.rawValue, forKey: "appearance")
         case .appearanceLight: UserDefaults.standard.set(AppearanceSetting.light.rawValue, forKey: "appearance")
         case .appearanceSystem: UserDefaults.standard.set(AppearanceSetting.system.rawValue, forKey: "appearance")
+        case .paletteObservatory: UserDefaults.standard.set(ThemePreset.observatory.rawValue, forKey: ThemePreset.storageKey)
+        case .paletteAbyss: UserDefaults.standard.set(ThemePreset.abyss.rawValue, forKey: ThemePreset.storageKey)
+        case .paletteGraphite: UserDefaults.standard.set(ThemePreset.graphite.rawValue, forKey: ThemePreset.storageKey)
+        case .paletteRosewood: UserDefaults.standard.set(ThemePreset.rosewood.rawValue, forKey: ThemePreset.storageKey)
         }
     }
 

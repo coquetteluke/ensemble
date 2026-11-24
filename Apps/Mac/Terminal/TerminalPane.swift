@@ -29,7 +29,7 @@ struct TerminalPane: View {
     let route: Route
     let onClose: () -> Void
     /// Space left for the title bar (the window's toolbar buttons sit there).
-    var topInset: CGFloat = 52
+    var topInset: CGFloat = 46
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot

@@ -5,6 +5,7 @@ import EnsembleKit
 struct RoomDecisionArea: View {
     let engine: RoomEngine
     let models: [ModelInfo]
+    var onOpenCompare: (() -> Void)?
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -23,11 +24,13 @@ struct RoomDecisionArea: View {
                 JudgeCard(engine: engine)
             case .mergeConflict(let agentID, let files)?:
                 MergeConflictCard(engine: engine, agentID: agentID, files: files)
+            case .pickWinner?:
+                CompeteWinnerCard(engine: engine, models: models, onOpenCompare: onOpenCompare)
             case nil:
                 EmptyView()
             }
             if state.phase == .verdict, let verdict = state.debate?.verdict {
-                VerdictCard(engine: engine, verdict: verdict, actionable: true)
+                VerdictCard(engine: engine, verdict: verdict, models: models, actionable: true)
             }
         }
     }
@@ -274,7 +277,9 @@ struct MergeConflictCard: View {
 
     var body: some View {
         let state = engine.state
-        let branch = state.assignments.first { $0.agentID == agentID }?.branch ?? "the branch"
+        let branch = state.assignments.first { $0.agentID == agentID }?.branch
+            ?? state.compete?.attempts.first { $0.agentID == agentID }?.branch
+            ?? "the branch"
         RoomCard(accent: theme.danger) {
             DecisionHeader(symbol: "arrow.triangle.merge",
                            title: "Merging \(branch) into \(state.git?.baseBranch ?? "the base branch") stopped",
@@ -303,17 +308,147 @@ struct MergeConflictCard: View {
     }
 }
 
-/// The judge's decision, with Build it and Debate again while the verdict is fresh.
+/// Compete (Best-of-N): pick which parallel attempt to merge and keep.
+struct CompeteWinnerCard: View {
+    let engine: RoomEngine
+    let models: [ModelInfo]
+    var onOpenCompare: (() -> Void)?
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let compete = engine.state.compete
+        let finished = (compete?.attempts ?? []).filter { $0.status == .approved || $0.status == .merged }
+        RoomCard(accent: theme.warning) {
+            HStack(spacing: theme.z(8)) {
+                Image(systemName: "trophy.fill")
+                    .font(theme.font(size: 12, weight: .medium))
+                    .foregroundStyle(theme.warning)
+                Text("Pick the winning attempt")
+                    .font(theme.font(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Spacer(minLength: 8)
+                if let onOpenCompare {
+                    Button {
+                        onOpenCompare()
+                    } label: {
+                        HStack(spacing: theme.z(4)) {
+                            Image(systemName: "square.split.2x1")
+                                .font(theme.font(size: 10.5))
+                            Text("Compare side by side")
+                                .font(theme.font(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let recID = compete?.recommendedWinnerID, let recAgent = engine.agent(recID) {
+                HStack(alignment: .top, spacing: theme.z(8)) {
+                    Image(systemName: "sparkles")
+                        .font(theme.font(size: 11.5))
+                        .foregroundStyle(theme.accentSecondary)
+                        .padding(.top, theme.z(2))
+                    VStack(alignment: .leading, spacing: theme.z(2)) {
+                        HStack(spacing: theme.z(5)) {
+                            Text("Recommended:")
+                                .font(theme.font(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                            AgentDot(hex: recAgent.colorHex, size: 7)
+                            Text(recAgent.name)
+                                .font(theme.font(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                        }
+                        if let reason = compete?.recommendationReason, !reason.isEmpty {
+                            Text(reason)
+                                .font(theme.font(size: 12))
+                                .foregroundStyle(theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(theme.z(10))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(theme.accentSecondary.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).strokeBorder(theme.accentSecondary.opacity(0.28)))
+            }
+
+            VStack(spacing: theme.z(6)) {
+                ForEach(finished) { attempt in
+                    if let agent = engine.agent(attempt.agentID) {
+                        let isRec = compete?.recommendedWinnerID == agent.id
+                        let cost = engine.state.usage[agent.id]?.costUSD ?? 0
+                        HStack(spacing: theme.z(10)) {
+                            AgentDot(hex: agent.colorHex, size: 9)
+                            VStack(alignment: .leading, spacing: theme.z(2)) {
+                                HStack(spacing: theme.z(6)) {
+                                    Text(agent.name)
+                                        .font(theme.font(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(theme.textPrimary)
+                                    Text(shortModelName(agent.model, models: models))
+                                        .font(theme.font(size: 11.5))
+                                        .foregroundStyle(theme.textTertiary)
+                                    if isRec { RoomTag(text: "Judge pick", color: theme.accentSecondary) }
+                                }
+                                HStack(spacing: theme.z(10)) {
+                                    Text("\(attempt.changedFiles.count) \(attempt.changedFiles.count == 1 ? "file" : "files")")
+                                    if let sec = attempt.durationSeconds {
+                                        Text(Self.formatDuration(sec))
+                                    }
+                                    Text(Format.usd(cost))
+                                }
+                                .font(theme.font(size: 11).monospacedDigit())
+                                .foregroundStyle(theme.textTertiary)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Use \(agent.name)") {
+                                Task { await engine.pickCompeteWinner(agent.id, models: models) }
+                            }
+                            .buttonStyle(isRec ? AnyButtonStyle(PrimaryButtonStyle()) : AnyButtonStyle(SecondaryButtonStyle()))
+                        }
+                        .padding(.horizontal, theme.z(10))
+                        .padding(.vertical, theme.z(8))
+                        .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(theme.codeBackground))
+                        .overlay(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
+                            .strokeBorder(isRec ? theme.accentSecondary.opacity(0.4) : theme.border.opacity(0.7)))
+                    }
+                }
+            }
+        }
+    }
+
+    static func formatDuration(_ seconds: TimeInterval) -> String {
+        let s = Int(seconds.rounded())
+        if s < 60 { return "\(s)s" }
+        return "\(s / 60)m \(s % 60)s"
+    }
+}
+
+private struct AnyButtonStyle: ButtonStyle {
+    private let builder: (Configuration) -> AnyView
+    init<S: ButtonStyle>(_ style: S) {
+        self.builder = { AnyView(style.makeBody(configuration: $0)) }
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        builder(configuration)
+    }
+}
+
+/// The judge's decision, with Agreement Map, Blind Debate reveal, model upvotes, Build it and Debate again.
 struct VerdictCard: View {
     let engine: RoomEngine
     let verdict: String
+    var models: [ModelInfo] = []
     var actionable: Bool
     @Environment(\.theme) private var theme
     @State private var buildMode: RoomMode?
+    @State private var votedAgentID: UUID?
 
     var body: some View {
         let debate = engine.state.debate
+        let masked = debate?.isMasked == true
         let judge = debate?.judgeID.flatMap { engine.agent($0) }
+        let breakdown = VerdictBreakdown.parse(verdict)
         RoomCard(accent: theme.accent) {
             HStack(spacing: theme.z(8)) {
                 Image(systemName: "scalemass")
@@ -322,11 +457,18 @@ struct VerdictCard: View {
                 Text("Verdict")
                     .font(theme.font(size: 13, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
+                if masked {
+                    RoomTag(text: "Blind", color: theme.accentSecondary)
+                }
                 Spacer(minLength: 8)
                 HStack(spacing: theme.z(5)) {
                     if let judge {
-                        AgentDot(hex: judge.colorHex, size: 7)
-                        Text("Judged by \(judge.name)")
+                        if masked {
+                            Text("Judged by \(debate?.alias(for: judge.id) ?? "Judge")")
+                        } else {
+                            AgentDot(hex: judge.colorHex, size: 7)
+                            Text("Judged by \(judge.name)")
+                        }
                     } else {
                         Text("Judged by you")
                     }
@@ -340,7 +482,69 @@ struct VerdictCard: View {
                     .foregroundStyle(theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            MarkdownView(verdict, fontSize: 14, textColor: theme.textPrimary)
+
+            if breakdown.hasMap {
+                MarkdownView(breakdown.decision, fontSize: 14, textColor: theme.textPrimary)
+                AgreementMapView(breakdown: breakdown)
+            } else {
+                MarkdownView(verdict, fontSize: 14, textColor: theme.textPrimary)
+            }
+
+            if masked {
+                HStack(spacing: theme.z(10)) {
+                    Button {
+                        engine.revealBlindDebate()
+                    } label: {
+                        HStack(spacing: theme.z(6)) {
+                            Image(systemName: "eye")
+                                .font(theme.font(size: 11.5, weight: .semibold))
+                            Text("Reveal models")
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    Text("Unmask which model wrote each response.")
+                        .font(theme.font(size: 12))
+                        .foregroundStyle(theme.textTertiary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, theme.z(2))
+            } else if engine.agents.count > 1 {
+                HStack(spacing: theme.z(6)) {
+                    Text(votedAgentID == nil ? "Strongest voice:" : "Voted:")
+                        .font(theme.font(size: 11.5, weight: .medium))
+                        .foregroundStyle(theme.textTertiary)
+                    ForEach(engine.agents) { agent in
+                        let voted = votedAgentID == agent.id
+                        Button {
+                            guard votedAgentID == nil else { return }
+                            votedAgentID = agent.id
+                            let modelName = shortModelName(agent.model, models: models)
+                            ModelScoreboardStore.shared.recordVote(modelID: agent.model.description, modelName: modelName)
+                        } label: {
+                            HStack(spacing: theme.z(4)) {
+                                AgentDot(hex: agent.colorHex, size: 6)
+                                Text(agent.name)
+                                    .font(theme.font(size: 11.5, weight: voted ? .semibold : .medium))
+                                Image(systemName: voted ? "hand.thumbsup.fill" : "hand.thumbsup")
+                                    .font(theme.font(size: 9.5))
+                            }
+                            .foregroundStyle(voted ? theme.accentSecondary : theme.textSecondary)
+                            .padding(.horizontal, theme.z(8))
+                            .frame(height: theme.z(22))
+                            .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                                .fill(voted ? theme.accentSecondary.opacity(0.14) : theme.hover))
+                            .overlay(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                                .strokeBorder(voted ? theme.accentSecondary.opacity(0.45) : .clear))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(votedAgentID != nil && !voted)
+                        .opacity(votedAgentID != nil && !voted ? 0.5 : 1)
+                        .help("Record a scoreboard vote for \(shortModelName(agent.model, models: models))")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+
             if actionable {
                 HStack(spacing: theme.z(8)) {
                     Button("Build it") { Task { await engine.buildVerdict(as: buildMode ?? defaultMode) } }
@@ -359,6 +563,60 @@ struct VerdictCard: View {
     private var defaultMode: RoomMode { engine.agents.count > 1 ? .team : .solo }
 
     private var buildModes: [RoomMode] {
-        engine.agents.count > 1 ? [.team, .roundTable, .solo] : [.solo]
+        engine.agents.count > 1 ? [.team, .compete, .roundTable, .solo] : [.solo]
+    }
+}
+
+/// Visual consensus / disagreement / unique-point / dissent matrix parsed from a structured verdict.
+struct AgreementMapView: View {
+    let breakdown: VerdictBreakdown
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.z(8)) {
+            if !breakdown.agreed.isEmpty {
+                section(title: "Everyone agreed", symbol: "checkmark.seal.fill", color: theme.accentSecondary, items: breakdown.agreed)
+            }
+            if !breakdown.disagreed.isEmpty {
+                section(title: "Key disagreements", symbol: "arrow.left.arrow.right", color: theme.warning, items: breakdown.disagreed)
+            }
+            if !breakdown.uniquePoints.isEmpty {
+                section(title: "Unique insights", symbol: "sparkle", color: theme.accent, items: breakdown.uniquePoints)
+            }
+            if let dissent = breakdown.dissent {
+                section(title: "Strongest dissent", symbol: "exclamationmark.triangle.fill", color: theme.danger, items: [dissent])
+            }
+        }
+        .padding(.vertical, theme.z(2))
+    }
+
+    private func section(title: String, symbol: String, color: Color, items: [String]) -> some View {
+        VStack(alignment: .leading, spacing: theme.z(4)) {
+            HStack(spacing: theme.z(6)) {
+                Image(systemName: symbol)
+                    .font(theme.font(size: 10.5, weight: .semibold))
+                    .foregroundStyle(color)
+                Text(title)
+                    .font(theme.font(size: 11.5, weight: .semibold))
+                    .foregroundStyle(color)
+            }
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .firstTextBaseline, spacing: theme.z(6)) {
+                    Circle()
+                        .fill(color.opacity(0.65))
+                        .frame(width: theme.z(4), height: theme.z(4))
+                    Text(item)
+                        .font(theme.font(size: 12.5))
+                        .foregroundStyle(theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .selectableText()
+                }
+                .padding(.leading, theme.z(4))
+            }
+        }
+        .padding(theme.z(10))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(color.opacity(theme.isDark ? 0.08 : 0.06)))
+        .overlay(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).strokeBorder(color.opacity(0.24)))
     }
 }

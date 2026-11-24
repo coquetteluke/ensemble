@@ -164,14 +164,33 @@ struct TrustedFoldersSection: View {
 struct GeneralSettingsView: View {
     let store: SessionStore
     @AppStorage("appearance") private var appearance = AppearanceSetting.dark.rawValue
+    @AppStorage(ThemePreset.storageKey) private var themePresetRaw = ThemePreset.observatory.rawValue
     @AppStorage("defaultPermissionMode") private var defaultMode = PermissionMode.auto.rawValue
+    @Environment(\.theme) private var theme
+
+    private var selectedPreset: ThemePreset { ThemePreset(rawValue: themePresetRaw) ?? .observatory }
 
     var body: some View {
         Form {
-            Picker("Appearance", selection: $appearance) {
-                ForEach(AppearanceSetting.allCases) { setting in
-                    Text(setting.label).tag(setting.rawValue)
+            Section("Look") {
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(AppearanceSetting.allCases) { setting in
+                        Text(setting.label).tag(setting.rawValue)
+                    }
                 }
+                VStack(alignment: .leading, spacing: theme.z(8)) {
+                    Text("Palette")
+                        .font(theme.font(size: 12.5))
+                        .foregroundStyle(theme.textSecondary)
+                    HStack(spacing: theme.z(8)) {
+                        ForEach(ThemePreset.allCases) { preset in
+                            ThemeSwatchCard(preset: preset, selected: selectedPreset == preset) {
+                                themePresetRaw = preset.rawValue
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, theme.z(2))
             }
             Picker("Permission mode for new sessions", selection: $defaultMode) {
                 ForEach(PermissionMode.allCases, id: \.self) { mode in
@@ -187,6 +206,52 @@ struct GeneralSettingsView: View {
         .onChange(of: defaultMode) {
             store.defaultPermissionMode = PermissionMode(rawValue: defaultMode) ?? .auto
         }
+    }
+}
+
+/// Clickable palette swatch card in General Settings.
+private struct ThemeSwatchCard: View {
+    let preset: ThemePreset
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: theme.z(6)) {
+                HStack(spacing: theme.z(4)) {
+                    Circle().fill(Color(hex: preset.darkAccentHex)).frame(width: theme.z(9), height: theme.z(9))
+                    Circle().fill(Color(hex: preset.darkSecondaryHex)).frame(width: theme.z(7), height: theme.z(7))
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(theme.font(size: 11))
+                            .foregroundStyle(Color(hex: preset.darkAccentHex))
+                    }
+                }
+                Text(preset.label)
+                    .font(theme.font(size: 12, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(Color(hex: 0xF1F4FB))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, theme.z(10))
+            .padding(.vertical, theme.z(8))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: theme.z(9), style: .continuous)
+                    .fill(Color(hex: preset.darkSurfaceHex))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.z(9), style: .continuous)
+                    .strokeBorder(selected ? Color(hex: preset.darkAccentHex) : (hovering ? theme.border : Color.white.opacity(0.1)),
+                                  lineWidth: selected ? 1.5 : 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(preset.summary)
     }
 }
 

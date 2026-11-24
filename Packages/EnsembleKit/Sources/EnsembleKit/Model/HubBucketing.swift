@@ -217,6 +217,7 @@ public enum HubSorter {
         case .judge: "Write the verdict"
         case .mergeConflict(let id, let files):
             "Merge conflict in \(agentName(id) ?? "an agent")'s piece, \(files.count) \(files.count == 1 ? "file" : "files")"
+        case .pickWinner: "Pick the winning attempt"
         }
     }
 }

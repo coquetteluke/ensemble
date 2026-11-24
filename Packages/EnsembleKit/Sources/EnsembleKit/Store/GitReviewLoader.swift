@@ -58,6 +58,10 @@ public enum ReviewScope: Hashable, Sendable {
     case all
     /// What the most recent turn changed.
     case lastTurn
+    /// Only unstaged working-tree changes (and untracked files).
+    case unstaged
+    /// Only staged changes ready to commit.
+    case staged
     /// One room agent's work.
     case agent(UUID)
 }
@@ -190,6 +194,14 @@ public struct GitReviewLoader: Sendable {
 
     private func session(_ target: ReviewTarget, top: String, scope: ReviewScope, marks: [String: [GitTurnMark]],
                          engine: ReviewEngineData) async throws -> ReviewResult {
+        if scope == .unstaged {
+            let files = try await service.diffWorkingTree(root: top, staged: false)
+            return ReviewResult(files: files, isGit: true, comparison: "Unstaged changes in the working tree")
+        }
+        if scope == .staged {
+            let files = try await service.diffWorkingTree(root: top, staged: true)
+            return ReviewResult(files: files, isGit: true, comparison: "Staged changes ready to commit")
+        }
         let sessionID = target.sessionIDs.first ?? target.id
         if scope == .lastTurn {
             if let mark = marks[sessionID]?.last(where: { $0.root == top }), let base = await usableBase(mark, root: top) {
@@ -249,6 +261,22 @@ public struct GitReviewLoader: Sendable {
             for change in engine.changes[sessionID] ?? [] {
                 owner[Format.relativePath(change.path, base: top)] = agent.id
             }
+        }
+
+        if scope == .unstaged || scope == .staged {
+            let staged = scope == .staged
+            var files: [ReviewFileDiff] = []
+            let shared = try await service.diffWorkingTree(root: top, staged: staged).map { file -> ReviewFileDiff in
+                var file = file
+                file.agentID = owner[file.path] ?? (sharedAgents.count == 1 ? sharedAgents.first?.id : nil)
+                return file
+            }
+            files += shared
+            for (agent, root) in worktreeAgents {
+                files += try await service.diffWorkingTree(root: root, staged: staged).map { tagged($0, agent.id) }
+            }
+            return ReviewResult(files: dedupe(files), isGit: true,
+                                comparison: staged ? "Staged changes ready to commit" : "Unstaged changes in the working tree")
         }
 
         if scope == .lastTurn {

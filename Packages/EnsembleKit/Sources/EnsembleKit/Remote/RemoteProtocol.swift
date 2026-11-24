@@ -195,6 +195,7 @@ public struct RemoteRoomDecision: Codable, Hashable, Sendable, Identifiable {
         case judge
         case mergeConflict
         case verdict
+        case pickWinner
         /// A kind this phone does not know yet.
         case other
 

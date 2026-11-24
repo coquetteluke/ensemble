@@ -47,28 +47,46 @@ struct MainView: View {
     }
 
     private var content: some View {
-        GeometryReader { proxy in
-            HStack(spacing: 0) {
+        let inset = theme.z(6)
+        let corner = theme.z(12)
+        return GeometryReader { proxy in
+            HStack(spacing: inset) {
                 if window.showSidebar {
-                    SidebarView(store: store, window: window, rooms: rooms)
+                    SidebarView(store: store, window: window, rooms: rooms, search: search)
                         .frame(width: theme.z(Self.sidebarWidth))
                         .transition(.move(edge: .leading))
-                    VLine()
                 }
                 CenterColumn(store: store, window: window, rooms: rooms)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.background)
+                    .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: corner, style: .continuous)
+                            .strokeBorder(theme.border.opacity(theme.isDark ? 0.65 : 0.85), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(theme.isDark ? 0.30 : 0.05), radius: theme.z(10), y: theme.z(2))
+                    .padding(.vertical, inset)
+                    .padding(.leading, window.showSidebar ? 0 : inset)
+                    .padding(.trailing, showsSidePane ? 0 : inset)
                 if showsSidePane {
-                    VLine()
                     sidePane
                         .frame(width: sidePaneWidth(windowWidth: proxy.size.width))
-                        .frame(maxHeight: proxy.size.height, alignment: .top)
-                        .clipped()
+                        .frame(maxHeight: max(0, proxy.size.height - inset * 2), alignment: .top)
+                        .background(theme.panel)
+                        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                                .strokeBorder(theme.border.opacity(theme.isDark ? 0.65 : 0.85), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.05), radius: theme.z(10), y: theme.z(2))
+                        .padding(.vertical, inset)
+                        .padding(.trailing, inset)
                         .transition(.move(edge: .trailing))
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
         }
-        .background(theme.background)
+        .background(theme.canvas)
         .overlay(alignment: .topLeading) { if isSnapshot { SnapshotWindowChrome(window: window) } }
         .ignoresSafeArea()
         .environment(\.transcriptActions, actions)
@@ -80,6 +98,9 @@ struct MainView: View {
         .modifier(SplitWindowSync(store: store, window: window))
         .modifier(BrowserWindowSync(store: store))
         .modifier(AgentToolsWindowSync(store: store, window: window))
+        .onChange(of: store.selectedSessionID, initial: true) { _, id in
+            if let id, window.route == .session { window.registerTab(.session(id)) }
+        }
         .navigationTitle(windowTitle)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -168,19 +189,19 @@ struct MainView: View {
     @ViewBuilder private var sidePane: some View {
         switch window.sidePane {
         case .context:
-            ContextPanelView(store: store, session: store.selected, remoteControl: remoteControlBinding)
+            ContextPanelView(store: store, session: store.selected, remoteControl: remoteControlBinding, topInset: 46)
         case .file(let path, let line):
             FileViewerPane(link: search.filePreview ?? FileLink(path: path, line: line), base: paneBaseDirectory,
                            onClose: { window.closeSidePane() }, content: snapshotFileContent)
                 .id(path)
         case .review:
             if let snapshotReview {
-                ReviewPane(model: snapshotReview, topInset: 52, onClose: { window.closeSidePane() })
+                ReviewPane(model: snapshotReview, topInset: 46, onClose: { window.closeSidePane() })
             } else if window.route == .room, let room = rooms?.selectedEngine {
-                ReviewPane(store: store, room: room, topInset: 52, onClose: { window.closeSidePane() })
+                ReviewPane(store: store, room: room, topInset: 46, onClose: { window.closeSidePane() })
                     .id(room.state.id)
             } else if let session = store.selected {
-                ReviewPane(store: store, session: session, topInset: 52, onClose: { window.closeSidePane() })
+                ReviewPane(store: store, session: session, topInset: 46, onClose: { window.closeSidePane() })
                     .id(session.id)
             } else {
                 SidePanePlaceholder(symbol: "plus.forwardslash.minus", title: "Changes", detail: "No session selected") {
@@ -220,7 +241,8 @@ struct MainView: View {
     private func sidePaneWidth(windowWidth: CGFloat) -> CGFloat {
         let wanted = theme.z(window.sidePane.width)
         let sidebar = window.showSidebar ? theme.z(Self.sidebarWidth) : 0
-        let room = windowWidth - sidebar - theme.z(Self.centreMinWidth)
+        let chromeMargins = theme.z(18)
+        let room = windowWidth - sidebar - chromeMargins - theme.z(Self.centreMinWidth)
         return max(theme.z(Self.panelWidth), min(wanted, room))
     }
 
@@ -288,11 +310,22 @@ struct CenterColumn: View {
     @Bindable var window: WindowState
     var rooms: RoomsController?
     @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
         VStack(spacing: 0) {
+            SessionTabsBar(
+                store: store,
+                window: window,
+                rooms: rooms,
+                leadingInset: window.showSidebar ? 0 : 110,
+                trailingInset: (window.route == .room || !window.showContextPanel) ? MainView.toolbarButtonsWidth : 0
+            )
             // A room draws its own header (title, mode, phase, Pause, Stop, Take over); split panes draw one each.
             if window.route != .room && !showsSplit { CenterHeader(store: store, window: window) }
+            if !isSnapshot {
+                AttentionStripView(store: store, window: window, rooms: rooms)
+            }
             switch window.route {
             case .session:
                 if showsSplit {
@@ -300,7 +333,7 @@ struct CenterColumn: View {
                 } else if let session = store.selected {
                     ConversationView(store: store, session: session, window: window)
                 } else {
-                    EmptySessionView(store: store, window: window)
+                    EmptySessionView(store: store, window: window, rooms: rooms)
                 }
             case .hub:
                 HubView(store: store, window: window, rooms: rooms)
@@ -335,11 +368,9 @@ struct NoRoomView: View {
 
     var body: some View {
         VStack(spacing: theme.z(14)) {
-            Color.clear.frame(height: 52)
+            Color.clear.frame(height: 46)
             Spacer()
-            Image(systemName: "person.3")
-                .font(theme.font(size: 28, weight: .light))
-                .foregroundStyle(theme.textTertiary)
+            ConstellationMark(size: 34, badge: true)
             Text("No room selected")
                 .font(theme.font(size: 15, weight: .medium))
                 .foregroundStyle(theme.textPrimary)
@@ -364,7 +395,7 @@ struct SidePanePlaceholder: View {
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(0)) {
             // The window's toolbar button sits in this strip.
-            Color.clear.frame(height: 52)
+            Color.clear.frame(height: 46)
             HStack(spacing: theme.z(8)) {
                 Image(systemName: symbol)
                     .font(theme.font(size: 12))
@@ -487,60 +518,207 @@ struct CenterHeader: View {
                             .foregroundStyle(theme.accent)
                     }
                     Text(session.title)
-                        .font(theme.font(size: 13, weight: .semibold))
+                        .font(theme.font(size: 13.5, weight: .semibold))
                         .foregroundStyle(theme.textPrimary)
                         .lineLimit(1)
-                    Text(Format.abbreviatedPath(session.directory))
-                        .font(theme.font(size: 12))
-                        .foregroundStyle(theme.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
+                    HStack(spacing: theme.z(4)) {
+                        Image(systemName: "folder")
+                            .font(theme.font(size: 10))
+                        Text(Format.folderName(session.directory))
+                            .lineLimit(1)
+                    }
+                    .font(theme.font(size: 11.5, weight: .medium))
+                    .foregroundStyle(theme.textSecondary)
+                    .padding(.horizontal, theme.z(7))
+                    .frame(height: theme.z(21))
+                    .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(theme.elevated))
+                    .overlay(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).strokeBorder(theme.border.opacity(0.75)))
+                    .help(Format.abbreviatedPath(session.directory))
                     SessionGoalPill(store: store, sessionID: session.id)
                 }
             case .hub:
-                Text("Session Hub").font(theme.font(size: 13, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                HStack(spacing: theme.z(7)) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(theme.font(size: 12, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                    Text("Session Hub").font(theme.font(size: 13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                }
             case .scheduled:
-                Text("Scheduled").font(theme.font(size: 13, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                HStack(spacing: theme.z(7)) {
+                    Image(systemName: "clock")
+                        .font(theme.font(size: 12, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                    Text("Scheduled").font(theme.font(size: 13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                }
             case .usage:
-                Text("Usage").font(theme.font(size: 13, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                HStack(spacing: theme.z(7)) {
+                    Image(systemName: "chart.bar")
+                        .font(theme.font(size: 12, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                    Text("Usage").font(theme.font(size: 13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                }
             case .room:
                 EmptyView()
             }
-            Spacer(minLength: theme.z(60))
+            Spacer(minLength: theme.z(40))
+            if window.isZenMode {
+                Button {
+                    window.toggleZenMode()
+                } label: {
+                    HStack(spacing: theme.z(4)) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(theme.font(size: 10, weight: .semibold))
+                        Text("Exit Zen")
+                            .font(theme.font(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(theme.accent)
+                    .padding(.horizontal, theme.z(8))
+                    .frame(height: theme.z(22))
+                    .background(Capsule().fill(theme.accent.opacity(0.14)))
+                    .overlay(Capsule().strokeBorder(theme.accent.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+                .help("Exit Zen focus mode (Option-Command-Z)")
+            }
             if window.route == .session, store.selected != nil {
                 // Room for the window's toolbar button when no pane is open on the right.
                 TranscriptViewModeMenu()
-                    .padding(.trailing, window.showContextPanel ? theme.z(12) : MainView.toolbarButtonsWidth)
+                    .padding(.trailing, window.showContextPanel ? theme.z(14) : MainView.toolbarButtonsWidth)
             }
         }
-        .padding(.leading, theme.z(20))
-        .frame(height: 52)
+        .padding(.leading, theme.z(18))
+        .frame(height: 46)
         .background(theme.background)
+        .overlay(alignment: .bottom) { HLine(color: theme.separator.opacity(0.7)) }
         .zIndex(1)
     }
 }
 
-/// Shown when no session is selected.
+/// Ensemble Launchpad shown when no session is selected: Constellation mark, quick-launch actions, and recent folders.
 struct EmptySessionView: View {
     let store: SessionStore
     @Bindable var window: WindowState
+    var rooms: RoomsController?
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(spacing: theme.z(14)) {
-            Image(systemName: "square.and.pencil")
-                .font(theme.font(size: 28, weight: .light))
-                .foregroundStyle(theme.textTertiary)
-            Text(store.isLoaded ? "No session selected" : "Loading sessions")
-                .font(theme.font(size: 15, weight: .medium))
-                .foregroundStyle(theme.textPrimary)
+        VStack(spacing: theme.z(22)) {
+            VStack(spacing: theme.z(12)) {
+                ZStack {
+                    Circle()
+                        .fill(theme.accent.opacity(theme.isDark ? 0.14 : 0.10))
+                        .frame(width: theme.z(74), height: theme.z(74))
+                        .blur(radius: theme.z(14))
+                    ConstellationMark(size: 46, badge: true)
+                }
+                Text(store.isLoaded ? "Ensemble" : "Loading sessions")
+                    .font(theme.font(size: 20, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                if store.isLoaded {
+                    Text("Code with one model, run a parallel team, or pit models head to head.")
+                        .font(theme.font(size: 13))
+                        .foregroundStyle(theme.textSecondary)
+                }
+            }
+
             if store.isLoaded {
-                Button("New session") { window.beginNewSession() }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .keyboardShortcut(.defaultAction)
+                let columns = [GridItem(.fixed(theme.z(220)), spacing: theme.z(10)), GridItem(.fixed(theme.z(220)), spacing: theme.z(10))]
+                LazyVGrid(columns: columns, spacing: theme.z(10)) {
+                    LaunchpadCard(symbol: "square.and.pencil", tint: theme.accent, title: "Solo session",
+                                  detail: "Start a chat in a folder", shortcut: "\u{2318}N") {
+                        window.beginNewSession()
+                    }
+                    LaunchpadCard(symbol: "person.3", tint: theme.accentSecondary, title: "Team room",
+                                  detail: "Parallel builders and peer review", shortcut: "\u{2318}\u{21E7}N") {
+                        rooms?.beginNewRoom(template: .buildAndReview)
+                    }
+                    LaunchpadCard(symbol: "trophy", tint: theme.warning, title: "Compete head to head",
+                                  detail: "Same task across models, keep the best", shortcut: nil) {
+                        rooms?.beginNewRoom(template: .compete)
+                    }
+                    LaunchpadCard(symbol: "eye.slash", tint: theme.contextBlue, title: "Blind debate",
+                                  detail: "Compare answers with models hidden", shortcut: nil) {
+                        rooms?.beginNewRoom(template: .blindDebate)
+                    }
+                }
+
+                if !store.projects.isEmpty {
+                    VStack(spacing: theme.z(8)) {
+                        Text("Recent folders")
+                            .font(theme.font(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.textTertiary)
+                        HStack(spacing: theme.z(6)) {
+                            ForEach(store.projects.prefix(5), id: \.directory) { project in
+                                Button {
+                                    window.beginNewSession(in: project.directory)
+                                } label: {
+                                    HStack(spacing: theme.z(5)) {
+                                        Image(systemName: "folder")
+                                            .font(theme.font(size: 10.5))
+                                            .foregroundStyle(theme.textTertiary)
+                                        Text(Format.folderName(project.directory))
+                                            .font(theme.font(size: 12))
+                                            .foregroundStyle(theme.textSecondary)
+                                    }
+                                    .padding(.horizontal, theme.z(10))
+                                    .frame(height: theme.z(26))
+                                    .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(theme.elevated))
+                                    .overlay(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).strokeBorder(theme.border))
+                                }
+                                .buttonStyle(.plain)
+                                .help("New session in \(Format.abbreviatedPath(project.directory))")
+                            }
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct LaunchpadCard: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    let detail: String
+    let shortcut: String?
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: theme.z(6)) {
+                HStack {
+                    Image(systemName: symbol)
+                        .font(theme.font(size: 13, weight: .medium))
+                        .foregroundStyle(tint)
+                        .frame(width: theme.z(26), height: theme.z(26))
+                        .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(tint.opacity(0.14)))
+                    Spacer(minLength: 0)
+                    if let shortcut {
+                        Text(shortcut)
+                            .font(theme.font(size: 11, weight: .medium))
+                            .foregroundStyle(theme.textTertiary)
+                    }
+                }
+                Text(title)
+                    .font(theme.font(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Text(detail)
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(theme.z(12))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous).fill(hovering ? theme.elevatedHover : theme.elevated))
+            .overlay(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous).strokeBorder(hovering ? tint.opacity(0.55) : theme.border))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 

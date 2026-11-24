@@ -381,10 +381,14 @@ public struct UserBubble: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .selectableText()
                 .padding(.horizontal, theme.z(14))
-                .padding(.vertical, theme.z(9))
+                .padding(.vertical, theme.z(10))
                 .background(
                     RoundedRectangle(cornerRadius: theme.z(14), style: .continuous)
                         .fill(theme.userBubble)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.z(14), style: .continuous)
+                        .strokeBorder(theme.userBubbleBorder, lineWidth: 1)
                 )
         }
     }

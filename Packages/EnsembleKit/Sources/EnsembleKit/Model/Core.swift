@@ -95,6 +95,8 @@ public enum RoomMode: String, Codable, CaseIterable, Sendable {
     case debate
     /// Agents agree on a plan in turns; one builds while the others review.
     case roundTable
+    /// Every agent builds the same task in parallel in its own worktree, then you compare and pick the winner.
+    case compete
 
     public var label: String {
         switch self {
@@ -102,6 +104,7 @@ public enum RoomMode: String, Codable, CaseIterable, Sendable {
         case .team: "Team"
         case .debate: "Debate"
         case .roundTable: "Round table"
+        case .compete: "Compete"
         }
     }
 }
@@ -119,9 +122,12 @@ public struct RoomSpec: Codable, Hashable, Sendable, Identifiable {
     public var created: Date
     /// Debate rounds before the verdict.
     public var debateRounds: Int
+    /// In Debate mode, hide agent and model names as "Response A / B / C" until the verdict is revealed.
+    public var blindDebate: Bool
 
     public init(id: UUID = UUID(), title: String, directory: String, agents: [AgentSpec], mode: RoomMode,
-                leadAgentID: UUID? = nil, permissionMode: PermissionMode = .auto, created: Date = Date(), debateRounds: Int = 3) {
+                leadAgentID: UUID? = nil, permissionMode: PermissionMode = .auto, created: Date = Date(),
+                debateRounds: Int = 3, blindDebate: Bool = false) {
         self.id = id
         self.title = title
         self.directory = directory
@@ -131,6 +137,25 @@ public struct RoomSpec: Codable, Hashable, Sendable, Identifiable {
         self.permissionMode = permissionMode
         self.created = created
         self.debateRounds = debateRounds
+        self.blindDebate = blindDebate
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, directory, agents, mode, leadAgentID, permissionMode, created, debateRounds, blindDebate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        directory = try c.decode(String.self, forKey: .directory)
+        agents = try c.decode([AgentSpec].self, forKey: .agents)
+        mode = try c.decode(RoomMode.self, forKey: .mode)
+        leadAgentID = try c.decodeIfPresent(UUID.self, forKey: .leadAgentID)
+        permissionMode = try c.decodeIfPresent(PermissionMode.self, forKey: .permissionMode) ?? .auto
+        created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
+        debateRounds = try c.decodeIfPresent(Int.self, forKey: .debateRounds) ?? 3
+        blindDebate = try c.decodeIfPresent(Bool.self, forKey: .blindDebate) ?? false
     }
 }
 

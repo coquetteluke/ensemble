@@ -79,10 +79,10 @@ struct NewSessionSheet: View {
             VStack(alignment: .leading, spacing: theme.z(8)) {
                 label("Model")
                 Picker("Model", selection: $modelID) {
-                    ForEach(store.models) { model in
-                        Text("\(model.name)  (\(model.providerName))")
-                            .tag(model.ref.description)
-                            .disabled(!model.available)
+                    ForEach(uniqueModelOptions) { option in
+                        Text("\(option.name)  (\(option.providerName))")
+                            .tag(option.ref.description)
+                            .disabled(!option.available)
                     }
                 }
                 .labelsHidden()
@@ -129,9 +129,33 @@ struct NewSessionSheet: View {
             if directory.isEmpty {
                 directory = window.newSessionDirectory ?? store.selected?.directory ?? recentFolders.first ?? ""
             }
-            modelID = (store.defaultModel ?? store.models.first(where: \.available)?.ref)?.description ?? ""
+            let folders = ModelCatalog.folders(store.models, billing: nil)
+            let options = uniqueModelOptions
+            if let def = store.defaultModel,
+               let choice = folders.flatMap(\.all).first(where: { $0.contains(def) }),
+               let route = choice.primary {
+                modelID = route.ref.description
+            } else {
+                modelID = (options.first(where: \.available) ?? options.first)?.ref.description ?? ""
+            }
             mode = store.defaultPermissionMode
         }
+    }
+
+    /// Deduplicates the same model registered by multiple engines (for example Claude subscription + API),
+    /// matching the composer's ModelCatalog grouping.
+    private var uniqueModelOptions: [ModelInfo] {
+        let folders = ModelCatalog.folders(store.models, billing: nil)
+        let choices = folders.flatMap(\.all)
+        guard !choices.isEmpty else { return store.models }
+        var seen: Set<String> = []
+        var out: [ModelInfo] = []
+        for choice in choices {
+            guard let route = choice.primary, seen.insert(route.ref.description).inserted else { continue }
+            out.append(ModelInfo(ref: route.ref, name: choice.name, providerName: route.providerName,
+                                 contextLimit: choice.contextLimit, available: route.available))
+        }
+        return out
     }
 
     private var recentFolders: [String] { store.projects.map(\.directory) }

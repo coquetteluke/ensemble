@@ -1,7 +1,69 @@
 import SwiftUI
 
-/// Ensemble's colours. Dark is the default; light follows the same structure.
-/// Views read it with `@Environment(\.theme)`; `.ensembleTheme()` picks the palette from the colour scheme.
+/// Curated visual themes for Ensemble. Each preset defines coordinated dark and light palettes
+/// built around Ensemble's Constellation identity rather than flat monochrome greys.
+public enum ThemePreset: String, CaseIterable, Identifiable, Sendable {
+    case observatory
+    case abyss
+    case graphite
+    case rosewood
+
+    public static let storageKey = "themePreset"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .observatory: "Observatory"
+        case .abyss: "Abyss"
+        case .graphite: "Graphite"
+        case .rosewood: "Rosewood"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .observatory: "Deep celestial indigo slate with luminous violet and aurora teal"
+        case .abyss: "High-contrast midnight obsidian with aurora teal"
+        case .graphite: "Crisp cool studio steel with electric cobalt"
+        case .rosewood: "Nocturnal twilight plum with nebula rose"
+        }
+    }
+
+    public var darkAccentHex: UInt32 {
+        switch self {
+        case .observatory: 0x8274FF
+        case .abyss: 0x26CEA8
+        case .graphite: 0x5294FF
+        case .rosewood: 0xEB6CA8
+        }
+    }
+
+    public var darkSurfaceHex: UInt32 {
+        switch self {
+        case .observatory: 0x131825
+        case .abyss: 0x0B0E14
+        case .graphite: 0x151820
+        case .rosewood: 0x181220
+        }
+    }
+
+    public var darkSecondaryHex: UInt32 {
+        switch self {
+        case .observatory: 0x2ED6B3
+        case .abyss: 0x8274FF
+        case .graphite: 0x9B7BFF
+        case .rosewood: 0xF5AE3B
+        }
+    }
+
+    public static func saved(_ defaults: UserDefaults = .standard) -> ThemePreset {
+        defaults.string(forKey: storageKey).flatMap(ThemePreset.init(rawValue:)) ?? .observatory
+    }
+}
+
+/// Ensemble's colours. Dark Observatory is the default; light Atelier follows the same structure.
+/// Views read it with `@Environment(\.theme)`; `.ensembleTheme()` picks the palette from the colour scheme and preset.
 public struct Theme: Sendable {
     public var isDark: Bool
     /// Window zoom (1 = 100%). Every font size and metric goes through `font(size:)` and `z(_:)`,
@@ -9,6 +71,8 @@ public struct Theme: Sendable {
     public var scale: CGFloat = 1
 
     // Surfaces
+    /// Outer window frame behind the floating stage and inspector panes.
+    public var canvas: Color
     public var sidebar: Color
     public var background: Color
     public var panel: Color
@@ -17,6 +81,7 @@ public struct Theme: Sendable {
     public var codeBackground: Color
     public var inlineCodeBackground: Color
     public var userBubble: Color
+    public var userBubbleBorder: Color
     public var popover: Color
 
     // Lines and states
@@ -35,6 +100,7 @@ public struct Theme: Sendable {
 
     // Signals
     public var accent: Color
+    public var accentSecondary: Color
     public var onAccent: Color
     public var danger: Color
     public var success: Color
@@ -62,93 +128,227 @@ public struct Theme: Sendable {
     public var contextGrey: Color
     public var contextBuffer: Color
 
-    public static let dark = Theme(
+    public static let dark = Theme.palette(dark: true, preset: .observatory)
+    public static let light = Theme.palette(dark: false, preset: .observatory)
+
+    public static func palette(dark: Bool, preset: ThemePreset) -> Theme {
+        switch (dark, preset) {
+        case (true, .observatory): return observatoryDark
+        case (false, .observatory): return observatoryLight
+        case (true, .abyss): return abyssDark
+        case (false, .abyss): return abyssLight
+        case (true, .graphite): return graphiteDark
+        case (false, .graphite): return graphiteLight
+        case (true, .rosewood): return rosewoodDark
+        case (false, .rosewood): return rosewoodLight
+        }
+    }
+
+    private static let observatoryDark = Theme(
         isDark: true,
-        sidebar: Color(hex: 0x171716),
-        background: Color(hex: 0x1D1C1B),
-        panel: Color(hex: 0x181818),
-        elevated: Color(hex: 0x252423),
-        elevatedHover: Color(hex: 0x2C2B29),
-        codeBackground: Color(hex: 0x151514),
-        inlineCodeBackground: Color(hex: 0x2E2D2B),
-        userBubble: Color(hex: 0x2A2927),
-        popover: Color(hex: 0x262524),
-        separator: Color(hex: 0x262625),
-        border: Color(hex: 0x323130),
-        selection: Color(hex: 0x2A2928),
-        hover: Color(hex: 0x222120),
-        track: Color(hex: 0x2B2B2B),
-        textPrimary: Color(hex: 0xF3F3F3),
-        textSidebar: Color(hex: 0xD6D5D3),
-        textSecondary: Color(hex: 0xA0A0A0),
-        textTertiary: Color(hex: 0x787878),
-        inlineCodeText: Color(hex: 0xE8E2FF),
-        accent: Color(hex: 0x8B7CF6),
+        canvas: Color(hex: 0x0A0D15),
+        sidebar: Color(hex: 0x0E121D),
+        background: Color(hex: 0x131826),
+        panel: Color(hex: 0x101522),
+        elevated: Color(hex: 0x1A2033),
+        elevatedHover: Color(hex: 0x222A42),
+        codeBackground: Color(hex: 0x0B0F1A),
+        inlineCodeBackground: Color(hex: 0x20273E),
+        userBubble: Color(hex: 0x1D253E),
+        userBubbleBorder: Color(hex: 0x8274FF).opacity(0.28),
+        popover: Color(hex: 0x161C2E),
+        separator: Color(hex: 0x20273D),
+        border: Color(hex: 0x2B3450),
+        selection: Color(hex: 0x222B47),
+        hover: Color(hex: 0x182034),
+        track: Color(hex: 0x222940),
+        textPrimary: Color(hex: 0xF1F4FB),
+        textSidebar: Color(hex: 0xCBD3E8),
+        textSecondary: Color(hex: 0x8F9BB8),
+        textTertiary: Color(hex: 0x626E8C),
+        inlineCodeText: Color(hex: 0xD9D0FF),
+        accent: Color(hex: 0x8274FF),
+        accentSecondary: Color(hex: 0x2ED6B3),
         onAccent: .white,
-        danger: Color(hex: 0xF0524F),
-        success: Color(hex: 0x3FB950),
-        warning: Color(hex: 0xD99F38),
-        diffAddBackground: Color(hex: 0x2EA043).opacity(0.16),
-        diffRemoveBackground: Color(hex: 0xF85149).opacity(0.15),
-        diffAddText: Color(hex: 0x56D364),
-        diffRemoveText: Color(hex: 0xFF7B72),
-        diffHunkBackground: Color(hex: 0x8B7CF6).opacity(0.08),
-        syntaxKeyword: Color(hex: 0xC79BFF),
-        syntaxString: Color(hex: 0x9FD08A),
-        syntaxComment: Color(hex: 0x6E6E6E),
-        syntaxNumber: Color(hex: 0xF0A35E),
-        syntaxType: Color(hex: 0x7CC4FA),
-        contextBlue: Color(hex: 0x328CF0),
-        contextOrange: Color(hex: 0xE66624),
-        contextTeal: Color(hex: 0x04A887),
-        contextAmber: Color(hex: 0xD38E05),
-        contextGrey: Color(hex: 0x959595),
-        contextBuffer: Color(hex: 0x5E5E5E)
+        danger: Color(hex: 0xF25F6E),
+        success: Color(hex: 0x2ED6A1),
+        warning: Color(hex: 0xF5AE3B),
+        diffAddBackground: Color(hex: 0x2ED6A1).opacity(0.14),
+        diffRemoveBackground: Color(hex: 0xF25F6E).opacity(0.15),
+        diffAddText: Color(hex: 0x4CE3B2),
+        diffRemoveText: Color(hex: 0xFF838F),
+        diffHunkBackground: Color(hex: 0x8274FF).opacity(0.10),
+        syntaxKeyword: Color(hex: 0xC69CFF),
+        syntaxString: Color(hex: 0x7CE0B8),
+        syntaxComment: Color(hex: 0x65718F),
+        syntaxNumber: Color(hex: 0xF5B26B),
+        syntaxType: Color(hex: 0x7CC8FF),
+        contextBlue: Color(hex: 0x4DA3FF),
+        contextOrange: Color(hex: 0xF07846),
+        contextTeal: Color(hex: 0x2ED6B3),
+        contextAmber: Color(hex: 0xF5AE3B),
+        contextGrey: Color(hex: 0x8A95B2),
+        contextBuffer: Color(hex: 0x525D7A)
     )
 
-    public static let light = Theme(
+    private static let observatoryLight = Theme(
         isDark: false,
-        sidebar: Color(hex: 0xF1F0ED),
-        background: Color(hex: 0xFBFAF8),
-        panel: Color(hex: 0xF6F5F2),
+        canvas: Color(hex: 0xE6ECF6),
+        sidebar: Color(hex: 0xEDF1FA),
+        background: Color(hex: 0xFAFBFD),
+        panel: Color(hex: 0xF3F6FC),
         elevated: Color(hex: 0xFFFFFF),
-        elevatedHover: Color(hex: 0xF4F3F0),
-        codeBackground: Color(hex: 0xF3F2EF),
-        inlineCodeBackground: Color(hex: 0xECEAE6),
-        userBubble: Color(hex: 0xEFEDE9),
+        elevatedHover: Color(hex: 0xF2F5FC),
+        codeBackground: Color(hex: 0xF1F4FB),
+        inlineCodeBackground: Color(hex: 0xE7ECF7),
+        userBubble: Color(hex: 0xECEEFF),
+        userBubbleBorder: Color(hex: 0x5E4CE6).opacity(0.22),
         popover: Color(hex: 0xFFFFFF),
-        separator: Color(hex: 0xE7E5E0),
-        border: Color(hex: 0xDEDBD6),
-        selection: Color(hex: 0xE4E2DD),
-        hover: Color(hex: 0xEAE8E4),
-        track: Color(hex: 0xE2E0DB),
-        textPrimary: Color(hex: 0x1D1D1B),
-        textSidebar: Color(hex: 0x2F2E2C),
-        textSecondary: Color(hex: 0x6D6C69),
-        textTertiary: Color(hex: 0x9A9894),
-        inlineCodeText: Color(hex: 0x4B3BB0),
-        accent: Color(hex: 0x6C54E8),
+        separator: Color(hex: 0xDFE5F2),
+        border: Color(hex: 0xD2DBEE),
+        selection: Color(hex: 0xE2E6F7),
+        hover: Color(hex: 0xE8ECF8),
+        track: Color(hex: 0xDCE2F0),
+        textPrimary: Color(hex: 0x131828),
+        textSidebar: Color(hex: 0x262E45),
+        textSecondary: Color(hex: 0x586380),
+        textTertiary: Color(hex: 0x8590AD),
+        inlineCodeText: Color(hex: 0x4A38C7),
+        accent: Color(hex: 0x5E4CE6),
+        accentSecondary: Color(hex: 0x0E9F84),
         onAccent: .white,
-        danger: Color(hex: 0xD63A36),
-        success: Color(hex: 0x1F8F3A),
-        warning: Color(hex: 0xB8771A),
-        diffAddBackground: Color(hex: 0x2EA043).opacity(0.13),
-        diffRemoveBackground: Color(hex: 0xF85149).opacity(0.12),
-        diffAddText: Color(hex: 0x1A7F37),
-        diffRemoveText: Color(hex: 0xCF222E),
-        diffHunkBackground: Color(hex: 0x6C54E8).opacity(0.07),
-        syntaxKeyword: Color(hex: 0x8A3FD1),
-        syntaxString: Color(hex: 0x2F7D32),
-        syntaxComment: Color(hex: 0x9A9894),
-        syntaxNumber: Color(hex: 0xB45A12),
-        syntaxType: Color(hex: 0x1F6FB2),
-        contextBlue: Color(hex: 0x2F80E4),
-        contextOrange: Color(hex: 0xE0601E),
-        contextTeal: Color(hex: 0x05977A),
-        contextAmber: Color(hex: 0xC78404),
-        contextGrey: Color(hex: 0xB4B2AE),
-        contextBuffer: Color(hex: 0x8C8A86)
+        danger: Color(hex: 0xD83C4C),
+        success: Color(hex: 0x15946B),
+        warning: Color(hex: 0xBD7A14),
+        diffAddBackground: Color(hex: 0x15946B).opacity(0.12),
+        diffRemoveBackground: Color(hex: 0xD83C4C).opacity(0.11),
+        diffAddText: Color(hex: 0x127B58),
+        diffRemoveText: Color(hex: 0xC62838),
+        diffHunkBackground: Color(hex: 0x5E4CE6).opacity(0.07),
+        syntaxKeyword: Color(hex: 0x7A3CE0),
+        syntaxString: Color(hex: 0x197C5A),
+        syntaxComment: Color(hex: 0x8590AD),
+        syntaxNumber: Color(hex: 0xBA5E14),
+        syntaxType: Color(hex: 0x1C6DB8),
+        contextBlue: Color(hex: 0x2E80EB),
+        contextOrange: Color(hex: 0xE06526),
+        contextTeal: Color(hex: 0x0D9A7F),
+        contextAmber: Color(hex: 0xC7830A),
+        contextGrey: Color(hex: 0x9CA6BF),
+        contextBuffer: Color(hex: 0x7A85A0)
     )
+
+    private static let abyssDark: Theme = {
+        var t = observatoryDark
+        t.canvas = Color(hex: 0x05070B)
+        t.sidebar = Color(hex: 0x080B11)
+        t.background = Color(hex: 0x0C1018)
+        t.panel = Color(hex: 0x090D14)
+        t.elevated = Color(hex: 0x131924)
+        t.elevatedHover = Color(hex: 0x1A2231)
+        t.codeBackground = Color(hex: 0x070A10)
+        t.userBubble = Color(hex: 0x112428)
+        t.userBubbleBorder = Color(hex: 0x26CEA8).opacity(0.30)
+        t.popover = Color(hex: 0x101621)
+        t.separator = Color(hex: 0x1A2230)
+        t.border = Color(hex: 0x243043)
+        t.selection = Color(hex: 0x16292E)
+        t.hover = Color(hex: 0x121925)
+        t.accent = Color(hex: 0x26CEA8)
+        t.accentSecondary = Color(hex: 0x8274FF)
+        t.onAccent = Color(hex: 0x071311)
+        t.inlineCodeText = Color(hex: 0x9EF5DF)
+        t.diffHunkBackground = Color(hex: 0x26CEA8).opacity(0.10)
+        return t
+    }()
+
+    private static let abyssLight: Theme = {
+        var t = observatoryLight
+        t.canvas = Color(hex: 0xE5F0EE)
+        t.sidebar = Color(hex: 0xECF5F3)
+        t.panel = Color(hex: 0xF2F8F7)
+        t.userBubble = Color(hex: 0xE4F6F1)
+        t.userBubbleBorder = Color(hex: 0x0C8F73).opacity(0.24)
+        t.selection = Color(hex: 0xDCF0EB)
+        t.accent = Color(hex: 0x0C8F73)
+        t.accentSecondary = Color(hex: 0x5E4CE6)
+        t.inlineCodeText = Color(hex: 0x0B755E)
+        return t
+    }()
+
+    private static let graphiteDark: Theme = {
+        var t = observatoryDark
+        t.canvas = Color(hex: 0x0D0F14)
+        t.sidebar = Color(hex: 0x11141B)
+        t.background = Color(hex: 0x151820)
+        t.panel = Color(hex: 0x12151D)
+        t.elevated = Color(hex: 0x1D212B)
+        t.elevatedHover = Color(hex: 0x252B38)
+        t.codeBackground = Color(hex: 0x0E1117)
+        t.userBubble = Color(hex: 0x1C2536)
+        t.userBubbleBorder = Color(hex: 0x5294FF).opacity(0.28)
+        t.popover = Color(hex: 0x191D27)
+        t.separator = Color(hex: 0x232834)
+        t.border = Color(hex: 0x2F3646)
+        t.selection = Color(hex: 0x212B3E)
+        t.hover = Color(hex: 0x1B202B)
+        t.accent = Color(hex: 0x5294FF)
+        t.accentSecondary = Color(hex: 0x9B7BFF)
+        t.inlineCodeText = Color(hex: 0xBFD8FF)
+        t.diffHunkBackground = Color(hex: 0x5294FF).opacity(0.10)
+        return t
+    }()
+
+    private static let graphiteLight: Theme = {
+        var t = observatoryLight
+        t.canvas = Color(hex: 0xE7EAEF)
+        t.sidebar = Color(hex: 0xEFF1F5)
+        t.panel = Color(hex: 0xF4F6F9)
+        t.userBubble = Color(hex: 0xE8F0FE)
+        t.userBubbleBorder = Color(hex: 0x2A6DE0).opacity(0.22)
+        t.selection = Color(hex: 0xE0E9F8)
+        t.accent = Color(hex: 0x2A6DE0)
+        t.accentSecondary = Color(hex: 0x6D4EE8)
+        t.inlineCodeText = Color(hex: 0x1D54B8)
+        return t
+    }()
+
+    private static let rosewoodDark: Theme = {
+        var t = observatoryDark
+        t.canvas = Color(hex: 0x0E0B13)
+        t.sidebar = Color(hex: 0x130E1A)
+        t.background = Color(hex: 0x181221)
+        t.panel = Color(hex: 0x140F1C)
+        t.elevated = Color(hex: 0x21192E)
+        t.elevatedHover = Color(hex: 0x2A203A)
+        t.codeBackground = Color(hex: 0x0F0B16)
+        t.userBubble = Color(hex: 0x2C1B34)
+        t.userBubbleBorder = Color(hex: 0xEB6CA8).opacity(0.30)
+        t.popover = Color(hex: 0x1D1629)
+        t.separator = Color(hex: 0x292038)
+        t.border = Color(hex: 0x372B4A)
+        t.selection = Color(hex: 0x302140)
+        t.hover = Color(hex: 0x21192E)
+        t.accent = Color(hex: 0xEB6CA8)
+        t.accentSecondary = Color(hex: 0xF5AE3B)
+        t.inlineCodeText = Color(hex: 0xFFD0E7)
+        t.diffHunkBackground = Color(hex: 0xEB6CA8).opacity(0.10)
+        return t
+    }()
+
+    private static let rosewoodLight: Theme = {
+        var t = observatoryLight
+        t.canvas = Color(hex: 0xF2EBF1)
+        t.sidebar = Color(hex: 0xF7F1F6)
+        t.panel = Color(hex: 0xFAF5F9)
+        t.userBubble = Color(hex: 0xFBEAF2)
+        t.userBubbleBorder = Color(hex: 0xC93B7E).opacity(0.22)
+        t.selection = Color(hex: 0xF4E2EC)
+        t.accent = Color(hex: 0xC93B7E)
+        t.accentSecondary = Color(hex: 0xC77C14)
+        t.inlineCodeText = Color(hex: 0xA62B66)
+        return t
+    }()
 
     /// Interface font at `size` points times the zoom: Inter for the default design (see
     /// `EnsembleFonts`), the system fonts for `.monospaced` (SF Mono) and the other designs.
@@ -240,6 +440,8 @@ public extension EnvironmentValues {
     @Entry var sessionDirectory: String = ""
     /// Window zoom factor (1 = 100%), read by `.ensembleTheme()`.
     @Entry var zoom: CGFloat = 1
+    /// Optional theme preset override (used by snapshots and theme previews).
+    @Entry var themePresetOverride: ThemePreset? = nil
 }
 
 /// Zoom steps for View > Zoom In / Zoom Out / Actual Size.
@@ -267,15 +469,18 @@ public enum Zoom {
 private struct ThemeProvider: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.zoom) private var zoom
+    @Environment(\.themePresetOverride) private var presetOverride
+    @AppStorage(ThemePreset.storageKey) private var savedPreset = ThemePreset.observatory.rawValue
 
     func body(content: Content) -> some View {
-        var theme = scheme == .dark ? Theme.dark : Theme.light
+        let preset = presetOverride ?? ThemePreset(rawValue: savedPreset) ?? .observatory
+        var theme = Theme.palette(dark: scheme == .dark, preset: preset)
         theme.scale = zoom
         return content
             .environment(\.theme, theme)
             // Text that sets no font of its own (form labels, alerts inside the window) uses Inter too.
             .font(theme.font(size: 13))
-            .tint(scheme == .dark ? Theme.dark.accent : Theme.light.accent)
+            .tint(theme.accent)
     }
 }
 

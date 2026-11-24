@@ -12,6 +12,8 @@ struct ComposerTextView: NSViewRepresentable {
     var textColor: NSColor
     var accentColor: NSColor
     var onSubmit: () -> Void
+    /// Option-Return: steer the running agent immediately instead of queuing.
+    var onSteer: (() -> Void)? = nil
     var onCycleMode: () -> Void
     /// Arrow keys, Tab, Return and Esc go here first (the slash menu uses them). Return true to consume.
     var onKey: (ComposerKey) -> Bool = { _ in false }
@@ -143,8 +145,11 @@ struct ComposerTextView: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             if selector == #selector(NSResponder.insertNewline(_:)) {
-                if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                let flags = NSApp.currentEvent?.modifierFlags ?? []
+                if flags.contains(.shift) {
                     textView.insertNewlineIgnoringFieldEditor(nil)
+                } else if flags.contains(.option), let onSteer = parent.onSteer {
+                    onSteer()
                 } else if !parent.onKey(.submit) {
                     parent.onSubmit()
                 }

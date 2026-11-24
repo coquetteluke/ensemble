@@ -10,7 +10,7 @@ struct BrowserPane: View {
     /// The session the page belongs to; Send to agent writes to it.
     let session: SessionModel
     var servers: DevServers = BrowserCenter.shared.servers
-    var topInset: CGFloat = 52
+    var topInset: CGFloat = 46
     /// Ensemble's agent tools (the agent bar and its permission card); snapshots pass their own.
     var agentTools: AgentToolsCenter = .shared
     let onClose: () -> Void

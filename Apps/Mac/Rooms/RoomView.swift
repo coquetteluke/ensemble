@@ -4,7 +4,39 @@ import EnsembleKit
 /// What the room's main column shows.
 enum RoomTab: Hashable {
     case board
+    case lanes
+    case pieces
     case rounds
+    case compare
+
+    var title: String {
+        switch self {
+        case .board: "Board"
+        case .lanes: "Lanes"
+        case .pieces: "Pieces"
+        case .rounds: "Rounds"
+        case .compare: "Compare"
+        }
+    }
+}
+
+/// Filter chips for scanning long multi-agent board threads.
+enum BoardFilter: String, CaseIterable, Hashable {
+    case all = "All"
+    case questions = "Questions"
+    case reviews = "Reviews"
+    case decisions = "Decisions"
+    case chat = "Chat"
+
+    func matches(_ message: BoardMessage) -> Bool {
+        switch self {
+        case .all: return true
+        case .questions: return message.kind == .question
+        case .reviews: return message.kind == .review
+        case .decisions: return [.plan, .assignment, .verdict, .notice].contains(message.kind)
+        case .chat: return [.chat, .update, .argument].contains(message.kind)
+        }
+    }
 }
 
 /// A room: header (title, mode, phase, cost, Pause / Resume, Stop, Take over), agent chips, the board thread with
@@ -33,6 +65,8 @@ struct RoomView: View {
     @State private var agentSelectionSet = false
     @State private var draft = ""
     @State private var recipients: [UUID] = []
+    @State private var boardFilter: BoardFilter = .all
+    @State private var boardQuery = ""
     /// Replay: how many board messages are shown (`nil` is live).
     @State private var replayStep: Int?
     @State private var replaySet = false
@@ -50,7 +84,7 @@ struct RoomView: View {
                 RoomHeader(controller: controller, engine: engine, leadingInset: leadingInset,
                            trailingInset: showsSidePanel ? 0 : trailingInset)
                 AgentChipRow(controller: controller, engine: engine, selectedAgentID: agentSelection,
-                             tab: tabBinding, showsTabs: engine.state.runMode == .debate || engine.state.debate != nil,
+                             tab: tabBinding, availableTabs: availableTabs,
                              follow: showsSidePanel && engine.agents.count > 1 ? followBinding : nil)
                 content
                 VStack(spacing: theme.z(0)) {
@@ -131,8 +165,36 @@ struct RoomView: View {
         )
     }
 
+    private var availableTabs: [RoomTab] {
+        var list: [RoomTab] = [.board]
+        let state = engine.state
+        if engine.agents.count > 1 {
+            list.append(.lanes)
+        }
+        if state.runMode == .team && !state.assignments.isEmpty {
+            list.append(.pieces)
+        }
+        if state.runMode == .debate || state.debate != nil {
+            list.append(.rounds)
+        }
+        if state.runMode == .compete || state.compete != nil {
+            list.append(.compare)
+        }
+        return list
+    }
+
+    private var activeTab: RoomTab {
+        let chosen = tabBinding.wrappedValue
+        return availableTabs.contains(chosen) ? chosen : .board
+    }
+
     @ViewBuilder private var content: some View {
-        if tabBinding.wrappedValue == .rounds {
+        switch activeTab {
+        case .lanes:
+            RoomLanesView(controller: controller, engine: engine, models: models, selectedAgentID: agentSelection)
+        case .pieces:
+            RoomPiecesKanbanView(engine: engine, models: models, selectedAgentID: agentSelection)
+        case .rounds:
             RoomScroll(scrollKey: scrollKey, roomID: engine.state.id) {
                 VStack(alignment: .leading, spacing: theme.z(18)) {
                     DebateRoundsView(controller: controller, engine: engine, models: models)
@@ -140,18 +202,32 @@ struct RoomView: View {
                     RoomDecisionArea(engine: engine, models: models)
                 }
             }
-        } else {
+        case .compare:
+            RoomScroll(scrollKey: scrollKey, roomID: engine.state.id) {
+                VStack(alignment: .leading, spacing: theme.z(18)) {
+                    RoomCompeteCompareView(controller: controller, engine: engine, models: models, selectedAgentID: agentSelection)
+                    RoomPermissionCards(controller: controller, engine: engine)
+                    RoomDecisionArea(engine: engine, models: models)
+                }
+            }
+        case .board:
             let step = RoomReplay.clamp(replayBinding.wrappedValue, board: engine.state.board)
             VStack(spacing: theme.z(0)) {
                 if let step {
-                    // Pinned above the thread so it stays in view however far the board scrolls.
                     ReplayBanner(step: step, count: engine.state.board.count) { replayBinding.wrappedValue = nil }
                         .frame(maxWidth: theme.z(RoomView.columnWidth))
                         .padding(.horizontal, theme.z(32))
                         .padding(.top, theme.z(6))
+                } else if engine.state.board.count >= 4 {
+                    BoardFilterBar(filter: $boardFilter, query: $boardQuery)
+                        .frame(maxWidth: theme.z(RoomView.columnWidth))
+                        .padding(.horizontal, theme.z(32))
+                        .padding(.top, theme.z(4))
                 }
                 RoomScroll(scrollKey: scrollKey, roomID: engine.state.id) {
-                    RoomBoardContent(controller: controller, engine: engine, models: models, replayStep: step)
+                    RoomBoardContent(controller: controller, engine: engine, models: models,
+                                     replayStep: step, boardFilter: boardFilter, boardQuery: boardQuery,
+                                     onOpenCompare: availableTabs.contains(.compare) ? { tab = .compare } : nil)
                 }
             }
         }
@@ -182,13 +258,22 @@ struct RoomBoardContent: View {
     /// Replay: the board as it was after this many messages (`nil` is live). Live text, prompts and decisions are left
     /// out while replaying.
     var replayStep: Int?
+    var boardFilter: BoardFilter = .all
+    var boardQuery: String = ""
+    var onOpenCompare: (() -> Void)?
     @Environment(\.theme) private var theme
     @State private var dismissedError: String?
+
+    private var activeBlindLabels: [UUID: String] {
+        guard let debate = engine.state.debate, debate.isMasked else { return [:] }
+        return debate.blindLabels
+    }
 
     var body: some View {
         if let step = replayStep {
             let agentsByID = Dictionary(engine.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            RoomBoardThread(messages: RoomReplay.messages(engine.state.board, at: step), agents: agentsByID, models: models)
+            RoomBoardThread(messages: RoomReplay.messages(engine.state.board, at: step),
+                            agents: agentsByID, models: models, blindLabels: activeBlindLabels)
         } else {
             live
         }
@@ -197,6 +282,7 @@ struct RoomBoardContent: View {
     @ViewBuilder private var live: some View {
         let state = engine.state
         let agentsByID = Dictionary(engine.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let blindLabels = activeBlindLabels
         let live = engine.agents.compactMap { agent in controller.liveText(of: agent.id, in: engine).map { (agent, $0) } }
         let working = engine.agents.filter { agent in
             controller.activity(of: agent.id, in: engine) == .working && !live.contains { $0.0.id == agent.id }
@@ -205,19 +291,28 @@ struct RoomBoardContent: View {
         let waiting = engine.agents.filter {
             controller.activity(of: $0.id, in: engine) == .waitingForPermission && !prompted.contains($0.id)
         }
+        let filtered = filteredMessages(state)
         VStack(alignment: .leading, spacing: theme.z(18)) {
             if state.board.isEmpty {
                 RoomEmptyState(engine: engine, models: models)
             }
-            RoomBoardThread(messages: boardMessages(state), agents: agentsByID, models: models)
+            if filtered.isEmpty && !state.board.isEmpty {
+                Text("No board messages match this filter.")
+                    .font(theme.font(size: 13))
+                    .foregroundStyle(theme.textTertiary)
+                    .padding(.vertical, theme.z(12))
+            } else {
+                RoomBoardThread(messages: filtered, agents: agentsByID, models: models, blindLabels: blindLabels)
+            }
             ForEach(live, id: \.0.id) { agent, text in
-                LiveAgentRow(agent: agent, text: text, models: models)
+                LiveAgentRow(agent: agent, text: text, models: models, blindAlias: blindLabels[agent.id])
             }
             if !working.isEmpty || !waiting.isEmpty {
                 WorkingAgentsRow(working: working, waiting: waiting)
             }
             RoomPermissionCards(controller: controller, engine: engine)
-            RoomDecisionArea(engine: engine, models: models)
+            RoomDecisionArea(engine: engine, models: models, onOpenCompare: onOpenCompare)
+            RoomWalkthroughCard(engine: engine, models: models)
             if let error = engine.lastError, error != dismissedError {
                 HStack(alignment: .top, spacing: theme.z(6)) {
                     ErrorRow(message: error)
@@ -234,6 +329,64 @@ struct RoomBoardContent: View {
                 }
             }
         }
+    }
+
+    private func filteredMessages(_ state: RoomState) -> [BoardMessage] {
+        let base = boardMessages(state)
+        let q = boardQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard boardFilter != .all || !q.isEmpty else { return base }
+        return base.filter { msg in
+            guard boardFilter.matches(msg) else { return false }
+            if q.isEmpty { return true }
+            if msg.text.localizedCaseInsensitiveContains(q) { return true }
+            if case .agent(let id) = msg.from, let agent = engine.agent(id),
+               agent.name.localizedCaseInsensitiveContains(q) { return true }
+            return false
+        }
+    }
+}
+
+/// Filter chips and compact search bar above dense multi-agent board threads.
+struct BoardFilterBar: View {
+    @Binding var filter: BoardFilter
+    @Binding var query: String
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.z(6)) {
+            ForEach(BoardFilter.allCases, id: \.self) { option in
+                let selected = filter == option
+                Button { filter = option } label: {
+                    Text(option.rawValue)
+                        .font(theme.font(size: 11.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? theme.textPrimary : theme.textTertiary)
+                        .padding(.horizontal, theme.z(8))
+                        .frame(height: theme.z(22))
+                        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                            .fill(selected ? theme.selection : .clear))
+                        .overlay(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                            .strokeBorder(selected ? theme.border : .clear))
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: theme.z(8))
+            InputField("Filter board", text: $query, icon: "magnifyingglass", height: 22)
+                .frame(width: theme.z(150))
+            if !query.isEmpty || filter != .all {
+                Button {
+                    filter = .all
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(theme.font(size: 11))
+                        .foregroundStyle(theme.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear filter")
+            }
+        }
+        .padding(.bottom, theme.z(8))
+        .overlay(alignment: .bottom) { HLine(color: theme.separator.opacity(0.65)) }
     }
 }
 
@@ -403,7 +556,7 @@ struct RoomHeader: View {
             }
             .padding(.leading, theme.z(20))
             .padding(.trailing, theme.z(16) + trailingInset)
-            .frame(height: 52)
+            .frame(height: 46)
             if let goal = engine.state.goal {
                 RoomGoalBar(engine: engine, goal: goal,
                             waitingOnYou: engine.state.needsUser || !controller.pendingPermissions(in: engine).isEmpty)
@@ -517,21 +670,44 @@ struct AgentChipRow: View {
     let engine: RoomEngine
     @Binding var selectedAgentID: UUID?
     @Binding var tab: RoomTab
-    var showsTabs: Bool
+    var availableTabs: [RoomTab]
     /// Follow mode's switch; nil hides it (no side panel, or one agent).
     var follow: Binding<Bool>?
     @Environment(\.theme) private var theme
 
+    private var sortedAgents: [AgentSpec] {
+        let debate = engine.state.debate
+        if debate?.isMasked == true {
+            return engine.agents.sorted { (debate?.alias(for: $0.id) ?? "") < (debate?.alias(for: $1.id) ?? "") }
+        }
+        return engine.agents.sorted { a, b in
+            let pa = priority(controller.activity(of: a.id, in: engine))
+            let pb = priority(controller.activity(of: b.id, in: engine))
+            return pa < pb
+        }
+    }
+
+    private func priority(_ activity: AgentActivity) -> Int {
+        switch activity {
+        case .waitingForPermission: 0
+        case .capped: 1
+        case .working: 2
+        case .idle: 3
+        }
+    }
+
     var body: some View {
+        let masked = engine.state.debate?.isMasked == true
         HStack(spacing: theme.z(10)) {
             AdaptiveScroll(.horizontal, snapshotAlignment: .leading) {
                 HStack(spacing: theme.z(6)) {
-                    ForEach(engine.agents) { agent in
+                    ForEach(sortedAgents) { agent in
                         AgentChip(agent: agent,
+                                  blindAlias: masked ? engine.state.debate?.alias(for: agent.id) : nil,
                                   model: shortModelName(agent.model, models: controller.models(for: engine.state.spec.directory)),
                                   activity: controller.activity(of: agent.id, in: engine),
                                   isLead: engine.leadID == agent.id && engine.state.spec.mode != .solo,
-                                  leadLabel: engine.state.runMode == .debate ? "Judge" : "Lead",
+                                  leadLabel: (engine.state.runMode == .debate || engine.state.runMode == .compete) ? "Judge" : "Lead",
                                   selected: selectedAgentID == agent.id) {
                             selectedAgentID = selectedAgentID == agent.id ? nil : agent.id
                         }
@@ -543,8 +719,8 @@ struct AgentChipRow: View {
             if let follow {
                 FollowToggle(isOn: follow)
             }
-            if showsTabs {
-                RoomTabs(tab: $tab)
+            if availableTabs.count > 1 {
+                RoomTabs(tab: $tab, tabs: availableTabs)
             }
         }
         .padding(.horizontal, theme.z(20))
@@ -554,6 +730,7 @@ struct AgentChipRow: View {
 
 struct AgentChip: View {
     let agent: AgentSpec
+    var blindAlias: String?
     let model: String
     let activity: AgentActivity
     let isLead: Bool
@@ -564,18 +741,27 @@ struct AgentChip: View {
     @State private var hovering = false
 
     var body: some View {
+        let accentColor = blindAlias != nil ? theme.accent : Color(hexString: agent.colorHex)
         Button(action: action) {
             HStack(spacing: theme.z(6)) {
-                AgentDot(hex: agent.colorHex, size: 8)
-                Text(agent.name)
+                if blindAlias != nil {
+                    Image(systemName: "eye.slash")
+                        .font(theme.font(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.accentSecondary)
+                } else {
+                    AgentDot(hex: agent.colorHex, size: 8)
+                }
+                Text(blindAlias ?? agent.name)
                     .font(theme.font(size: 12.5, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
-                Text(model)
-                    .font(theme.font(size: 11.5))
-                    .foregroundStyle(theme.textTertiary)
-                    .lineLimit(1)
+                if blindAlias == nil {
+                    Text(model)
+                        .font(theme.font(size: 11.5))
+                        .foregroundStyle(theme.textTertiary)
+                        .lineLimit(1)
+                }
                 if isLead { RoomTag(text: leadLabel, color: theme.accent) }
-                ActivityBadge(activity: activity, color: Color(hexString: agent.colorHex))
+                ActivityBadge(activity: activity, color: accentColor)
             }
             .padding(.horizontal, theme.z(10))
             .frame(height: theme.z(28))
@@ -585,26 +771,28 @@ struct AgentChip: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: theme.z(8), style: .continuous)
-                    .strokeBorder(selected ? Color(hexString: agent.colorHex).opacity(0.8) : theme.border, lineWidth: 1)
+                    .strokeBorder(selected ? accentColor.opacity(0.8) : (activity == .waitingForPermission ? theme.warning.opacity(0.7) : theme.border), lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("\(agent.name): \(activity.label). Click to see its session.")
-        .accessibilityLabel("\(agent.name), \(model), \(activity.label)")
+        .help("\(blindAlias ?? agent.name): \(activity.label). Click to see its session.")
+        .accessibilityLabel("\(blindAlias ?? agent.name), \(blindAlias == nil ? model : "Hidden model"), \(activity.label)")
     }
 }
 
-/// Board / Rounds switch.
+/// Dynamic room tab bar (Board, Lanes, Pieces, Rounds, Compare).
 private struct RoomTabs: View {
     @Binding var tab: RoomTab
+    let tabs: [RoomTab]
     @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: theme.z(2)) {
-            item("Board", .board)
-            item("Rounds", .rounds)
+            ForEach(tabs, id: \.self) { value in
+                item(value.title, value)
+            }
         }
         .padding(theme.z(2))
         .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(theme.elevated))
@@ -637,6 +825,7 @@ struct RoomComposer: View {
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @FocusState private var focused: Bool
+    @State private var isPrivate = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(10)) {
@@ -646,8 +835,30 @@ struct RoomComposer: View {
                 ChoiceChip(title: recipientTitle, dotHex: recipientDot, bordered: false,
                            options: recipientOptions, selection: recipients.first) { id in
                     recipients = id.map { [$0] } ?? []
+                    if recipients.isEmpty { isPrivate = false }
                 }
                 .help("Who gets the message. You can also start it with @name or @all.")
+                if recipients.count == 1 {
+                    Button {
+                        isPrivate.toggle()
+                    } label: {
+                        HStack(spacing: theme.z(4)) {
+                            Image(systemName: isPrivate ? "lock.fill" : "lock.open")
+                                .font(theme.font(size: 10.5))
+                            Text(isPrivate ? "Private" : "Shared")
+                                .font(theme.font(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(isPrivate ? theme.accentSecondary : theme.textTertiary)
+                        .padding(.horizontal, theme.z(8))
+                        .frame(height: theme.z(24))
+                        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                            .fill(isPrivate ? theme.accentSecondary.opacity(0.14) : theme.hover))
+                        .overlay(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                            .strokeBorder(isPrivate ? theme.accentSecondary.opacity(0.45) : .clear))
+                    }
+                    .buttonStyle(.plain)
+                    .help(isPrivate ? "Only this agent sees the message" : "Visible to other agents on the room board")
+                }
                 Spacer(minLength: 8)
                 sendButton
             }
@@ -782,13 +993,14 @@ struct RoomComposer: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
         let to = recipients
+        let privateFlag = to.count == 1 && isPrivate
         draft = ""
         // `/goal <condition>`, `/goal stop` and `/goal` are the room's own command.
         if let command = SlashCommands.parse(text), command.name.lowercased() == "goal" {
             Task { await engine.runGoalCommand(command.arguments) }
             return
         }
-        Task { await engine.send(text, to: to) }
+        Task { await engine.send(text, to: to, isPrivate: privateFlag) }
     }
 }
 

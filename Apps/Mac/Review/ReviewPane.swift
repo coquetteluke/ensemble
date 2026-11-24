@@ -90,19 +90,55 @@ struct ReviewPane: View {
                         } else if !model.isGit {
                             notGitNotice
                         }
-                        ReviewFileList(model: model) { file in
+                        ReviewFileList(model: model, onStep: { delta in
+                            jumpFile(delta: delta, proxy: proxy)
+                        }) { file in
+                            model.focusedFileID = file.id
                             model.collapsed.remove(file.id)
                             withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(file.id, anchor: .top) }
                         }
-                        ForEach(model.files) { file in
-                            ReviewFileSection(model: model, file: file)
-                                .id(file.id)
+                        if model.visibleFiles.isEmpty && model.hideReviewed {
+                            VStack(spacing: theme.z(8)) {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .font(theme.font(size: 20))
+                                    .foregroundStyle(theme.accentSecondary)
+                                Text("Every file reviewed")
+                                    .font(theme.font(size: 13, weight: .semibold))
+                                    .foregroundStyle(theme.textPrimary)
+                                Button("Show reviewed files") { model.hideReviewed = false }
+                                    .buttonStyle(SecondaryButtonStyle())
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, theme.z(28))
+                        } else {
+                            ForEach(model.visibleFiles) { file in
+                                ReviewFileSection(model: model, file: file)
+                                    .id(file.id)
+                            }
                         }
                         Color.clear.frame(height: theme.z(12))
                     }
                 }
+                .onKeyPress(characters: CharacterSet(charactersIn: "[]")) { press in
+                    guard model.draft == nil else { return .ignored }
+                    if press.characters == "]" {
+                        jumpFile(delta: 1, proxy: proxy)
+                        return .handled
+                    } else if press.characters == "[" {
+                        jumpFile(delta: -1, proxy: proxy)
+                        return .handled
+                    }
+                    return .ignored
+                }
             }
         }
+    }
+
+    private func jumpFile(delta: Int, proxy: ScrollViewProxy) {
+        guard let nextID = model.adjacentFileID(delta: delta) else { return }
+        model.focusedFileID = nextID
+        model.collapsed.remove(nextID)
+        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(nextID, anchor: .top) }
     }
 
     /// Why git is not running here, and the button that trusts the folder.
@@ -204,6 +240,11 @@ struct ReviewHeader: View {
             Spacer(minLength: theme.z(8))
             if !model.files.isEmpty {
                 ReviewCounts(additions: model.totals.additions, deletions: model.totals.deletions, size: 12)
+                IconButton(model.splitDiff ? "rectangle.split.2x1.fill" : "rectangle.split.2x1",
+                           help: model.splitDiff ? "Switch to unified diff" : "Switch to side-by-side split diff",
+                           size: 24, active: model.splitDiff) {
+                    model.splitDiff.toggle()
+                }
             }
             if model.isLoading && model.result != nil {
                 Spinner(size: 11)
@@ -221,7 +262,7 @@ struct ReviewHeader: View {
     }
 }
 
-/// "Whole session", "Last turn" and, in rooms, each agent.
+/// "Whole session", "Last turn", "Unstaged", "Staged", and in rooms, each agent.
 struct ReviewScopeMenu: View {
     @Bindable var model: ReviewModel
     @Environment(\.theme) private var theme
@@ -234,6 +275,11 @@ struct ReviewScopeMenu: View {
             Menu {
                 Button(wholeTitle) { model.scope = .all }
                 Button("Last turn") { model.scope = .lastTurn }
+                if model.isGit {
+                    Divider()
+                    Button("Unstaged") { model.scope = .unstaged }
+                    Button("Staged") { model.scope = .staged }
+                }
                 if model.target.isRoom {
                     Divider()
                     ForEach(model.target.agents) { agent in
@@ -257,6 +303,8 @@ struct ReviewScopeMenu: View {
         switch model.scope {
         case .all: wholeTitle
         case .lastTurn: "Last turn"
+        case .unstaged: "Unstaged"
+        case .staged: "Staged"
         case .agent(let id): model.target.agent(id)?.name ?? "Agent"
         }
     }

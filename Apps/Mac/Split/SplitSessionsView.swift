@@ -207,7 +207,7 @@ struct SplitPaneView: View {
         }
         .padding(.leading, theme.z(16))
         .padding(.trailing, theme.z(10))
-        .frame(height: 52)
+        .frame(height: 46)
         .background(theme.background)
         .overlay(alignment: .bottom) {
             // The focused pane carries an accent line under its title.

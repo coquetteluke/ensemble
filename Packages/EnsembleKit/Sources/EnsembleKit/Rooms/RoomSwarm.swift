@@ -113,6 +113,9 @@ public enum RoomSwarm {
             if state.assignments.contains(where: { $0.agentID == id }) { return .builder }
             if state.assignments.contains(where: { $0.reviewerID == id }) { return .reviewer }
             return .builder
+        case .compete:
+            if state.compete?.judgeID == id || lead == id { return .judge }
+            return .builder
         }
     }
 
@@ -126,6 +129,10 @@ public enum RoomSwarm {
            [.approved, .merged, .dropped].contains(piece.status), state.phase.isRunActive {
             return .finished
         }
+        if state.runMode == .compete, let attempt = state.compete?.attempts.first(where: { $0.agentID == id }),
+           [.approved, .merged, .dropped].contains(attempt.status), state.phase.isRunActive {
+            return .finished
+        }
         if state.runMode == .roundTable, let rt = state.roundTable, rt.builderID == id, rt.builderDone { return .finished }
         return .standingBy
     }
@@ -137,7 +144,7 @@ public enum RoomSwarm {
         case .reviewStalemate(let author)?: author == id
         case .takeover(let agent)?: agent == id
         case .mergeConflict(let agent, _)?: agent == id
-        case .writePlan?, .judge?, nil: false
+        case .writePlan?, .judge?, .pickWinner?, nil: false
         }
     }
 
@@ -167,6 +174,7 @@ public enum RoomSwarm {
             case .propose(let round): return "Proposing, round \(round)"
             case .build: return "Building the next step"
             case .roundTableReview: return "Reviewing the latest step"
+            case .compare: return "Comparing attempts"
             case .goalCheck: return "Checking the goal"
             }
         }
