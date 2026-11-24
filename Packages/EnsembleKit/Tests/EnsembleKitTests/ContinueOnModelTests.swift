@@ -176,6 +176,25 @@ private final class ContinueFakeEngine: RouterFakeEngine, @unchecked Sendable {
         #expect(openCode.recordedPrompts(for: session.id) == ["Fix the build"])
     }
 
+    @Test func theCurrentModelIsRefusedWithAReason() async throws {
+        let (router, openCode, claude) = makeRouter()
+        let store = SessionStore(engine: router, threadLinksURL: nil)
+        await store.start()
+        defer { store.stopListening() }
+        let session = try await store.newSession(directory: "/tmp/proj", model: gpt, permissionMode: .ask)
+        await store.send("Fix the build", to: session.id)
+        #expect(await store.changeModel(grok, for: session.id) == .stagedForNextMessage(grok))
+
+        await store.continueOnModel(gpt, for: session.id)
+
+        #expect(store.lastError == "This conversation is already on GPT-6")
+        #expect(session.isWorking)
+        #expect(store.stagedModel(for: session.id) == grok)
+        #expect(!openCode.calls.contains("interrupt:\(session.id)"))
+        #expect(openCode.recordedPrompts(for: session.id) == ["Fix the build"])
+        #expect(claude.prompts.withLock { $0.isEmpty })
+    }
+
     @Test func subagentIsRefusedWithAReason() async throws {
         let (router, openCode, claude) = makeRouter()
         let store = SessionStore(engine: router, threadLinksURL: nil)
