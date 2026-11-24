@@ -188,24 +188,20 @@ import Testing
             #expect(shell(command, .acceptEdits) == "ask")
             #expect(shell(command, .ask) == "ask")
         }
-        // Nothing on the allow list is a build, test or task runner; git is there only in read-only forms.
+        // Nothing on the allow list is a build, test or task runner, or git.
         for pattern in PermissionRules.autoAllowedShell {
             let tool = pattern.split(separator: " ").first.map(String.init) ?? ""
-            #expect(["ls", "pwd", "which", "cat", "head", "tail", "wc", "echo", "grep", "rg", "find", "git"].contains(tool), "\(pattern)")
+            #expect(["ls", "pwd", "which", "cat", "head", "tail", "wc", "echo", "grep", "rg", "find"].contains(tool), "\(pattern)")
         }
     }
 
-    /// Read-only git runs in Auto (Luke, 2026-11-24); git with `-c` (config set on the command line) still asks.
-    @Test func autoRunsReadOnlyGitOnly() {
-        for command in Self.gitCommands where !command.contains(" -c ") {
-            #expect(shell(command, .auto) == "allow", "\(command) should run in Auto")
-        }
-        for command in Self.gitCommands where command.contains(" -c ") {
+    /// OpenCode's own Auto rules ask for every git command: its wildcard matching cannot tell read-only git from git
+    /// that writes. Ensemble lets read-only git through itself (`SafetyCheckHardRules.isReadOnlyGit`).
+    @Test func autoAsksForEveryGitCommand() {
+        for command in Self.gitCommands {
             #expect(shell(command, .auto) == "ask", "\(command) should ask in Auto")
         }
-        for command in ["git push", "git commit -m x", "git branch -D x", "git reset --hard", "git diff --output=x"] {
-            #expect(shell(command, .auto) == "ask", "\(command) should ask in Auto")
-        }
+        #expect(!PermissionRules.autoAllowedShell.contains { $0.hasPrefix("git") })
     }
 
     @Test func autoRunsReadOnlyCommands() {

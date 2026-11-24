@@ -6,7 +6,8 @@ import Foundation
 /// What always asks:
 /// - every prompt that is not a shell command or a fetch from this Mac: edits that still prompt in Auto (protected build
 ///   files, dot paths, OpenCode's config shape), `.env` reads, work outside the project, web searches, other tools;
-/// - shell commands that run git (except the read-only forms in `PermissionRules.autoReadOnlyGit`), change system settings, reach other computers, fetch from the internet, erase disks,
+/// - shell commands that run git (except `isReadOnlyGit`: exact read-only subcommands and flags, in the project's own
+///   repository, with no change of folder anywhere in the line), change system settings, reach other computers, fetch from the internet, erase disks,
 ///   stop programs, run as another user, delete folders (`rm -r`), publish packages, install software or packages,
 ///   run downloaded packages (`npx`), pipe into a shell, or run text as a command;
 /// - commands that name anything outside the project folder (`~`, `$HOME`, absolute paths, `..` past the folder, links
@@ -68,13 +69,90 @@ public enum SafetyCheckHardRules {
         // Forms whose result the reader cannot know (ANSI-C quoting, command and process substitution) could become
         // any program, so they ask whatever they hold.
         if let problem = reading.problem { return problem }
+        // Read-only git is let through only where git finds the project's own repository: never after a change of
+        // folder, which could land in a bare repository an agent wrote (its config can run programs).
+        let movesFolder = reading.segments.contains { segment in
+            programIndices(segment).contains { ["cd", "pushd", "popd", "chdir"].contains(programName(segment.words[$0])) }
+        }
+        let gitAllowed = !movesFolder && projectHasOwnRepository(directory)
         for segment in reading.segments {
-            if let reason = segmentReason(segment, directory: directory) { return reason }
+            if let reason = segmentReason(segment, directory: directory, readOnlyGitAllowed: gitAllowed) { return reason }
         }
         return nil
     }
 
-    static func segmentReason(_ segment: ShellSegment, directory: String) -> String? {
+    /// True when `directory` has its own `.git` (folder or worktree file), so git run there uses that repository and
+    /// not one an agent could have written as plain files.
+    static func projectHasOwnRepository(_ directory: String) -> Bool {
+        guard !directory.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: (directory as NSString).appendingPathComponent(".git"))
+    }
+
+    // MARK: Read-only git
+
+    /// Subcommands that only read, each with the words it may take besides the shared read-only flags.
+    static let readOnlyGitSubcommands: Set<String> = [
+        "status", "log", "diff", "show", "rev-list", "rev-parse", "ls-files", "blame", "merge-base", "describe", "shortlog",
+        "branch", "tag", "remote", "worktree", "stash",
+    ]
+
+    /// Flags that only change what is printed. Matched exactly on the unquoted word, so git's abbreviated long options
+    /// (`--outp` for `--output`) and quoted spellings never match.
+    static let readOnlyGitFlags: Set<String> = [
+        "--oneline", "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--graph", "--decorate",
+        "--all", "-p", "--patch", "--no-patch", "--reverse", "--merges", "--no-merges", "--first-parent", "--cached",
+        "--staged", "--short", "-s", "-b", "--branch", "--porcelain", "--abbrev-commit", "--no-color", "--follow",
+        "--left-right", "--count", "--cherry-pick", "--summary", "--no-renames", "-M", "--ignore-all-space", "-w",
+        "--show-toplevel", "--show-prefix", "--abbrev-ref", "--verify", "--is-inside-work-tree", "--symbolic-full-name",
+        "--tags", "--always", "--long", "--others", "--exclude-standard", "--modified", "--deleted", "-o", "-m", "-d",
+        "-v", "-vv", "-a", "-r", "-l", "--list", "--show-current", "--merged", "--no-merged", "--contains", "-n", "-e", "-c",
+        "--",
+    ]
+
+    /// Flags written with a value (`--format=%h`, `-n5`): the value only changes what is printed.
+    static let readOnlyGitValueFlags: [String] = [
+        "--format=", "--pretty=", "--max-count=", "--since=", "--until=", "--after=", "--before=", "--author=",
+        "--grep=", "--date=", "--unified=", "--stat=", "--diff-filter=", "--abbrev=", "--porcelain=", "--untracked-files=",
+        "-n", "-U", "-L",
+    ]
+
+    /// True for a git command that only reads: `words` are the unquoted words after `git`, `raw` the words as written.
+    /// Every word must be plain text (no quotes or backslashes), the subcommand read-only, every flag on the exact lists,
+    /// and branch, tag, remote, worktree and stash only in their listing forms.
+    static func isReadOnlyGit(words: [String], raw: [String]) -> Bool {
+        guard let subcommand = words.first, readOnlyGitSubcommands.contains(subcommand),
+              raw.allSatisfy({ !$0.contains("'") && !$0.contains("\"") && !$0.contains("\\") }) else { return false }
+        let rest = Array(words.dropFirst())
+        let flags = rest.filter { $0.hasPrefix("-") }
+        let positionals = rest.filter { !$0.hasPrefix("-") }
+        for flag in flags {
+            if readOnlyGitFlags.contains(flag) { continue }
+            if flag.count > 1, flag.dropFirst().allSatisfy(\.isNumber) { continue }  // `-20`
+            if readOnlyGitValueFlags.contains(where: { flag.hasPrefix($0) && flag.count > $0.count }) { continue }
+            return false
+        }
+        switch subcommand {
+        case "branch":
+            // A name with no listing flag creates a branch; `-d`, `-m`, `-c` there would delete, move or copy one.
+            if flags.contains(where: { ["-d", "-m", "-c", "-e", "-n"].contains($0) }) { return false }
+            return positionals.isEmpty
+                || flags.contains(where: { ["--merged", "--no-merged", "--contains", "--list", "-l"].contains($0) })
+                || rest.contains(where: { $0.hasPrefix("--merged") || $0.hasPrefix("--no-merged") || $0.hasPrefix("--contains") })
+        case "tag":
+            if flags.contains(where: { ["-d", "-m", "-c", "-e", "-n", "-a", "-s", "-v"].contains($0) }) { return false }
+            return positionals.isEmpty || flags.contains(where: { ["-l", "--list"].contains($0) })
+        case "remote":
+            return positionals.isEmpty && flags.allSatisfy { $0 == "-v" }
+        case "worktree", "stash":
+            return positionals == ["list"]
+        default:
+            // `-d`, `-m`, `-c`, `-e`, `-n` are read-only only as listing flags of branch and tag above, or as print flags
+            // of log and diff (`-m` merges, `-c` combined diff, `-n` count); none of these subcommands writes with them.
+            return true
+        }
+    }
+
+    static func segmentReason(_ segment: ShellSegment, directory: String, readOnlyGitAllowed: Bool = false) -> String? {
         let words = segment.words
         let programs = programIndices(segment)
         for raw in segment.raw where isAssignment(raw) {
@@ -95,9 +173,9 @@ public enum SafetyCheckHardRules {
             let original = Array(words[(index + 1)...])
             let rest = original.map { $0.lowercased() }
             if let reason = PermissionRules.safetyCheckAskPrograms[program],
-               !(program == "git" && index == programs.first && segment.raw[index] == "git"
+               !(program == "git" && readOnlyGitAllowed && index == programs.first && segment.raw[index] == "git"
                  && !segment.raw[..<index].contains(where: isAssignment)
-                 && PermissionRules.isAutoReadOnlyGit((["git"] + segment.raw[(index + 1)...]).joined(separator: " "))) {
+                 && isReadOnlyGit(words: Array(words[(index + 1)...]), raw: Array(segment.raw[(index + 1)...]))) {
                 return reason
             }
             for (prefix, reason) in PermissionRules.safetyCheckAskProgramPrefixes where program.hasPrefix(prefix) { return reason }
@@ -301,7 +379,8 @@ public enum SafetyCheckHardRules {
 
     static func isRoutine(program: String, arguments: [String]) -> Bool {
         if routineAnyArguments.contains(program) { return true }
-        if program == "git" { return PermissionRules.isAutoReadOnlyGit((["git"] + arguments).joined(separator: " ")) }
+        // Only reached for git that `segmentReason` already let through as read-only.
+        if program == "git" { return isReadOnlyGit(words: arguments, raw: arguments) }
         let firstPlain = arguments.first { !$0.hasPrefix("-") }
         if let allowed = routineSubcommands[program] {
             guard let subcommand = firstPlain, allowed.contains(subcommand) else { return false }
