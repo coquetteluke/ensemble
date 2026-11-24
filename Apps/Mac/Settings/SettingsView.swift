@@ -2,58 +2,18 @@ import AppKit
 import SwiftUI
 import EnsembleKit
 
-/// Settings window: General, Accounts (subscriptions, sign-ins and API keys), Alerts, Models, Engine, Power, GitHub,
-/// Customizations.
+/// The Settings page in a window of its own. The main window shows `SettingsPage` in its centre instead; this stays
+/// for anything that still opens Settings as a window. Back and Esc close the window.
 struct SettingsView: View {
     let store: SessionStore
     @AppStorage(Zoom.storageKey) private var zoom = 1.0
 
     var body: some View {
-        SettingsTabs(store: store)
+        SettingsPage(store: store, onClose: { NSApp.keyWindow?.performClose(nil) })
+            .frame(minWidth: 760, minHeight: 520)
             .ensembleTheme()
             .environment(\.zoom, CGFloat(Zoom.clamped(zoom)))
     }
-}
-
-private struct SettingsTabs: View {
-    let store: SessionStore
-    @Environment(\.theme) private var theme
-    /// The selected tab, kept so other screens can open Settings on a tab (`CustomizationsFocus.show`).
-    @AppStorage(CustomizationsFocus.tabKey) private var tab = "general"
-
-    var body: some View {
-        TabView(selection: $tab) {
-            Tab("General", systemImage: "gearshape", value: "general") {
-                GeneralSettingsView(store: store)
-            }
-            Tab("Accounts", systemImage: "person.crop.circle", value: "accounts") {
-                AccountsSettingsView(store: store)
-            }
-            Tab("Alerts", systemImage: "bell.badge", value: "alerts") {
-                AttentionSettingsTab()
-            }
-            Tab("Models", systemImage: "cpu", value: "models") {
-                ModelsSettingsView(store: store)
-            }
-            Tab("Engine", systemImage: "server.rack", value: "engine") {
-                EngineSettingsView(store: store)
-            }
-            Tab("Power", systemImage: "cup.and.saucer", value: "power") {
-                PowerSettingsTab()
-            }
-            Tab("GitHub", systemImage: "arrow.triangle.pull", value: "github") {
-                GitHubSettingsTab()
-            }
-            Tab("Customizations", systemImage: "puzzlepiece.extension", value: CustomizationsFocus.tabValue) {
-                CustomizationsSettingsTab(store: store)
-            }
-        }
-        // The Customizations tab compares three engines side by side, so it gets a wider window.
-        .frame(width: theme.z(isWide ? 960 : 640), height: theme.z(isWide ? 660 : 560))
-        .background(theme.background)
-    }
-
-    private var isWide: Bool { tab == CustomizationsFocus.tabValue }
 }
 
 /// Default model for new sessions.
@@ -65,13 +25,7 @@ struct ModelsSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Default model", selection: $defaultModel) {
-                    Text("First available").tag("")
-                    ForEach(store.models) { model in
-                        Text("\(model.name)  (\(model.providerName))").tag(model.ref.description)
-                            .disabled(!model.available)
-                    }
-                }
+                SettingsPicker("Default model", selection: $defaultModel, options: modelOptions, menuWidth: 340)
             } footer: {
                 Text("Used for new sessions. Models without an account are disabled until you add one under Accounts.")
                     .font(theme.font(size: 11.5))
@@ -79,9 +33,9 @@ struct ModelsSettingsView: View {
             }
             Section("Available models") {
                 ForEach(store.models) { model in
-                    HStack {
+                    HStack(spacing: theme.z(10)) {
                         Text(model.name)
-                        Spacer()
+                        Spacer(minLength: theme.z(12))
                         Text(model.ref.description)
                             .font(theme.font(size: 11.5, design: .monospaced))
                             .foregroundStyle(theme.textTertiary)
@@ -90,33 +44,45 @@ struct ModelsSettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .settingsControls()
         .zoomedForm()
         .onChange(of: defaultModel) {
             store.defaultModel = ModelRef(string: defaultModel)
         }
     }
+
+    private var modelOptions: [SettingsOption<String>] {
+        var options = [SettingsOption(value: "", title: "First available")]
+        options += store.models.map { model in
+            SettingsOption(value: model.ref.description, title: model.name,
+                           detail: model.available ? model.providerName : "\(model.providerName), no account",
+                           disabled: !model.available)
+        }
+        return options
+    }
 }
 
-/// Appearance and default permission mode.
 /// Folders whose own agent settings, hooks and MCP servers may load (see `WorkspaceTrust`).
 struct TrustedFoldersSection: View {
     private let trust = WorkspaceTrust.shared
+    @Environment(\.theme) private var theme
     @State private var error: String?
 
     var body: some View {
         Section {
             ForEach(trust.folders + trust.onlyThisFolder, id: \.self) { folder in
-                HStack(spacing: 8) {
+                HStack(spacing: theme.z(8)) {
                     Image(systemName: "folder")
-                        .foregroundStyle(.secondary)
+                        .font(theme.font(size: 12))
+                        .foregroundStyle(theme.textSecondary)
                     Text(Self.display(folder))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(folder)
                     if trust.onlyThisFolder.contains(folder) {
                         Text("Only this folder")
-                            .foregroundStyle(.secondary)
+                            .font(theme.font(size: 11.5))
+                            .foregroundStyle(theme.textTertiary)
                     }
                     Spacer(minLength: 0)
                     Button("Remove") { run { try trust.revoke(folder) } }
@@ -124,7 +90,9 @@ struct TrustedFoldersSection: View {
             }
             Button("Add Folder\u{2026}", action: addFolder)
             if let error {
-                Text(error).foregroundStyle(.red)
+                Text(error)
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(theme.danger)
             }
         } header: {
             Text("Trusted folders")
@@ -161,6 +129,7 @@ struct TrustedFoldersSection: View {
     }
 }
 
+/// Appearance, palette, default permission mode, the safety check, trusted folders and worktrees.
 struct GeneralSettingsView: View {
     let store: SessionStore
     @AppStorage("appearance") private var appearance = AppearanceSetting.dark.rawValue
@@ -173,15 +142,11 @@ struct GeneralSettingsView: View {
     var body: some View {
         Form {
             Section("Look") {
-                Picker("Appearance", selection: $appearance) {
-                    ForEach(AppearanceSetting.allCases) { setting in
-                        Text(setting.label).tag(setting.rawValue)
-                    }
-                }
-                VStack(alignment: .leading, spacing: theme.z(8)) {
+                SettingsPicker("Appearance", selection: $appearance, options: AppearanceSetting.allCases.map {
+                    SettingsOption(value: $0.rawValue, title: $0.label, symbol: Self.symbol(for: $0))
+                }, menuWidth: 220)
+                VStack(alignment: .leading, spacing: theme.z(10)) {
                     Text("Palette")
-                        .font(theme.font(size: 12.5))
-                        .foregroundStyle(theme.textSecondary)
                     HStack(spacing: theme.z(8)) {
                         ForEach(ThemePreset.allCases) { preset in
                             ThemeSwatchCard(preset: preset, selected: selectedPreset == preset) {
@@ -190,21 +155,30 @@ struct GeneralSettingsView: View {
                         }
                     }
                 }
-                .padding(.vertical, theme.z(2))
+                .padding(.vertical, theme.z(4))
             }
-            Picker("Permission mode for new sessions", selection: $defaultMode) {
-                ForEach(PermissionMode.allCases, id: \.self) { mode in
-                    Text(mode.label).tag(mode.rawValue)
-                }
+            Section("New sessions") {
+                SettingsPicker("Permission mode", selection: $defaultMode, options: PermissionMode.allCases.map { mode in
+                    SettingsOption(value: mode.rawValue, title: mode.label, detail: mode.summary, symbol: mode.symbolName,
+                                   tint: mode.isDangerous ? theme.danger : nil)
+                })
             }
             SafetyCheckSettingsSection(store: store)
             TrustedFoldersSection()
             WorktreesSettingsSection(store: store)
         }
-        .formStyle(.grouped)
+        .settingsControls()
         .zoomedForm()
         .onChange(of: defaultMode) {
             store.defaultPermissionMode = PermissionMode(rawValue: defaultMode) ?? .auto
+        }
+    }
+
+    private static func symbol(for setting: AppearanceSetting) -> String {
+        switch setting {
+        case .dark: "moon"
+        case .light: "sun.max"
+        case .system: "circle.lefthalf.filled"
         }
     }
 }
@@ -278,7 +252,7 @@ struct EngineSettingsView: View {
                     .foregroundStyle(theme.textTertiary)
             }
         }
-        .formStyle(.grouped)
+        .settingsControls()
         .zoomedForm()
     }
 }

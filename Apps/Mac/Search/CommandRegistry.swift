@@ -379,7 +379,7 @@ struct CommandContext {
     let window: WindowState
     let search: SearchCenter
     var openWindow: OpenWindowAction?
-    var openSettings: OpenSettingsAction?
+    var openSettings: (@MainActor () -> Void)?
 }
 
 /// A command ready to run, as the palette lists it.

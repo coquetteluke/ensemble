@@ -14,7 +14,6 @@ struct SidebarView: View {
     /// Snapshots pass a fixed grouping; the app uses the saved choice.
     var groupingOverride: SidebarGrouping?
     @Environment(\.theme) private var theme
-    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @Environment(\.isSnapshot) private var isSnapshot
     /// Snapshots inject their own; the app uses `AttentionCenter.shared`.
@@ -240,7 +239,7 @@ struct SidebarView: View {
             let selectedID = store.selected.map { $0.info.parentID ?? $0.id }
             let colors = (store.sessionAgentIDs[session.id] ?? []).compactMap { store.agents[$0] }.map { Color(hexString: $0.colorHex) }
             SessionRow(session: session,
-                       selected: window.route == .session && selectedID == session.id,
+                       selected: window.route == .session && !window.showNewSession && selectedID == session.id,
                        status: entry.status,
                        needsYou: prompts,
                        folder: showsFolder ? Format.folderName(session.directory) : nil,
@@ -253,6 +252,8 @@ struct SidebarView: View {
                 }
             }
             .contextMenu { rowMenu(session, entry: entry) }
+            // Drag onto the conversation to open it beside what is on screen (split view).
+            .onDrag { SessionDrag.provider(for: session.id) }
         }
     }
 
@@ -294,7 +295,7 @@ struct SidebarView: View {
     private var footer: some View {
         HStack(spacing: theme.z(4)) {
             Button {
-                openSettings()
+                if window.route == .settings { window.closeSettings() } else { window.openSettings() }
             } label: {
                 HStack(spacing: theme.z(7)) {
                     Image(systemName: "gearshape")
@@ -308,6 +309,7 @@ struct SidebarView: View {
                 .frame(height: theme.z(28))
             }
             .buttonStyle(RowButtonStyle())
+            .fixedSize()
             .help("Settings (Command-,)")
 
             if let search {
@@ -318,21 +320,32 @@ struct SidebarView: View {
 
             Spacer(minLength: theme.z(4))
 
-            HStack(spacing: theme.z(5)) {
-                StatusDot(engineColor, size: 6)
-                Text(engineLabel)
-                    .font(theme.font(size: 11, weight: .medium))
-                    .foregroundStyle(theme.textSecondary)
-                    .lineLimit(1)
+            // Settings never gets cut; the engine pill drops its words before it would be.
+            ViewThatFits(in: .horizontal) {
+                enginePill(showsLabel: true)
+                enginePill(showsLabel: false)
             }
-            .padding(.horizontal, theme.z(8))
-            .frame(height: theme.z(22))
-            .background(Capsule().fill(theme.elevated.opacity(theme.isDark ? 0.85 : 0.9)))
-            .overlay(Capsule().strokeBorder(theme.border.opacity(0.6)))
             .help(store.isPreview ? "Using built-in sample data. No engine is connected." : "OpenCode engine")
         }
         .padding(.horizontal, theme.z(8))
         .padding(.vertical, theme.z(8))
+    }
+
+    private func enginePill(showsLabel: Bool) -> some View {
+        HStack(spacing: theme.z(5)) {
+            StatusDot(engineColor, size: 6)
+            if showsLabel {
+                Text(engineLabel)
+                    .font(theme.font(size: 11, weight: .medium))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, theme.z(showsLabel ? 8 : 7))
+        .frame(height: theme.z(22))
+        .background(Capsule().fill(theme.elevated.opacity(theme.isDark ? 0.85 : 0.9)))
+        .overlay(Capsule().strokeBorder(theme.border.opacity(0.6)))
     }
 
     private var engineLabel: String {

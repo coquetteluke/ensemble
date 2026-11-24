@@ -68,7 +68,6 @@ private struct OverlayKeyMonitor: View {
     let store: SessionStore
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
     @State private var monitor: Any?
 
     var body: some View {
@@ -132,7 +131,7 @@ private struct OverlayKeyMonitor: View {
     }
 
     private var context: CommandContext {
-        CommandContext(store: store, window: window, search: search, openWindow: openWindow, openSettings: openSettings)
+        CommandContext(store: store, window: window, search: search, openWindow: openWindow, openSettings: { window.openSettings() })
     }
 
     private func runPaletteSelection() {

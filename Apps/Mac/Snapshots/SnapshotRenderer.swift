@@ -252,6 +252,16 @@ enum SnapshotRenderer {
             }
         }
 
+        // Settings as a page in the window.
+        let settingsWindow = WindowState()
+        settingsWindow.showSidebar = true
+        settingsWindow.showContextPanel = true
+        settingsWindow.openSettings()
+        save("main-window-settings-dark", width: 1440, height: 900) {
+            MainView(store: store, window: settingsWindow, rooms: roomSeed.controller, remoteControlOverride: true,
+                     zoomOverride: zoom)
+        }
+
         // The review pane in the window's right-hand pane, for a session and for a room.
         let reviewWindow = WindowState()
         reviewWindow.showSidebar = true
@@ -298,6 +308,7 @@ enum SnapshotRenderer {
         written += ModelPickerSnapshots.render(to: outputDirectory, zoom: zoom)
         written += ConstellationSnapshots.render(to: outputDirectory, zoom: zoom)
         written += PlanUsageSnapshots.render(to: outputDirectory, zoom: zoom)
+        written += SettingsSnapshots.render(to: outputDirectory, zoom: zoom)
 
         print("Rendered \(written.count) snapshots:")
         for path in written { print(path) }

@@ -38,7 +38,7 @@ enum AttentionSettings {
     }
 }
 
-/// Alerts settings for a grouped `Form`: notifications, sounds, menu bar icon and Dock badge.
+/// Alerts settings for a settings `Form`: notifications, sounds, menu bar icon and Dock badge.
 struct AttentionSettingsSection: View {
     @AppStorage(AttentionSettings.Key.notifications) private var notifications = AttentionSettings.Default.notifications
     @AppStorage(AttentionSettings.Key.needsYouSound) private var needsYouSound = AttentionSettings.Default.needsYouSound
@@ -87,13 +87,14 @@ struct AttentionSettingsSection: View {
     }
 }
 
-/// `AttentionSettingsSection` in its own grouped form, for a Settings tab.
+/// `AttentionSettingsSection` and phone alerts in one settings form, for the Settings page.
 struct AttentionSettingsTab: View {
     var body: some View {
         Form {
             AttentionSettingsSection()
             NtfyAlertsSection()
         }
-        .formStyle(.grouped)
+        .settingsControls()
+        .zoomedForm()
     }
 }

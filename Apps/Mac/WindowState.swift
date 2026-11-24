@@ -10,6 +10,8 @@ enum Route: Hashable {
     case usage
     /// The room `RoomsController.selectedRoomID` names.
     case room
+    /// Settings, as a page in the window (`SettingsPage`).
+    case settings
 }
 
 /// What the right-hand pane shows while it is open.
@@ -24,6 +26,17 @@ enum SidePane: Hashable {
     case browser
     /// Terminal tabs in the session's (or room's) folder (`TerminalPane`).
     case terminal
+
+    /// Name under which a width the user dragged to is saved (all files share one width).
+    var widthKey: String {
+        switch self {
+        case .context: "context"
+        case .file: "file"
+        case .review: "review"
+        case .browser: "browser"
+        case .terminal: "terminal"
+        }
+    }
 
     /// Width before zoom.
     var width: CGFloat {
@@ -316,6 +329,23 @@ final class WindowState {
         }
     }
 
+    /// Where Settings' Back returns to.
+    @ObservationIgnored private var routeBeforeSettings: Route = .session
+
+    /// Shows Settings in the centre of the window.
+    func openSettings() {
+        if let host { return host.openSettings() }
+        if route != .settings { routeBeforeSettings = route }
+        route = .settings
+    }
+
+    /// Leaves Settings for the screen it was opened from.
+    func closeSettings() {
+        if let host { return host.closeSettings() }
+        guard route == .settings else { return }
+        route = routeBeforeSettings == .settings ? .session : routeBeforeSettings
+    }
+
     /// Opens the new session page in the centre of the window (not a sheet), with `directory` preselected.
     func beginNewSession(in directory: String? = nil) {
         if let host { return host.beginNewSession(in: directory) }
@@ -572,6 +602,43 @@ final class WindowState {
             updateSplit { $0.start(current.id, beside: sessionID) }
         }
         store.select(sessionID)
+        composerFocusToken &+= 1
+    }
+
+    /// A session dragged from the sidebar onto the centre, over pane `paneIndex` (0 when there is no split), on its
+    /// right half when `after`. Starts or grows the split (up to four panes); with four open it replaces that pane.
+    func dropSession(_ sessionID: String, paneIndex: Int, after: Bool, store: SessionStore) {
+        if let host { return host.dropSession(sessionID, paneIndex: paneIndex, after: after, store: store) }
+        guard store.session(sessionID) != nil else { return }
+        showNewSession = false
+        route = .session
+        if let pane = split.pane(showing: sessionID) {
+            focusPane(pane.id, store: store)
+            return
+        }
+        if split.isActive {
+            let index = min(max(paneIndex, 0), split.panes.count - 1)
+            if split.isFull {
+                show(sessionID, inPane: split.panes[index].id, store: store)
+                return
+            }
+            updateSplit { $0.insert(sessionID, at: after ? index + 1 : index) }
+        } else {
+            guard let current = store.selected, current.id != sessionID else {
+                open(sessionID, store: store)
+                return
+            }
+            updateSplit { layout in
+                if after {
+                    layout.start(current.id, beside: sessionID)
+                } else {
+                    layout.start(sessionID, beside: current.id)
+                    if let pane = layout.pane(showing: sessionID) { layout.focus(pane.id) }
+                }
+            }
+        }
+        store.select(sessionID)
+        registerTab(.session(sessionID))
         composerFocusToken &+= 1
     }
 

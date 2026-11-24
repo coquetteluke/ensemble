@@ -17,8 +17,12 @@ struct MainView: View {
     @AppStorage(Zoom.storageKey) private var zoom = 1.0
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @Environment(\.openSettings) private var openSettings
     @State private var isFullScreen = false
+    /// Widths the user dragged the sidebar and the right-hand pane to (before zoom); the pane's per kind of pane.
+    @AppStorage("sidebarWidth") private var storedSidebarWidth = Double(MainView.sidebarWidth)
+    @AppStorage("sidePaneWidths") private var storedPaneWidths = ""
+    @State private var sidebarDragStart: CGFloat?
+    @State private var paneDragStart: CGFloat?
 
     static let sidebarWidth: CGFloat = 260
     static let panelWidth: CGFloat = 303
@@ -54,7 +58,7 @@ struct MainView: View {
             HStack(spacing: inset) {
                 if window.showSidebar {
                     SidebarView(store: store, window: window, rooms: rooms, search: search)
-                        .frame(width: theme.z(Self.sidebarWidth))
+                        .frame(width: theme.z(currentSidebarWidth))
                         .transition(.move(edge: .leading))
                 }
                 CenterColumn(store: store, window: window, rooms: rooms)
@@ -66,6 +70,12 @@ struct MainView: View {
                             .strokeBorder(theme.border.opacity(theme.isDark ? 0.65 : 0.85), lineWidth: 1)
                     )
                     .shadow(color: .black.opacity(theme.isDark ? 0.30 : 0.05), radius: theme.z(10), y: theme.z(2))
+                    .overlay(alignment: .leading) {
+                        if window.showSidebar && !isSnapshot { sidebarHandle(inset: inset) }
+                    }
+                    .overlay(alignment: .trailing) {
+                        if showsSidePane && !isSnapshot { sidePaneHandle(inset: inset, windowWidth: proxy.size.width) }
+                    }
                     .padding(.vertical, inset)
                     .padding(.leading, window.showSidebar ? 0 : inset)
                     .padding(.trailing, showsSidePane ? 0 : inset)
@@ -107,7 +117,7 @@ struct MainView: View {
             if !isSnapshot {
                 WindowTopBar(store: store, window: window, rooms: rooms, isFullScreen: isFullScreen) {
                     CustomizationsFocus.shared.show(folder: currentFolder)
-                    openSettings()
+                    window.openSettings()
                 }
                 .ignoresSafeArea()
             }
@@ -220,11 +230,75 @@ struct MainView: View {
     /// The pane's own width, narrowed (down to the context panel's width) so the centre keeps
     /// `centreMinWidth` when the window is small or zoomed in.
     private func sidePaneWidth(windowWidth: CGFloat) -> CGFloat {
-        let wanted = theme.z(window.sidePane.width)
-        let sidebar = window.showSidebar ? theme.z(Self.sidebarWidth) : 0
+        let wanted = theme.z(savedPaneWidth(window.sidePane) ?? window.sidePane.width)
+        let sidebar = window.showSidebar ? theme.z(currentSidebarWidth) : 0
         let chromeMargins = theme.z(18)
         let room = windowWidth - sidebar - chromeMargins - theme.z(Self.centreMinWidth)
-        return max(theme.z(Self.panelWidth), min(wanted, room))
+        return max(theme.z(Self.sidePaneMinWidth), min(wanted, room))
+    }
+
+    // MARK: Resizing the sidebar and the right-hand pane
+
+    static let sidebarWidthRange: ClosedRange<CGFloat> = 200...440
+    static let sidePaneMinWidth: CGFloat = 260
+
+    private var currentSidebarWidth: CGFloat {
+        if isSnapshot { return Self.sidebarWidth }
+        return min(max(CGFloat(storedSidebarWidth), Self.sidebarWidthRange.lowerBound), Self.sidebarWidthRange.upperBound)
+    }
+
+    private func savedPaneWidth(_ pane: SidePane) -> CGFloat? {
+        guard !isSnapshot else { return nil }
+        let pairs = storedPaneWidths.split(separator: ";").map { $0.split(separator: "=") }
+        guard let pair = pairs.first(where: { $0.count == 2 && $0[0] == pane.widthKey }), let value = Double(pair[1]) else { return nil }
+        return CGFloat(value)
+    }
+
+    private func savePaneWidth(_ width: CGFloat, for pane: SidePane) {
+        var pairs = storedPaneWidths.split(separator: ";").map(String.init).filter { !$0.hasPrefix(pane.widthKey + "=") }
+        pairs.append("\(pane.widthKey)=\(Int(width.rounded()))")
+        storedPaneWidths = pairs.joined(separator: ";")
+    }
+
+    /// The gap between the sidebar and the centre: drag to resize the sidebar, double-click for its usual width.
+    private func sidebarHandle(inset: CGFloat) -> some View {
+        ResizeHandle(width: theme.z(10))
+            .offset(x: -(inset / 2) - theme.z(5))
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = sidebarDragStart ?? currentSidebarWidth
+                        if sidebarDragStart == nil { sidebarDragStart = start }
+                        let wanted = start + value.translation.width / max(theme.scale, 0.1)
+                        storedSidebarWidth = Double(min(max(wanted, Self.sidebarWidthRange.lowerBound), Self.sidebarWidthRange.upperBound))
+                    }
+                    .onEnded { _ in sidebarDragStart = nil }
+            )
+            .onTapGesture(count: 2) { storedSidebarWidth = Double(Self.sidebarWidth) }
+            .help("Drag to resize the sidebar. Double-click for its usual width.")
+    }
+
+    /// The gap between the centre and the right-hand pane: drag to resize the pane, double-click for its usual width.
+    private func sidePaneHandle(inset: CGFloat, windowWidth: CGFloat) -> some View {
+        ResizeHandle(width: theme.z(10))
+            .offset(x: (inset / 2) + theme.z(5))
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let pane = window.sidePane
+                        let start = paneDragStart ?? (sidePaneWidth(windowWidth: windowWidth) / max(theme.scale, 0.1))
+                        if paneDragStart == nil { paneDragStart = start }
+                        let wanted = start - value.translation.width / max(theme.scale, 0.1)
+                        savePaneWidth(max(wanted, Self.sidePaneMinWidth), for: pane)
+                    }
+                    .onEnded { _ in
+                        // Keep what the window could actually show, so the next drag starts from the edge on screen.
+                        savePaneWidth(sidePaneWidth(windowWidth: windowWidth) / max(theme.scale, 0.1), for: window.sidePane)
+                        paneDragStart = nil
+                    }
+            )
+            .onTapGesture(count: 2) { savePaneWidth(window.sidePane.width, for: window.sidePane) }
+            .help("Drag to resize this pane. Double-click for its usual width.")
     }
 
     private var windowTitle: String {
@@ -303,7 +377,9 @@ struct CenterColumn: View {
                 trailingInset: (window.route == .room || !window.showContextPanel) ? MainView.toolbarButtonsWidth : 0
             )
             // A room draws its own header (title, mode, phase, Pause, Stop, Take over); split panes draw one each.
-            if window.route != .room && (!showsSplit || window.showNewSession) { CenterHeader(store: store, window: window) }
+            if window.route != .room && window.route != .settings && (!showsSplit || window.showNewSession) {
+                CenterHeader(store: store, window: window)
+            }
             if !isSnapshot {
                 AttentionStripView(store: store, window: window, rooms: rooms)
             }
@@ -313,8 +389,10 @@ struct CenterColumn: View {
                     NewSessionPage(store: store, window: window)
                 } else if showsSplit {
                     SplitSessionsView(store: store, window: window)
+                        .modifier(SessionDropTarget(store: store, window: window))
                 } else if let session = store.selected {
                     ConversationView(store: store, session: session, window: window)
+                        .modifier(SessionDropTarget(store: store, window: window))
                 } else {
                     EmptySessionView(store: store, window: window, rooms: rooms)
                 }
@@ -324,6 +402,9 @@ struct CenterColumn: View {
                 ScheduledView(store: store, window: window)
             case .usage:
                 UsageScreen(store: store)
+            case .settings:
+                SettingsPage(store: store, onClose: { window.closeSettings() },
+                             leadingInset: window.showSidebar ? 0 : 110)
             case .room:
                 if let rooms, let engine = rooms.selectedEngine {
                     RoomView(controller: rooms, engine: engine,
@@ -544,7 +625,7 @@ struct CenterHeader: View {
                         .foregroundStyle(theme.accent)
                     Text("Usage").font(theme.font(size: 13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
                 }
-            case .room:
+            case .room, .settings:
                 EmptyView()
             }
             Spacer(minLength: theme.z(40))
@@ -748,5 +829,18 @@ struct SnapshotWindowChrome: View {
             .padding(.trailing, 20)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// An invisible strip with the column-resize pointer; the caller adds the drag.
+struct ResizeHandle: View {
+    let width: CGFloat
+
+    var body: some View {
+        Color.clear
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .pointerStyle(.columnResize)
     }
 }

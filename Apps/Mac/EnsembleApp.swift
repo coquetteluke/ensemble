@@ -203,20 +203,6 @@ struct EnsembleApp: App {
             .preferredColorScheme(colorScheme)
         }
         .defaultSize(width: 520, height: 600)
-
-        Settings {
-            Group {
-                if let store = app.store {
-                    SettingsView(store: store)
-                } else {
-                    EngineStatusView(status: app.status, retry: app.retry)
-                        .frame(width: 520, height: 320)
-                }
-            }
-            .ensembleTheme()
-            .preferredColorScheme(colorScheme)
-            .environment(power)
-        }
     }
 }
 
@@ -265,6 +251,13 @@ struct EnsembleCommands: Commands {
     var body: some Commands {
         // Nothing to print; this also frees Shift-Command-P (Page Setup) for the command palette.
         CommandGroup(replacing: .printItem) {}
+
+        // Settings is a page in the main window, not a separate window.
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings...") { window.openSettings() }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(app.store == nil)
+        }
 
         CommandGroup(replacing: .newItem) {
             Button("New Session") { window.beginNewSession() }

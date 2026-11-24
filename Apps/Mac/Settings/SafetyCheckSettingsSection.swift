@@ -28,16 +28,8 @@ struct SafetyCheckSettingsSection: View {
                 get: { check.isOn },
                 set: { enabledSetting = $0 ? "on" : "off" }
             ))
-            Picker("Model", selection: $modelSetting) {
-                Text("Same provider as each session").tag("")
-                ForEach(check.models) { model in
-                    Text(Self.label(model)).tag(model.ref.description)
-                }
-                if !modelSetting.isEmpty, !check.models.contains(where: { $0.ref.description == modelSetting }) {
-                    Text("\(modelSetting) (not available, each session's provider is used)").tag(modelSetting)
-                }
-            }
-            .disabled(!check.isOn)
+            SettingsPicker("Model", selection: $modelSetting, options: modelOptions(check.models), menuWidth: 380)
+                .disabled(!check.isOn)
             Toggle("Also check commands in Accept edits", isOn: $checkAcceptEdits)
                 .disabled(!check.isOn)
         } header: {
@@ -61,6 +53,16 @@ struct SafetyCheckSettingsSection: View {
         .onChange(of: enabledSetting) { apply() }
         .onChange(of: modelSetting) { apply() }
         .onChange(of: checkAcceptEdits) { apply() }
+    }
+
+    /// "Same provider as each session", each model the check can use, and the saved model when it is no longer offered.
+    private func modelOptions(_ models: [SafetyCheckModel]) -> [SettingsOption<String>] {
+        var options = [SettingsOption(value: "", title: "Same provider as each session")]
+        options += models.map { SettingsOption(value: $0.ref.description, title: Self.label($0)) }
+        if !modelSetting.isEmpty, !models.contains(where: { $0.ref.description == modelSetting }) {
+            options.append(SettingsOption(value: modelSetting, title: "\(modelSetting) (not available, each session's provider is used)"))
+        }
+        return options
     }
 
     /// Copies the saved choices into the store.

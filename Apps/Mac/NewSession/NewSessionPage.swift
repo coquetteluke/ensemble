@@ -18,6 +18,11 @@ struct NewSessionPage: View {
     @State private var inWorktree = false
     @State private var creating = false
     @State private var error: String?
+    @State private var showFolderMenu = false
+    @State private var showModelMenu = false
+    @State private var showModeMenu = false
+    @State private var worktreeHover = false
+    @State private var modelBilling: [String: ModelBilling]?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,6 +62,10 @@ struct NewSessionPage: View {
             guard !directory.isEmpty else { return }
             await store.checkWorktreeAvailability(directory)
         }
+        .task(id: store.models.count) {
+            guard !isSnapshot, let billing = store.engine as? any EngineModelBilling else { return }
+            modelBilling = try? await billing.modelBilling()
+        }
         .onAppear(perform: loadDefaults)
         .onChange(of: window.newSessionToken) { loadDefaults() }
     }
@@ -64,8 +73,8 @@ struct NewSessionPage: View {
     // MARK: Message box
 
     private var messageBox: some View {
-        HStack(alignment: .bottom, spacing: theme.z(10)) {
-            ZStack(alignment: .topLeading) {
+        HStack(alignment: .center, spacing: theme.z(10)) {
+            ZStack(alignment: .leading) {
                 if text.isEmpty {
                     Text("Describe a task or ask a question")
                         .font(theme.font(size: 14))
@@ -89,6 +98,7 @@ struct NewSessionPage: View {
                 .frame(height: min(max(textHeight, theme.z(22)), theme.z(220)))
                 }
             }
+            .frame(minHeight: theme.z(28))
             Button(action: create) {
                 Image(systemName: creating ? "ellipsis" : "arrow.up")
                     .font(theme.font(size: 13, weight: .semibold))
@@ -100,8 +110,9 @@ struct NewSessionPage: View {
             .disabled(!canSend)
             .help("Start the session and send (Return)")
         }
-        .padding(.horizontal, theme.z(16))
-        .padding(.vertical, theme.z(12))
+        .padding(.leading, theme.z(16))
+        .padding(.trailing, theme.z(10))
+        .padding(.vertical, theme.z(10))
         .background(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).fill(theme.elevated))
         .overlay(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).strokeBorder(theme.border))
         .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(10), y: theme.z(3))
@@ -110,40 +121,33 @@ struct NewSessionPage: View {
     // MARK: Folder, copy, model, mode
 
     private var optionsRow: some View {
-        HStack(spacing: theme.z(14)) {
+        HStack(spacing: theme.z(2)) {
             folderMenu
             if showsWorktreeOption { worktreeBox }
             Spacer(minLength: theme.z(8))
             modelMenu
             modeMenu
         }
-        .padding(.horizontal, theme.z(6))
+        .padding(.horizontal, theme.z(2))
     }
 
     private var folderMenu: some View {
-        Menu {
-            ForEach(recentFolders.prefix(12), id: \.self) { folder in
-                Button {
-                    directory = folder
-                } label: {
-                    if folder == directory {
-                        Label(Format.folderName(folder), systemImage: "checkmark")
-                    } else {
-                        Text(Format.folderName(folder))
-                    }
-                }
-                .help(Format.abbreviatedPath(folder))
-            }
-            if !recentFolders.isEmpty { Divider() }
-            Button("Choose Folder...", action: chooseFolder)
-        } label: {
-            optionLabel(symbol: "folder", title: directory.isEmpty ? "Choose folder" : Format.folderName(directory), chevron: true)
+        ComposerChip(symbol: "folder", title: directory.isEmpty ? "Choose folder" : Format.folderName(directory), tint: nil,
+                     maxTitleWidth: theme.z(220)) {
+            showFolderMenu.toggle()
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help(directory.isEmpty ? "Folder the session works in" : Format.abbreviatedPath(directory))
+        .popover(isPresented: $showFolderMenu, arrowEdge: .bottom) {
+            FolderMenuContent(folders: Array(recentFolders.prefix(12)), current: directory) { folder in
+                showFolderMenu = false
+                directory = folder
+            } onChoose: {
+                showFolderMenu = false
+                chooseFolder()
+            }
+            .ensembleTheme()
+        }
     }
 
     private var worktreeBox: some View {
@@ -152,85 +156,62 @@ struct NewSessionPage: View {
         } label: {
             HStack(spacing: theme.z(6)) {
                 Image(systemName: inWorktree && worktreeAvailable ? "checkmark.square.fill" : "square")
-                    .font(theme.font(size: 13))
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(inWorktree && worktreeAvailable ? theme.accent : theme.textTertiary)
                 Text("Worktree")
-                    .font(theme.font(size: 13))
+                    .font(theme.font(size: 12.5))
             }
             .foregroundStyle(worktreeAvailable ? theme.textSecondary : theme.textTertiary)
+            .padding(.horizontal, theme.z(9))
+            .frame(height: theme.z(28))
+            .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(worktreeHover ? theme.hover : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { worktreeHover = $0 }
         .help(worktreeAvailable ? "Work in a copy: the session gets its own checkout on a new branch, in .ensemble/worktrees inside this folder"
               : (worktreeReason ?? "Checking the folder"))
     }
 
     private var modelMenu: some View {
-        Menu {
-            ForEach(providerGroups, id: \.name) { group in
-                Section(group.name) {
-                    ForEach(group.models) { option in
-                        Button {
-                            modelID = option.ref.description
-                        } label: {
-                            if option.ref.description == modelID {
-                                Label(option.name, systemImage: "checkmark")
-                            } else {
-                                Text(option.name)
-                            }
-                        }
-                        .disabled(!option.available)
-                    }
-                }
-            }
-        } label: {
-            optionLabel(symbol: nil, title: selectedModelName, chevron: true, primary: true)
+        ComposerChip(symbol: nil, title: selectedModelName, tint: nil, maxTitleWidth: theme.z(200)) {
+            showModelMenu.toggle()
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
-        .help("Model")
+        .help("Model: \(selectedModelName)")
+        .popover(isPresented: $showModelMenu, arrowEdge: .bottom) {
+            ModelPickerView(models: store.models, billing: modelBilling, current: ModelRef(string: modelID), context: nil) { ref in
+                showModelMenu = false
+                modelID = ref.description
+            }
+            .ensembleTheme()
+        }
     }
 
     private var modeMenu: some View {
-        Menu {
-            ForEach(PermissionMode.allCases, id: \.self) { option in
-                Button {
-                    mode = option
-                } label: {
-                    if option == mode {
-                        Label(option.label, systemImage: "checkmark")
-                    } else {
-                        Text(option.label)
-                    }
-                }
-            }
-        } label: {
-            optionLabel(symbol: mode.symbolName, title: mode.label, chevron: true, tint: mode == .bypass ? theme.danger : nil)
+        ComposerChip(symbol: mode.symbolName, title: mode.label, tint: modeTint) {
+            showModeMenu.toggle()
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
-        .help("Permissions (Shift-Tab cycles)")
+        .help("Permission mode (Shift-Tab to switch)")
+        .popover(isPresented: $showModeMenu, arrowEdge: .bottom) {
+            ModeMenuContent(current: mode) { newMode in
+                showModeMenu = false
+                mode = newMode
+            }
+            .ensembleTheme()
+        }
     }
 
-    private func optionLabel(symbol: String?, title: String, chevron: Bool, primary: Bool = false, tint: Color? = nil) -> some View {
-        HStack(spacing: theme.z(5)) {
-            if let symbol {
-                Image(systemName: symbol).font(theme.font(size: 12))
-            }
-            Text(title)
-                .font(theme.font(size: 13))
-                .lineLimit(1)
-            if chevron {
-                Image(systemName: "chevron.down").font(theme.font(size: 9, weight: .semibold))
-                    .foregroundStyle(theme.textTertiary)
-            }
+    /// The composer's colours per mode, so the chip reads the same here.
+    private var modeTint: Color? {
+        switch mode {
+        case .bypass: theme.danger
+        case .plan: theme.accentSecondary
+        case .auto: theme.accent
+        case .ask: theme.warning
+        case .acceptEdits: theme.contextBlue
         }
-        .foregroundStyle(tint ?? (primary ? theme.textPrimary : theme.textSecondary))
-        .padding(.vertical, theme.z(3))
-        .contentShape(Rectangle())
     }
 
     /// Esc leaves the page.
@@ -272,16 +253,6 @@ struct NewSessionPage: View {
                                  contextLimit: choice.contextLimit, available: route.available))
         }
         return out
-    }
-
-    private var providerGroups: [(name: String, models: [ModelInfo])] {
-        var order: [String] = []
-        var byName: [String: [ModelInfo]] = [:]
-        for option in modelOptions {
-            if byName[option.providerName] == nil { order.append(option.providerName) }
-            byName[option.providerName, default: []].append(option)
-        }
-        return order.map { ($0, byName[$0] ?? []) }
     }
 
     private var selectedModelName: String {
@@ -344,5 +315,69 @@ struct NewSessionPage: View {
             }
             creating = false
         }
+    }
+}
+
+/// Recent folders with a check on the current one, then Choose Folder: the composer's popover look.
+private struct FolderMenuContent: View {
+    let folders: [String]
+    let current: String
+    let onPick: (String) -> Void
+    let onChoose: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.z(2)) {
+            ForEach(folders, id: \.self) { folder in
+                Button { onPick(folder) } label: {
+                    row(symbol: "folder", title: Format.folderName(folder), detail: Format.abbreviatedPath(folder),
+                        checked: folder == current)
+                }
+                .buttonStyle(RowButtonStyle(selected: false, cornerRadius: theme.z(7)))
+            }
+            if !folders.isEmpty {
+                HLine()
+                    .padding(.vertical, theme.z(4))
+                    .padding(.horizontal, theme.z(6))
+            }
+            Button(action: onChoose) {
+                row(symbol: "folder.badge.plus", title: "Choose folder", detail: nil, checked: false)
+            }
+            .buttonStyle(RowButtonStyle(selected: false, cornerRadius: theme.z(7)))
+        }
+        .padding(theme.z(6))
+        .frame(width: theme.z(300))
+        .background(theme.popover)
+    }
+
+    private func row(symbol: String, title: String, detail: String?, checked: Bool) -> some View {
+        HStack(spacing: theme.z(10)) {
+            Image(systemName: symbol)
+                .font(theme.font(size: 12.5))
+                .foregroundStyle(theme.textSecondary)
+                .frame(width: theme.z(18), height: theme.z(18))
+            VStack(alignment: .leading, spacing: theme.z(1)) {
+                Text(title)
+                    .font(theme.font(size: 13, weight: .medium))
+                    .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
+                if let detail {
+                    Text(detail)
+                        .font(theme.font(size: 11))
+                        .foregroundStyle(theme.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+            }
+            Spacer(minLength: theme.z(8))
+            if checked {
+                Image(systemName: "checkmark")
+                    .font(theme.font(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+            }
+        }
+        .padding(.horizontal, theme.z(10))
+        .padding(.vertical, theme.z(6))
+        .contentShape(Rectangle())
     }
 }
