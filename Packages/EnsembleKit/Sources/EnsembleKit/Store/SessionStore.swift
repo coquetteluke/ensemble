@@ -169,6 +169,8 @@ public final class SessionStore {
         }
         if defaultModel == nil { defaultModel = self.models.first(where: \.available)?.ref }
         isLoaded = true
+        // Image models are a list of their own (`SessionStore+ImageGeneration.swift`); loading never waits for it.
+        Task { [weak self] in await self?.refreshImageModels() }
         if selectedSessionID == nil, let first = sidebarOrder.first {
             select(first.id)
         }
@@ -497,6 +499,8 @@ public final class SessionStore {
     public func refreshProviders() async {
         if let list = try? await engine.providers() { providers = list }
         if let list = try? await engine.models() { models = list }
+        // A new key can bring image models with it.
+        await refreshImageModels()
     }
 
     // MARK: - Events

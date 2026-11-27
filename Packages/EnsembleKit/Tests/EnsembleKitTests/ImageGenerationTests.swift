@@ -414,7 +414,23 @@ private final class ImageFakeEngine: RouterFakeEngine, EngineImageGeneration, @u
         #expect(await plain.refreshImageModels().isEmpty)
         #expect(plain.taskRouting.imageModels == [])
         #expect(await plain.generateImage(ImageGenerationRequest(model: mock, prompt: "fox")) == .failure(.notSupported))
-        #expect(await SessionStore(engine: PreviewEngine()).generateImage(ImageGenerationRequest(model: mock, prompt: "fox")) == .failure(.notSupported))
+
+        // The preview engine has sample image models and draws a picture in the asked shape, so previews show real cards.
+        let preview = SessionStore(engine: PreviewEngine())
+        #expect(await preview.refreshImageModels() == PreviewEngine.sampleImageModels)
+        let sample = try? await preview.generateImage(ImageGenerationRequest(model: PreviewEngine.sampleImageModels[1].ref, prompt: "fox", aspect: "2:1")).get()
+        let format = sample.flatMap { try? GeneratedImageFiles.check($0.data).get() }
+        #expect(format?.name == "PNG" && format?.width == 256 && format?.height == 128)
+        #expect(sample?.costUSD == 0, "the free sample model costs nothing")
+        #expect(await preview.generateImage(ImageGenerationRequest(model: mock, prompt: "fox")) == .failure(.cannotMakeImages("mock-image/mock-image-1 is not an image model.")))
+        #expect(await preview.generateImage(ImageGenerationRequest(model: PreviewEngine.sampleImageModels[3].ref, prompt: "fox")).isFailure)
+    }
+}
+
+private extension Result {
+    var isFailure: Bool {
+        if case .failure = self { return true }
+        return false
     }
 }
 

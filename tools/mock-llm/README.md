@@ -104,7 +104,15 @@ then `mock/mock-1`. The example also turns on `experimental.schedules`, which th
 
 The example also registers an image model, `mock-image/mock-image-1` (`"type": "image"`, package
 `@opencode/ai/providers/openai-compatible/images`). OpenCode lists it under `GET /api/model?types=image` and keeps it
-out of the chat model list (checked against OpenCode 2.3.0). What the package sends to the mock for
-`POST /api/experimental/generate/image` was not tried: run the mock with `--log` to see the path and body.
+out of the chat model list (checked against OpenCode 2.3.0).
+
+`POST /api/experimental/generate/image` uses the server's base configuration only, so the image model must be in the
+server's own config, not in a project's `opencode.json`: the live tests start a private `opencode serve` with
+`OPENCODE_CONFIG` pointing at this example (`ImageGenerationLiveTests`). Captured with `--log` from OpenCode 2.3.0 on
+2026-11-27, for `{"model": mock-image/mock-image-1, "prompt": "A red fox in snow", "aspect": "16:9", "resolution": "1K"}`:
+the package sends `POST /v1/images/generations` with
+`{"model": "mock-image-1", "prompt": "A red fox in snow", "response_format": "b64_json", "size": "1360x768"}`, and
+OpenCode answers with the picture as `image/png` and no `cost` or `tokens`. A chat model asked for a picture gets
+"mock/mock-1 is a chat model, not a image model"; an unknown one gets "Model not found: nobody/none".
 
 The live tests (`scripts/test-live.sh`) start the mock on a free port and write this config into a temporary folder.

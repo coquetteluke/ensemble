@@ -8,6 +8,10 @@ import Foundation
 //   "cost"?, "tokens"?}}`. It is stateless: no session, nothing stored, and a folder's own `opencode.json` is not read.
 //   `n` is never sent, so one call makes one picture.
 // - The endpoint is experimental: answers are decoded leniently and 404 and 422 mean "this model cannot make images".
+// - Checked against OpenCode 2.3.0 and the mock provider (`ImageGenerationLiveTests`): for an OpenAI-compatible image
+//   provider OpenCode sends `POST <baseURL>/images/generations` with `{"model", "prompt", "response_format": "b64_json",
+//   "size": "1360x768"}` (16:9 at 1K), and answers with `mime: "image/png"` and neither `cost` nor `tokens`. A chat
+//   model gets "mock/mock-1 is a chat model, not a image model", an unknown one "Model not found: nobody/none".
 extension OpenCodeClient: EngineImageGeneration {
     /// How long one picture may take before the call fails. Kept under the two minutes MCP clients commonly allow a
     /// tool call.
