@@ -37,7 +37,7 @@ import Testing
         // Nothing asked for permission, and the turn ended on its own while the subagent still worked.
         #expect(replay.asks.isEmpty)
         #expect(ACPFixtures.texts(replay.state.items) == ["Waiting for the image generator subagent to finish generating the picture."])
-        let stop = try #require(ACPFixtures.result(Self.name, method: "session/prompt"))
+        let stop = try #require(try ACPFixtures.result(Self.name, method: "session/prompt"))
         #expect(stop["stopReason"]?.stringValue == "end_turn")
         // No picture file was named anywhere in what agy sent.
         let received = try ACPFixtures.lines(Self.name).filter(\.incoming).map { $0.message.prettyJSONText }.joined(separator: "\n")

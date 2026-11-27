@@ -51,7 +51,7 @@ public enum RoutedTask: String, Codable, CaseIterable, Sendable, Identifiable {
     public var detail: String {
         switch self {
         case .imageGeneration:
-            "Agents on any model make pictures with this model. Without one, Ensemble's image tool tells the agent no model is set."
+            "Agents on any model make pictures with this model instead of their own image tools. Without one, they use their own image tools, and Ensemble's image tool says no model is set."
         case .secondOpinion:
             "The Second opinion button and an agent's question to another model use this model without asking which."
         case .sessionTitles:

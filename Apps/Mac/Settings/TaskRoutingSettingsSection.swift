@@ -111,7 +111,7 @@ private struct TaskRouteRow: View {
             detail: task.detail,
             defaultLabel: task.defaultLabel,
             showsDefault: resolved.model != nil || resolved.unavailable != nil,
-            note: note(models: models),
+            note: note,
             problem: resolved.unavailable.map(problem(with:))
         ) {
             SettingsModelChip(
@@ -198,17 +198,11 @@ private struct TaskRouteRow: View {
         }
     }
 
-    /// The image row says how to get image models when there are none, and Gemini's in particular.
-    private func note(models: [ModelInfo]?) -> String? {
-        guard task == .imageGeneration, let models else { return nil }
-        let usable = models.filter(\.available)
-        if usable.isEmpty {
-            return "No model that makes pictures is set up. Image models appear here once a provider that has them is added under Accounts. For Gemini's image models, add a Google AI Studio key."
-        }
-        if !usable.contains(where: { $0.ref.providerID.hasPrefix("google") }) {
-            return "For Gemini's image models, add a Google AI Studio key under Accounts."
-        }
-        return nil
+    /// The image row says how to get image models when there are none, and Gemini's in particular, with why Gemini on
+    /// the Google AI plan is not offered when Antigravity is signed in.
+    private var note: String? {
+        guard task == .imageGeneration else { return nil }
+        return GeminiPictures.imageRowNote(imageModels: store.taskRouting.imageModels, chatModels: store.models)
     }
 }
 

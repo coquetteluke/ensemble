@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 
 // Generated pictures on the phone. A saved picture hangs on the transcript row of the tool call that asked for it, in
 // the session's attachments table (`SessionModel.attachments`), the table the phone already gets with a transcript
@@ -33,11 +35,17 @@ public enum GeneratedPictureRows {
     /// The names Ensemble's image tool carries in the Claude CLI's and OpenCode's transcripts.
     static let toolNames: Set<String> = ["mcp__ensemble__generate_image", "ensemble_generate_image"]
 
-    /// A tool row of a `generate_image` call: the Claude and OpenCode names, or an ACP agent's generic MCP call whose
-    /// input names the tool.
+    /// A tool row of a `generate_image` call: the Claude and OpenCode names, or agy's generic MCP call naming Ensemble's
+    /// server and the tool. agy calls every MCP tool through `call_mcp_tool` with `ServerName` and `ToolName` (read from
+    /// its binary's tool schema; no such call was recorded). Only where a picture is drawn depends on this, never a
+    /// permission: `EnsembleToolPassThrough` does not trust the wrapper.
     public static func isImageToolRow(_ tool: ToolCallInfo) -> Bool {
         if toolNames.contains(tool.name) { return true }
-        return tool.name == "call_mcp_tool" && tool.inputJSON.contains(AgentToolName.generateImage.rawValue)
+        guard tool.name == "call_mcp_tool",
+              let input = try? JSONDecoder().decode(JSONValue.self, from: Data(tool.inputJSON.utf8)),
+              let server = input["ServerName"]?.stringValue else { return false }
+        return input["ToolName"]?.stringValue == AgentToolName.generateImage.rawValue
+            && EnsembleToolPassThrough.claimsEnsembleName(server)
     }
 
     /// The first image tool row from the card's anchor on (the newest row when the call arrived, which engines show
@@ -93,6 +101,23 @@ extension SessionStore {
         return changed
     }
 
+    /// Calls `changed` with each session whose pictures on tool rows changed, until the task is cancelled. The phone
+    /// gets a session's attachments table only with its whole transcript, so the phone host sends that session's
+    /// transcript again (`RemoteUpdate.transcriptUpdated`) when called. `baseline` is what the phone already has; nil
+    /// means what is attached now.
+    public func followGeneratedPictures(from baseline: [String: Set<String>]? = nil,
+                                        _ changed: @escaping @MainActor (String) -> Void) async {
+        var last = baseline ?? generatedPictureAttachments()
+        while !Task.isCancelled {
+            let next = generatedPictureAttachments()
+            for id in Set(last.keys).union(next.keys).sorted() where last[id] != next[id] { changed(id) }
+            last = next
+            // Starts watching before anything else runs on the main actor, so no change falls between the read above
+            // and the wait.
+            await GeneratedPictureWatch.nextChange { _ = self.generatedPictureAttachments() }
+        }
+    }
+
     /// The saved pictures of each open session, by attachment id: what a phone host compares to know when to send a
     /// session's whole transcript again (`RemoteUpdate.transcriptUpdated`).
     public func generatedPictureAttachments() -> [String: Set<String>] {
@@ -103,5 +128,49 @@ extension SessionStore {
             result[card.sessionID, default: []].insert(card.attachmentID)
         }
         return result
+    }
+}
+
+/// Waits for the next change of what a main-actor read reads, or for the task's cancellation.
+private enum GeneratedPictureWatch {
+    @MainActor
+    static func nextChange(_ read: @MainActor () -> Void) async {
+        let gate = Gate()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                gate.arm(continuation)
+                withObservationTracking { read() } onChange: { gate.open() }
+            }
+        } onCancel: {
+            gate.open()
+        }
+    }
+
+    /// Resumes its waiter once, whichever comes first: the change, or the cancellation (which can come before the
+    /// waiter is armed).
+    private final class Gate: Sendable {
+        private struct State {
+            var waiter: CheckedContinuation<Void, Never>?
+            var opened = false
+        }
+        private let state = Mutex(State())
+
+        func arm(_ waiter: CheckedContinuation<Void, Never>) {
+            let resumeNow = state.withLock { state -> Bool in
+                if state.opened { return true }
+                state.waiter = waiter
+                return false
+            }
+            if resumeNow { waiter.resume() }
+        }
+
+        func open() {
+            let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                state.opened = true
+                defer { state.waiter = nil }
+                return state.waiter
+            }
+            waiter?.resume()
+        }
     }
 }

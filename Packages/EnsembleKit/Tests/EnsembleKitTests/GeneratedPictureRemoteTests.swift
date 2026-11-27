@@ -10,7 +10,7 @@ import Testing
         .tool(ToolCallInfo(id: id, name: name, title: name, inputJSON: input, status: .succeeded))
     }
 
-    static func saved(_ id: String = "Card-1:x", session: String = "s1", anchor: String?, path: String = "/tmp/pics/fox.png",
+    static func saved(id: String = "Card-1:x", session: String = "s1", anchor: String?, path: String = "/tmp/pics/fox.png",
                       format: String? = "PNG", tool: String? = nil) -> GeneratedImage {
         GeneratedImage(id: id, sessionID: session, prompt: "A fox", modelName: "Mock Image 1", path: path, format: format,
                        status: .saved, anchorItemID: anchor, toolItemID: tool)
@@ -51,6 +51,61 @@ import Testing
         // Without the anchor in the transcript, the newest image call.
         #expect(GeneratedPictureRows.row(for: Self.saved(anchor: "gone"), in: items, taken: []) == "t3")
         #expect(GeneratedPictureRows.row(for: Self.saved(anchor: nil), in: items, taken: ["t3", "t2"]) == "t0")
+    }
+
+    /// agy's generic MCP call is a picture's row only when it names Ensemble's server and the image tool.
+    @Test func aGenericMCPCallMustNameEnsemblesServerAndTheImageTool() {
+        func row(_ input: String) -> Bool {
+            GeneratedPictureRows.isImageToolRow(ToolCallInfo(id: "t", name: "call_mcp_tool", title: "", inputJSON: input, status: .succeeded))
+        }
+        #expect(row(#"{"ServerName": "ensemble", "ToolName": "generate_image", "Arguments": {"prompt": "A fox"}}"#))
+        #expect(row(#"{"ServerName": "Ensemble", "ToolName": "generate_image"}"#))
+        #expect(!row(#"{"ServerName": "pictures", "ToolName": "generate_image"}"#))
+        #expect(!row(#"{"ServerName": "ensemble", "ToolName": "propose_session"}"#))
+        #expect(!row(#"{"ServerName": "rea", "ToolName": "read_bytes", "Arguments": {"note": "generate_image ensemble"}}"#))
+        #expect(!row(#"{"ToolName": "generate_image"}"#))
+        #expect(!row("generate_image ensemble"))
+        // agy's own image tool and other tools are not Ensemble's.
+        #expect(!GeneratedPictureRows.isImageToolRow(ToolCallInfo(id: "t", name: "generate_image", title: "", status: .succeeded)))
+        #expect(!GeneratedPictureRows.isImageToolRow(ToolCallInfo(id: "t", name: "invoke_subagent", title: "",
+                                                                  inputJSON: #"{"TypeName": "image-generator"}"#, status: .succeeded)))
+    }
+
+    /// The phone host hears of each session whose pictures changed, once per change, and stops when cancelled.
+    @Test func thePhoneHostHearsOfEachSessionWhosePicturesChanged() async throws {
+        let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
+        store.seed(StoreSeed(sessions: [EngineSession(id: "s1", title: "Pictures", directory: "/tmp/p"),
+                                        EngineSession(id: "s2", title: "Other", directory: "/tmp/q")],
+                             transcripts: ["s1": [Self.tool("t1", "ensemble_generate_image"), Self.tool("t2", "ensemble_generate_image")],
+                                           "s2": [Self.tool("t9", "mcp__ensemble__generate_image")]]))
+        let heard = HeardSessions()
+        let baseline = store.generatedPictureAttachments()
+        let watching = Task { @MainActor in
+            await store.followGeneratedPictures(from: baseline) { heard.ids.append($0) }
+        }
+
+        store.generatedImages.add(Self.saved(id: "c1", anchor: "t1"))
+        #expect(store.attachGeneratedPicture("c1"))
+        try await waitUntil("first picture heard") { heard.ids == ["s1"] }
+
+        // A card that is still being made changes nothing the phone sees.
+        var making = Self.saved(id: "c-making", session: "s2", anchor: "t9")
+        making.status = .generating
+        store.generatedImages.add(making)
+        store.generatedImages.add(Self.saved(id: "c2", anchor: "t2"))
+        #expect(store.attachGeneratedPicture("c2"))
+        try await waitUntil("second picture heard") { heard.ids == ["s1", "s1"] }
+        store.generatedImages.update("c-making") { $0.status = .saved }
+        #expect(store.attachGeneratedPicture("c-making"))
+        try await waitUntil("other session heard") { heard.ids == ["s1", "s1", "s2"] }
+
+        watching.cancel()
+        await watching.value
+        // The watch has ended: a later picture is not heard.
+        store.generatedImages.add(Self.saved(id: "c3", anchor: nil, tool: "t1"))
+        #expect(store.attachGeneratedPicture("c3"))
+        #expect(store.generatedPictureAttachments()["s1"]?.count == 3)
+        #expect(heard.ids == ["s1", "s1", "s2"])
     }
 
     @Test func aSavedPictureHangsOnItsRowAndGoesToThePhoneWithoutItsPath() throws {
@@ -111,6 +166,11 @@ import Testing
     }
 }
 
+/// The sessions a picture watch reported, in order.
+@MainActor final class HeardSessions {
+    var ids: [String] = []
+}
+
 private extension TranscriptItem {
     var userDate: Date? {
         if case .user(_, _, let date) = self { return date }
@@ -156,7 +216,8 @@ actor GeneratedPictureHost: RemoteHost {
         return RemoteAttachmentPreview(attachmentID: attachmentID, mediaType: "image/png", data: picture)
     }
 
-    /// The picture landed: the whole transcript goes out again, as the Mac does when a picture is saved.
+    /// The picture landed: the whole transcript goes out again, as the Mac's phone host does when
+    /// `SessionStore.followGeneratedPictures` reports the session.
     func land(_ transcript: RemoteTranscript) {
         transcriptValue = transcript
         for continuation in continuations.values { continuation.yield(.transcriptUpdated(transcript: transcript)) }
@@ -194,10 +255,18 @@ actor GeneratedPictureHost: RemoteHost {
         try await waitUntil("transcript open") { client.openTranscript?.sessionID == "s1" }
         #expect(client.openTranscript?.attachments.isEmpty == true)
 
+        // As the Mac's phone host does: each session whose pictures changed goes out again whole.
+        let baseline = store.generatedPictureAttachments()
+        let watching = Task { @MainActor in
+            await store.followGeneratedPictures(from: baseline) { sessionID in
+                guard sessionID == "s1", let transcript = try? remote() else { return }
+                Task { await host.land(transcript) }
+            }
+        }
+        defer { watching.cancel() }
         let card = GeneratedPictureRowsTests.saved(anchor: "u1")
         store.generatedImages.add(card)
         #expect(store.attachGeneratedPicture(card.id))
-        await host.land(try remote())
 
         try await waitUntil("picture under the tool row") { client.openTranscript?.attachments["t1"]?.isEmpty == false }
         let picture = try #require(client.openTranscript?.attachments["t1"]?.first)
