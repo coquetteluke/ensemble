@@ -66,6 +66,7 @@ struct ConversationView: View {
                 SessionTrustCard(store: store, session: session)
                 PullRequestBarHost(store: store, session: session)
                 AgentBrowserPermissionHost(session: session)
+                ModelFitBarHost(store: store, session: session, window: window)
                 ComposerView(store: store, session: session, window: window, worktreeSwitchInMore: worktreeSwitchInMore)
                 StatusLine(store: store, session: session, window: window,
                            onWorktreeSwitchHidden: { hidden in

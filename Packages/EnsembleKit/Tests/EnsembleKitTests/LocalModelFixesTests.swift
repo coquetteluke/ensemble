@@ -134,3 +134,29 @@ extension SafetyCheckFakeEngine: EngineModelBilling {
         #expect(SubscriptionPlan.statusLine(for: .googleAI, billing: .local) == .googleAI)
     }
 }
+
+#if os(macOS)
+/// The same limit for an agent whose Auto prompts Ensemble decides (Antigravity): its commands go to the model chosen
+/// in Settings, and a model on this Mac gets its own time to answer there too.
+@MainActor
+@Suite(.serialized, .enabled(if: FakeACPHarness.pythonAvailable))
+struct LocalModelAgentSafetyCheckTests {
+    @Test func anAgentsCommandCheckedOnThisMacUsesTheLimitForThisMac() async throws {
+        var onThisMac = LocalModelFixesTests.local
+        onThisMac.onThisMac = true
+        // The cloud limit is far away and the model never answers: only the limit for this Mac can end the check.
+        let settings = SafetyCheckSettings(model: onThisMac.ref, timeout: .seconds(600), localTimeout: .milliseconds(300))
+        let a = try await ACPAutoHarness(settings: settings)
+        a.store.safetyCheck.setModels([onThisMac])
+        a.openCode.state.withLock { $0.delay = .seconds(600) }
+        let mark = try await a.ask(#"{"kind": "execute", "name": "run_command", "rawInput": {"CommandLine": "swift build"}}"#)
+        let decision = try await a.decision()
+        #expect(decision.verdict == .ask)
+        #expect(decision.basis == .failed)
+        #expect(decision.reason == "The safety check took longer than 0.3 seconds")
+        #expect(decision.model == onThisMac.ref)
+        _ = try await a.shownThenRejected(after: mark)
+        await a.finish()
+    }
+}
+#endif

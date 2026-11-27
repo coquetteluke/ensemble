@@ -194,7 +194,7 @@ import Testing
         #expect(ModelFit.sentence(for: .cannotReadPictures, modelName: "qwen2.5-coder:7b", use: .agentSession)
                 == "qwen2.5-coder:7b cannot read pictures.")
         #expect(ModelFit.sentence(for: .conversationTooLong(used: 46_000, window: 32_768), modelName: "qwen2.5-coder:7b", use: .agentSession)
-                == "This conversation is longer than qwen2.5-coder:7b can read (46k of 32.8k tokens).")
+                == "This conversation is too long for qwen2.5-coder:7b (46k of 32.8k tokens).")
     }
 
     @Test func sentencesAreOneSentenceWithoutADash() {

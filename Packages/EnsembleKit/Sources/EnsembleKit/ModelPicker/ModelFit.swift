@@ -141,7 +141,7 @@ public enum ModelFit {
         case .cannotReadPictures:
             "\(modelName) cannot read pictures."
         case .conversationTooLong(let used, let window):
-            "This conversation is longer than \(modelName) can read (\(Format.tokens(used)) of \(Format.tokens(window)) tokens)."
+            "This conversation is too long for \(modelName) (\(Format.tokens(used)) of \(Format.tokens(window)) tokens)."
         }
     }
 

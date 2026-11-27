@@ -386,6 +386,7 @@ enum SnapshotRenderer {
             SnapshotGroup(["sidebar-linked-sessions"]) { LinkedSessionsSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["task-list-running", "message-pictures", "composer-pictures"]) { TranscriptParitySnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["settings-page"]) { SettingsSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["model-fit"]) { ModelFitSnapshots.render(to: $0, zoom: $1) },
         ]
         // Files a group wrote under a name its list above does not cover: `--only` would not find them.
         var unlisted: [String] = []

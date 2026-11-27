@@ -302,7 +302,7 @@ private final class FitFakeEngine: RouterFakeEngine, @unchecked Sendable {
         try await waitUntil("the conversation length read") { session.context?.usedTokens == 46_000 }
         let warnings = store.fitWarnings(forNextMessageIn: session.id)
         #expect(warnings.map(\.problem) == [.conversationTooLong(used: 46_000, window: 32_768)])
-        #expect(warnings.first?.sentence == "This conversation is longer than qwen2.5-coder:7b can read (46k of 32.8k tokens).")
+        #expect(warnings.first?.sentence == "This conversation is too long for qwen2.5-coder:7b (46k of 32.8k tokens).")
         #expect(warnings.first?.canSendAnyway == true)
 
         // Put away for this model in this session, and still shown for nothing else.

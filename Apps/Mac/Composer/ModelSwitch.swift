@@ -19,14 +19,33 @@ final class ModelChangeOffers {
     var bySession: [String: ModelChangeOffer] = [:]
 }
 
-/// Picking a model from the composer, the `/model` command or the iPhone: the store decides what can happen
-/// (`SessionStore.changeModel`) and this moves the draft and opens the session that replaces an empty one.
+/// Picking a model from the composer or the `/model` command: the store decides what can happen
+/// (`SessionStore.requestModelChange`) and this moves the draft and opens the session that replaces an empty one.
+/// A model that cannot do what the session needs is not switched to at once: the store keeps the warning and the bar
+/// above the message box asks (`ModelFitBarHost`).
 @MainActor
 enum ModelSwitcher {
     static func pick(_ ref: ModelRef, session: SessionModel, store: SessionStore, window: WindowState) async {
         let sessionID = session.id
         ModelChangeOffers.shared.bySession[sessionID] = nil
-        switch await store.changeModel(ref, for: sessionID) {
+        switch await store.requestModelChange(ref, for: sessionID, files: window.attachments[sessionID] ?? []) {
+        case .warned:
+            break
+        case .changed(let result):
+            finish(result, model: ref, sessionID: sessionID, store: store, window: window)
+        }
+    }
+
+    /// "Switch anyway" on the fit bar: makes the switch the warning held back.
+    static func confirm(session: SessionModel, store: SessionStore, window: WindowState) async {
+        let sessionID = session.id
+        guard let pending = store.pendingModelSwitch(for: sessionID),
+              let result = await store.confirmModelChange(for: sessionID, files: window.attachments[sessionID] ?? []) else { return }
+        finish(result, model: pending.model, sessionID: sessionID, store: store, window: window)
+    }
+
+    private static func finish(_ result: ModelChangeResult, model: ModelRef, sessionID: String, store: SessionStore, window: WindowState) {
+        switch result {
         case .switched, .stagedForNextMessage, .failed:
             break
         case .restarted(let from, let to):
@@ -34,7 +53,7 @@ enum ModelSwitcher {
             window.open(to, store: store)
         case .needsNewSession(let change):
             ModelChangeOffers.shared.bySession[sessionID] = ModelChangeOffer(
-                sessionID: sessionID, model: ref, modelName: store.modelName(ref), change: change)
+                sessionID: sessionID, model: model, modelName: store.modelName(model), change: change)
         }
     }
 
