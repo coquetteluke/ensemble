@@ -49,18 +49,27 @@ struct RemotePairingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var confirmRegenerate = false
+    @State private var confirmRegenerate: Bool
+
+    /// `confirmingRegenerate` is for snapshots; the app passes nothing.
+    init(controller: RemoteControlController, confirmingRegenerate: Bool = false) {
+        self.controller = controller
+        _confirmRegenerate = State(initialValue: confirmingRegenerate)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(18)) {
             HStack {
                 Text("Pair your iPhone")
                     .font(theme.font(size: 18, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
                 Spacer()
                 Toggle("Remote Control", isOn: Binding(
                     get: { controller.isOn },
                     set: { on in Task { await controller.setEnabled(on) } }))
-                    .toggleStyle(.switch)
+                    .toggleStyle(CompactSwitchStyle())
+                    .foregroundStyle(theme.textSecondary)
+                    .fixedSize()
             }
 
             if controller.needsRescanNotice {
@@ -73,6 +82,7 @@ struct RemotePairingView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Dismiss") { controller.dismissRescanNotice() }
+                        .buttonStyle(SecondaryButtonStyle())
                 }
                 .padding(.horizontal, theme.z(12))
                 .padding(.vertical, theme.z(8))
@@ -91,20 +101,27 @@ struct RemotePairingView: View {
 
             devicesSection
 
-            HStack(spacing: theme.z(8)) {
-                Button("Copy pairing code") { controller.copyPairingCode() }
-                    .disabled(controller.pairing == nil)
-                    .help("Copies the code as text, for pasting into the iPhone app instead of scanning.")
-                Button("Regenerate code") { confirmRegenerate = true }
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+            if confirmRegenerate {
+                regenerateConfirmation
+            } else {
+                HStack(spacing: theme.z(8)) {
+                    Button("Copy pairing code") { controller.copyPairingCode() }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(controller.pairing == nil)
+                        .help("Copies the code as text, for pasting into the iPhone app instead of scanning.")
+                    Button("Regenerate code") { confirmRegenerate = true }
+                        .buttonStyle(SecondaryButtonStyle())
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .font(theme.font(size: 13))
-        .controlSize(theme.scale >= 1.4 ? .extraLarge : (theme.scale >= 1.15 ? .large : .regular))
         .padding(theme.z(24))
         .frame(width: theme.z(620))
+        .background(theme.background)
         .onAppear {
             if controller.pairing == nil { controller.rebuildPairing() }
         }
@@ -112,11 +129,33 @@ struct RemotePairingView: View {
             guard !isSnapshot else { return }
             await controller.refreshNetwork()
         }
-        .confirmationDialog("Regenerate the pairing code?", isPresented: $confirmRegenerate) {
-            Button("Regenerate", role: .destructive) { Task { await controller.regenerateCode() } }
-        } message: {
-            Text("Every paired iPhone is disconnected and must scan the new code.")
+    }
+
+    /// Takes the place of the buttons while the person decides: what regenerating does, Cancel and Regenerate.
+    private var regenerateConfirmation: some View {
+        HStack(spacing: theme.z(8)) {
+            VStack(alignment: .leading, spacing: theme.z(2)) {
+                Text("Regenerate the pairing code?")
+                    .font(theme.font(size: 13, weight: .medium))
+                    .foregroundStyle(theme.textPrimary)
+                Text("Every paired iPhone is disconnected and must scan the new code.")
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: theme.z(8))
+            Button("Cancel") { confirmRegenerate = false }
+                .buttonStyle(SecondaryButtonStyle())
+                .keyboardShortcut(.cancelAction)
+            Button("Regenerate") {
+                confirmRegenerate = false
+                Task { await controller.regenerateCode() }
+            }
+            .buttonStyle(SecondaryButtonStyle(foreground: theme.danger))
         }
+        .padding(.horizontal, theme.z(12))
+        .padding(.vertical, theme.z(8))
+        .background(theme.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: theme.z(8), style: .continuous))
     }
 
     private var qrPanel: some View {
@@ -277,7 +316,8 @@ struct RemotePairingView: View {
         }
         .padding(theme.z(12))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: theme.z(10), style: .continuous))
+        .background(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).fill(theme.elevated))
+        .overlay(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).strokeBorder(theme.border, lineWidth: 1))
     }
 }
 
@@ -287,16 +327,21 @@ struct RemoteControlSettingsView: View {
     @Environment(\.theme) private var theme
     @State private var showPairing = false
     @State private var portText: String
+    @State private var portError: String?
     @State private var advancedExpanded: Bool
     @State private var relayAddressText: String
     @State private var relayAddressError: String?
 
+    /// The `initial...` values are for snapshots; the app passes only the controller.
     init(controller: RemoteControlController,
          advancedInitiallyExpanded: Bool = false,
          initialRelayAddressText: String? = nil,
-         initialRelayAddressError: String? = nil) {
+         initialRelayAddressError: String? = nil,
+         initialPortText: String? = nil,
+         initialPortError: String? = nil) {
         self.controller = controller
-        _portText = State(initialValue: String(controller.port))
+        _portText = State(initialValue: initialPortText ?? String(controller.port))
+        _portError = State(initialValue: initialPortError)
         _advancedExpanded = State(initialValue: advancedInitiallyExpanded)
         _relayAddressText = State(initialValue: initialRelayAddressText ?? controller.relayURL)
         _relayAddressError = State(initialValue: initialRelayAddressError)
@@ -306,16 +351,19 @@ struct RemoteControlSettingsView: View {
         relayAddressText.trimmingCharacters(in: .whitespacesAndNewlines) != controller.relayURL
     }
 
+    private var portEdited: Bool {
+        portText.trimmingCharacters(in: .whitespacesAndNewlines) != String(controller.port)
+    }
+
     var body: some View {
         Form {
             Section {
                 Toggle("Remote Control", isOn: Binding(
                     get: { controller.isOn },
                     set: { on in Task { await controller.setEnabled(on) } }))
-                Text("Lets Ensemble on your iPhone watch and steer this Mac. Only paired phones can connect.")
-                    .font(theme.font(size: 11.5))
-                    .foregroundStyle(theme.textTertiary)
-                Button("Show pairing code") { showPairing = true }
+                LabeledContent("Pair an iPhone") {
+                    Button("Show pairing code") { showPairing = true }
+                }
                 if controller.needsRescanNotice {
                     HStack(spacing: theme.z(8)) {
                         Image(systemName: "qrcode")
@@ -327,9 +375,11 @@ struct RemoteControlSettingsView: View {
                         Button("Dismiss") { controller.dismissRescanNotice() }
                     }
                 }
+            } footer: {
+                Text("Lets Ensemble on your iPhone watch and steer this Mac. Only paired phones can connect.")
             }
 
-            Section("Relay") {
+            Section {
                 Toggle("Connect from anywhere (end-to-end encrypted)", isOn: Binding(
                     get: { controller.relayEnabled },
                     set: { on in Task { await controller.setRelayEnabled(on) } }))
@@ -344,51 +394,63 @@ struct RemoteControlSettingsView: View {
                         .help(RemoteRelayStatusDisplay.help(for: controller.relayStatus))
                     }
                 }
-                DisclosureGroup("Advanced", isExpanded: $advancedExpanded) {
-                    VStack(alignment: .leading, spacing: theme.z(8)) {
-                        LabeledContent("Relay address") {
-                            HStack(spacing: theme.z(8)) {
-                                TextField("Relay address", text: $relayAddressText, prompt: Text(verbatim: RelayDefaults.url))
-                                    .labelsHidden()
-                                    .textContentType(.URL)
-                                    .autocorrectionDisabled()
-                                    .onSubmit { applyRelayAddress() }
-                                if relayAddressEdited {
-                                    Button("Save") { applyRelayAddress() }
-                                } else if controller.relayURL != RelayDefaults.url {
-                                    Button("Use default") { resetRelayAddress() }
-                                }
+                SettingsDisclosureRow(title: "Relay address", isExpanded: $advancedExpanded,
+                                      summary: controller.relayURL == RelayDefaults.url ? "Default" : "Custom")
+                if advancedExpanded {
+                    VStack(alignment: .leading, spacing: theme.z(6)) {
+                        HStack(spacing: theme.z(8)) {
+                            InputField(RelayDefaults.url, text: $relayAddressText, monospaced: true)
+                                .onSubmit { applyRelayAddress() }
+                                .accessibilityLabel("Relay address")
+                            if relayAddressEdited {
+                                Button("Save") { applyRelayAddress() }
+                            } else if controller.relayURL != RelayDefaults.url {
+                                Button("Use default") { resetRelayAddress() }
                             }
                         }
                         if let relayAddressError {
-                            Label(relayAddressError, systemImage: "exclamationmark.triangle.fill")
-                                .font(theme.font(size: 11.5))
-                                .foregroundStyle(theme.danger)
-                                .fixedSize(horizontal: false, vertical: true)
+                            fieldError(relayAddressError)
                         }
                     }
-                    .padding(.top, theme.z(6))
                 }
+            } header: {
+                Text("Relay")
             }
 
-            Section("Direct connection") {
+            Section {
                 LabeledContent("Status", value: statusText)
                 LabeledContent("Connected iPhones", value: "\(controller.devices.count)")
-                TextField("Port", text: $portText)
-                    .onSubmit { applyPort() }
-                    .help("Port the server listens on. Phones paired before a change must scan the new code.")
+                VStack(alignment: .leading, spacing: theme.z(6)) {
+                    LabeledContent("Port") {
+                        HStack(spacing: theme.z(8)) {
+                            if portEdited {
+                                Button("Save") { applyPort() }
+                            }
+                            InputField(String(remoteDefaultPort), text: $portText, monospaced: true)
+                                .frame(width: theme.z(84))
+                                .onSubmit { applyPort() }
+                                .accessibilityLabel("Port")
+                        }
+                    }
+                    if let portError {
+                        fieldError(portError)
+                    }
+                }
                 Toggle("Also listen on the local network", isOn: Binding(
                     get: { controller.allowLocalNetwork },
                     set: { allow in Task { await controller.setAllowLocalNetwork(allow) } }))
-                Text("Off by default: direct connections only listen on this Mac and on Tailscale.")
-                    .font(theme.font(size: 11.5))
-                    .foregroundStyle(theme.textTertiary)
+            } header: {
+                Text("Direct connection")
+            } footer: {
+                Text("Phones paired before a port change must scan the new code.")
+                Text("Listening on the local network is off by default: direct connections then only come in on this Mac and over Tailscale.")
             }
         }
         .settingsControls()
         .zoomedForm()
         .onChange(of: controller.port) {
             portText = String(controller.port)
+            portError = nil
         }
         .onChange(of: controller.relayURL) {
             relayAddressText = controller.relayURL
@@ -398,10 +460,27 @@ struct RemoteControlSettingsView: View {
                 relayAddressError = nil
             }
         }
+        .onChange(of: portText) {
+            if !portEdited {
+                portError = nil
+            }
+        }
         .sheet(isPresented: $showPairing) {
             RemotePairingView(controller: controller)
                 .ensembleTheme()
         }
+    }
+
+    /// A problem with what was typed in the field above it.
+    private func fieldError(_ message: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: theme.z(6)) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text(message)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(theme.font(size: 11.5))
+        .foregroundStyle(theme.danger)
+        .accessibilityElement(children: .combine)
     }
 
     private var statusText: String {
@@ -438,11 +517,57 @@ struct RemoteControlSettingsView: View {
     }
 
     private func applyPort() {
-        guard let value = Int(portText.trimmingCharacters(in: .whitespaces)), (1024...65535).contains(value) else {
-            portText = String(controller.port)
+        guard let value = RemotePort.parse(portText) else {
+            // The typed text stays in the field so it can be corrected; it used to snap back without a word.
+            portError = RemotePort.rule
             return
         }
+        portError = nil
+        portText = String(value)
         Task { await controller.setPort(value) }
+    }
+}
+
+/// A settings row that shows or hides the rows under it: the title, what is set now, and a chevron that turns.
+struct SettingsDisclosureRow: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    /// What is set now, shown while the rows under it are hidden.
+    var summary: String?
+    @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            if isSnapshot {
+                isExpanded.toggle()
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() }
+            }
+        } label: {
+            HStack(spacing: theme.z(8)) {
+                Text(title)
+                    .foregroundStyle(theme.textPrimary)
+                Spacer(minLength: theme.z(12))
+                if let summary, !isExpanded {
+                    Text(summary)
+                        .foregroundStyle(theme.textSecondary)
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.right")
+                    .font(theme.font(size: 10, weight: .semibold))
+                    .foregroundStyle(hovering ? theme.textPrimary : theme.textTertiary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: theme.z(14), height: theme.z(14))
+            }
+            .frame(maxWidth: .infinity, minHeight: theme.z(28))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(title)
+        .accessibilityValue(isExpanded ? "Shown" : "Hidden")
     }
 }
 
