@@ -92,7 +92,7 @@ struct ScheduledView: View {
                 if !store.schedules.isEmpty { EngineSchedulesSection(schedules: store.schedules) }
                 ScheduleTemplatesSection(templates: ScheduleTemplates.all, enabled: store.isLoaded) { template in
                     let directory = store.selected?.directory ?? store.projects.first?.directory ?? ""
-                    editor = ScheduleEditorRequest(task: template.task(directory: directory, model: store.defaultModel), isNew: true)
+                    editor = ScheduleEditorRequest(task: template.task(directory: directory, model: store.defaultModel(forFolder: directory)), isNew: true)
                 }
             }
             .frame(maxWidth: theme.z(760), alignment: .leading)
@@ -200,10 +200,10 @@ struct ScheduledView: View {
         .overlay(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).strokeBorder(theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
     }
 
-    /// A new task in the folder on screen (or the most recent one), with the default model and Ask.
+    /// A new task in the folder on screen (or the most recent one), with that folder's default model and Ask.
     private func newTask() -> ScheduledTask {
         let directory = store.selected?.directory ?? store.projects.first?.directory ?? ""
-        return ScheduledTask(name: "", prompt: "", directory: directory, model: store.defaultModel, permissionMode: .ask)
+        return ScheduledTask(name: "", prompt: "", directory: directory, model: store.defaultModel(forFolder: directory), permissionMode: .ask)
     }
 
     private func trustLine(for task: ScheduledTask) -> NewSessionTrustLine? {

@@ -31,7 +31,7 @@ struct FolderDefaultsSection: View {
         } header: {
             Text("Folder defaults")
         } footer: {
-            Text("New sessions in one of these folders, or in a folder inside it, start on its model instead of the default model. To add a folder, choose the folder and the model on the new session page and tick the box beside the model.")
+            Text("New sessions and new scheduled tasks in one of these folders, or in a folder inside it, start on its model instead of the default model. To add a folder, choose the folder and the model on the new session page and tick the box beside the model.")
                 .font(theme.font(size: 11.5))
                 .foregroundStyle(theme.textTertiary)
         }
