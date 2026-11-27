@@ -137,6 +137,15 @@ public struct ModelFolder: Hashable, Sendable, Identifiable {
     public var all: [ModelChoice] { current + older }
 }
 
+/// The models one local runtime runs, as the "On this Mac" folder groups them.
+public struct LocalModelGroup: Hashable, Sendable, Identifiable {
+    /// The engine's provider id: `ollama`, `lmstudio`.
+    public var id: String
+    /// "Ollama", "LM Studio".
+    public var name: String
+    public var choices: [ModelChoice]
+}
+
 /// What the rules read from one model id and name.
 public struct ModelIdentity: Hashable, Sendable {
     /// Nil when no maker is recognised.
@@ -343,7 +352,9 @@ public enum ModelCatalog {
         var entries: [String: Entry] = [:]
         var keys: [String] = []
         for (position, model) in models.enumerated() {
-            let kind = billing.map { ModelBilling.lookup(model.ref, in: $0) } ?? defaultBilling(model.ref)
+            // A model the map does not name is billed as the catalog would bill it without a map, so a local runtime's
+            // model stays on this Mac whether or not the engines have said so yet.
+            let kind = billing.map { ModelBilling.lookup(model.ref, in: $0, fallback: defaultBilling(model.ref)) } ?? defaultBilling(model.ref)
             var identity = identity(of: model)
             let key: String
             if kind == .local {
@@ -474,11 +485,19 @@ public enum ModelCatalog {
         }
     }
 
-    /// Without a billing map: Claude's own providers are known, everything else is billed to a key.
+    /// Without a billing map: Claude's own providers are known, and so are the local runtimes the engine finds by
+    /// itself (`LocalRuntime.known(providerID:)`: Ollama, LM Studio, vLLM) and the servers Ensemble wrote into
+    /// OpenCode's config (`ensemble-` ids, only ever local addresses), whose models are on this Mac or the user's
+    /// network unless they run elsewhere (Ollama's cloud models). Everything else is billed to a key.
     static func defaultBilling(_ ref: ModelRef) -> ModelBilling {
         switch ref.providerID {
-        case "claude-code", "antigravity": .subscription
-        default: .apiKey
+        case "claude-code", "antigravity": return .subscription
+        default:
+            if LocalRuntime.known(providerID: ref.providerID) != nil || LocalRuntime.isRegisteredByEnsemble(providerID: ref.providerID),
+               !LocalModel.runsElsewhere(providerID: ref.providerID, modelID: ref.id) {
+                return .local
+            }
+            return .apiKey
         }
     }
 
@@ -519,6 +538,32 @@ public enum ModelCatalog {
         let staysFolded: Set<String> = [ModelMaker.free.id, ModelMaker.local.id, ModelMaker.other.id]
         if let current = folder(for: ref, in: folders), !staysFolded.contains(current.maker.id) { return current }
         return folders.first { !staysFolded.contains($0.maker.id) } ?? folders.first
+    }
+
+    /// The models of a folder by the program that runs them, for the "On this Mac" folder: the runtimes Ensemble looks
+    /// for first, in `LocalRuntime.known` order (Ollama, LM Studio), then any other provider by name. Each group is
+    /// sorted by model name.
+    public static func localGroups(_ folder: ModelFolder) -> [LocalModelGroup] {
+        var groups: [String: LocalModelGroup] = [:]
+        for choice in folder.all {
+            guard let route = choice.primary else { continue }
+            let id = route.ref.providerID
+            let name = LocalRuntime.known(providerID: id)?.name ?? route.providerName
+            groups[id, default: LocalModelGroup(id: id, name: name, choices: [])].choices.append(choice)
+        }
+        let knownOrder = LocalRuntime.known.map(\.id)
+        return groups.values
+            .map { group in
+                var sorted = group
+                sorted.choices.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                return sorted
+            }
+            .sorted { a, b in
+                let ra = knownOrder.firstIndex(of: a.id) ?? knownOrder.count
+                let rb = knownOrder.firstIndex(of: b.id) ?? knownOrder.count
+                if ra != rb { return ra < rb }
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
     }
 
     /// Choices whose name, tier, maker, provider or id contain every word of `query`, newest models first within each

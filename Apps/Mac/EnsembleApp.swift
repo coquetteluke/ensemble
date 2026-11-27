@@ -74,6 +74,10 @@ final class AppEngine {
         let defaults = UserDefaults.standard
         newStore.defaultModel = defaults.string(forKey: "defaultModel").flatMap(ModelRef.init(string:))
         newStore.defaultPermissionMode = defaults.string(forKey: "defaultPermissionMode").flatMap(PermissionMode.init(rawValue:)) ?? .auto
+        // Ollama, LM Studio, other runtimes on their usual ports and servers added in Settings: whether each answers,
+        // its models' size, context and tool calling. OpenCode's config is only written from a button in Settings.
+        // Sample data never asks this Mac's runtimes, never starts one and never writes a config.
+        newStore.watchLocalModels(Self.usePreview ? LocalModelSamples.center() : LocalModelsCenter.forThisMac(isPreview: false))
         store = newStore
         // Ensemble's tools for agents (propose_session, the browser tools); never in previews.
         if !Self.usePreview { AgentToolsCenter.shared.start(store: newStore) }
@@ -94,6 +98,9 @@ final class AppEngine {
         AttentionCenter.shared.extraNeedsYou = { [weak roomsController] in roomsController?.decisionsWaiting ?? 0 }
         Task {
             await newStore.start()
+            // One look at the local runtimes once the model list is in, so a model whose runtime is not running is
+            // marked from the start. A refused connection returns at once; nothing waits for this.
+            Task { await newStore.localModels?.refresh() }
             // Scheduled tasks and usage totals run inside Ensemble, for every engine.
             ScheduleCenter.shared.start(store: newStore, preview: Self.usePreview)
             UsageCenter.shared.start(store: newStore, preview: Self.usePreview)

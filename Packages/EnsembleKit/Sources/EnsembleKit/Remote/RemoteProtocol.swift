@@ -577,15 +577,19 @@ public struct RemoteModelOption: Codable, Hashable, Sendable, Identifiable {
     public var name: String
     public var makerName: String
     public var engineLabel: String
+    /// Who pays for the model: a `ModelBilling` raw value ("subscription", "apiKey", "free", "local"). Added after
+    /// protocol 4 shipped: optional, so a phone decodes a Mac that does not send it, and an older phone skips it.
+    public var billing: String?
 
     public var id: String { "\(providerID)/\(modelID)" }
 
-    public init(providerID: String, modelID: String, name: String, makerName: String, engineLabel: String) {
+    public init(providerID: String, modelID: String, name: String, makerName: String, engineLabel: String, billing: String? = nil) {
         self.providerID = providerID
         self.modelID = modelID
         self.name = name
         self.makerName = makerName
         self.engineLabel = engineLabel
+        self.billing = billing
     }
 }
 

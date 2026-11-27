@@ -10,9 +10,11 @@ Serves:
   GET  /health
 
 With `--flavor ollama` it also answers like an Ollama server: GET /, /api/version, /api/tags, /api/ps and
-POST /api/show, and /v1/models lists the same three models. With `--flavor lmstudio` it also answers
-GET /api/v1/models and /api/v0/models, and /v1/models lists the same models. The chat and image routes are the same
-in every flavor.
+POST /api/show, and /v1/models lists the same three models. POST /api/create with `from` and `parameters.num_ctx`
+makes a copy of one of them in memory (nothing is downloaded or written), which the lists then show.
+With `--flavor lmstudio` it also answers GET /api/v1/models and /api/v0/models, /v1/models lists the same models,
+and any other GET gets status 200 with an error object, as LM Studio itself answers.
+The chat and image routes are the same in every flavor.
 
 Replies come from a script file (JSON). Example:
 
@@ -95,15 +97,26 @@ def ollama_details(model, listing):
     return details
 
 
-def ollama_tags():
+def ollama_tags(models=None):
     return {"models": [{
         "name": m["name"], "model": m["name"], "modified_at": m["modified_at"], "size": m["size"], "digest": m["digest"],
-        "details": ollama_details(m, True), "capabilities": m["capabilities"]} for m in OLLAMA_MODELS]}
+        "details": ollama_details(m, True), "capabilities": m["capabilities"]} for m in (models or OLLAMA_MODELS)]}
 
 
-def ollama_show(name):
+def ollama_copy(source, name, num_ctx):
+    """What `POST /api/create` with `from` makes: the same weights under another name, with its own `num_ctx`. The
+    digest is that of the new manifest, so it differs from the source's."""
+    copy = dict(source)
+    copy["name"] = name
+    copy["digest"] = uuid.uuid5(uuid.NAMESPACE_URL, name + "|" + str(num_ctx)).hex * 2
+    copy["modified_at"] = time.strftime("%Y-%m-%dT%H:%M:%S-05:00")
+    copy["num_ctx"] = num_ctx
+    return copy
+
+
+def ollama_show(name, models=None):
     """The `/api/show` answer for one model, or None. The long texts (license, modelfile, tokenizer lists) are cut."""
-    for m in OLLAMA_MODELS:
+    for m in (models or OLLAMA_MODELS):
         if m["name"] != name:
             continue
         answer = {
@@ -124,6 +137,9 @@ def ollama_show(name):
         }
         if "tools" in m["capabilities"]:
             answer["system"] = "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+        if m.get("num_ctx"):
+            # Ollama lists a model's own parameters as text, one per line, the name padded to a column.
+            answer["parameters"] = "num_ctx                        %d" % m["num_ctx"]
         return answer
     return None
 
@@ -167,10 +183,11 @@ def lmstudio_models():
     return {"models": models}
 
 
-def openai_models(flavor):
+def openai_models(flavor, ollama_models=None):
     """The `/v1/models` list: the flavor's own models, or the one mock model."""
     if flavor == "ollama":
-        entries = [{"id": m["name"], "object": "model", "created": m["created"], "owned_by": "library"} for m in OLLAMA_MODELS]
+        entries = [{"id": m["name"], "object": "model", "created": m["created"], "owned_by": "library"}
+                   for m in (ollama_models or OLLAMA_MODELS)]
     elif flavor == "lmstudio":
         entries = [{"id": m["id"], "object": "model", "owned_by": "organization_owner"} for m in LMSTUDIO_MODELS]
     else:
@@ -436,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
         elif flavor == "ollama" and path == "/api/version":
             self._send_json(200, {"version": OLLAMA_VERSION})
         elif flavor == "ollama" and path == "/api/tags":
-            self._send_json(200, ollama_tags())
+            self._send_json(200, ollama_tags(self.server.ollama_models()))
         elif flavor == "ollama" and path == "/api/ps":
             # The list of loaded models. The mock never loads one.
             self._send_json(200, {"models": []})
@@ -449,7 +466,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/v1/models" or (flavor == "openai" and path.endswith("/models")):
             # Without a flavor any path ending in /models lists the mock model. A flavor answers like the real
             # server: only its own paths.
-            self._send_json(200, openai_models(flavor))
+            self._send_json(200, openai_models(flavor, self.server.ollama_models()))
+        elif flavor == "lmstudio":
+            # LM Studio answers a path it does not have with status 200 and an error object (captured from LM Studio
+            # on 2026-11-27), not with a 404.
+            self._send_json(200, {"error": "Unexpected endpoint or method. (GET %s)" % self.path.split("?")[0]})
         else:
             self._send_json(404, {"error": {"message": "not found: " + self.path}})
 
@@ -465,6 +486,9 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0].rstrip("/")
         if self.server.flavor == "ollama" and path == "/api/show":
             self._ollama_show(body)
+            return
+        if self.server.flavor == "ollama" and path == "/api/create":
+            self._ollama_create(body)
             return
         if path.endswith("/images/generations"):
             self._image(body)
@@ -482,11 +506,45 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ollama_show(self, body):
         name = body.get("model") or body.get("name") or ""
-        answer = ollama_show(name)
+        answer = ollama_show(name, self.server.ollama_models())
         if answer is None:
             self._send_json(404, {"error": "model '%s' not found" % name})
         else:
             self._send_json(200, answer)
+
+    def _ollama_create(self, body):
+        """`POST /api/create` the way a copy is made from a model that is already there: `model` is the new name, `from`
+        the existing model, `parameters` the new model's own parameters. With `stream: false` Ollama answers once with
+        `{"status": "success"}`. Only copies are made here: anything that would download or read files is refused."""
+        name = body.get("model") or body.get("name") or ""
+        source_name = body.get("from") or ""
+        parameters = body.get("parameters") or {}
+        if not name:
+            self._send_json(400, {"error": "a model name is required"})
+            return
+        if not source_name or body.get("files") or body.get("modelfile"):
+            self._send_json(400, {"error": "the mock only makes copies of existing models with from"})
+            return
+        source = next((m for m in self.server.ollama_models() if m["name"] == source_name), None)
+        if source is None:
+            self._send_json(404, {"error": "model '%s' not found" % source_name})
+            return
+        try:
+            num_ctx = int(parameters.get("num_ctx") or 0)
+        except (TypeError, ValueError):
+            num_ctx = 0
+        self.server.add_ollama_copy(ollama_copy(source, name, num_ctx or None))
+        if body.get("stream") is False:
+            self._send_json(200, {"status": "success"})
+        else:
+            # Ollama streams its progress as JSON lines when `stream` is not false.
+            data = b"".join(json.dumps(line).encode("utf-8") + b"\n" for line in (
+                {"status": "using existing layer sha256:" + source["digest"]}, {"status": "writing manifest"}, {"status": "success"}))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
     def _image(self, body):
         """`POST /v1/images/generations`: one small PNG as base64, whatever size or count was asked for."""
@@ -598,6 +656,18 @@ class MockServer(ThreadingHTTPServer):
         self.verbose = verbose
         self.flavor = flavor
         self.log_lock = threading.Lock()
+        # Copies made through `POST /api/create`, in memory only.
+        self.ollama_copies = []
+        self.copies_lock = threading.Lock()
+
+    def ollama_models(self):
+        with self.copies_lock:
+            copies = list(self.ollama_copies)
+        return OLLAMA_MODELS + [c for c in copies if c["name"] not in {m["name"] for m in OLLAMA_MODELS}]
+
+    def add_ollama_copy(self, copy):
+        with self.copies_lock:
+            self.ollama_copies = [c for c in self.ollama_copies if c["name"] != copy["name"]] + [copy]
 
     def record(self, path, body):
         if not self.log_path:

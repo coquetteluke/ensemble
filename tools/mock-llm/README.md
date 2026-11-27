@@ -73,7 +73,8 @@ OpenCode 2.3 tool names: `shell` (not `bash`), `subagent` (args `agent`, `descri
 ## Local server flavors
 
 The chat and image routes are the same in every flavor. A flavor adds the server's own routes and makes `/v1/models`
-list the flavor's models instead of `mock-1`. Other paths ending in `/models` answer 404, as on the real servers.
+list the flavor's models instead of `mock-1`. Other paths answer as on the real servers: 404 on Ollama, status 200 with
+`{"error": "Unexpected endpoint or method. (GET /path)"}` on LM Studio (captured from LM Studio on 2026-11-27).
 
 `--flavor ollama`, from answers captured from Ollama 0.40.17 on 2026-11-27 (three tags of one model, of which only
 `qwen2.5-coder:7b` has the `tools` capability):
@@ -87,19 +88,26 @@ list the flavor's models instead of `mock-1`. Other paths ending in `/models` an
   `qwen2.context_length`), `modified_at`, `template_source`, and `system` for the chat model. The long texts
   (`license`, `modelfile`, `template`, the tokenizer lists) are cut short. An unknown model answers 404 with
   `{"error": "model 'x' not found"}`.
+- `POST /api/create` with `model` (the new name), `from` (one of the models above) and `parameters.num_ctx` makes a
+  copy in memory, as Ollama does from the same weights without a download. With `"stream": false` it answers
+  `{"status": "success"}`, else three JSON lines of progress. The copy then shows in `/api/tags`, `/v1/models` and
+  `/api/show` (with `parameters` holding its `num_ctx` line). An unknown `from` answers 404; a request with `files` or
+  `modelfile` is refused: the mock makes copies only.
 
 `--flavor lmstudio`:
 
 - `GET /api/v0/models` answers the three models of the example in LM Studio's REST API documentation (`id`, `object`,
   `type` of `vlm`, `llm` or `embeddings`, `publisher`, `arch`, `compatibility_type`, `quantization`, `state`,
-  `max_context_length`). **This shape was not captured from a running LM Studio.** Replace it with a real answer the
-  first time LM Studio's server runs. `owned_by` in `/v1/models` is from memory as well.
+  `max_context_length`). Written from LM Studio's documentation; a capture from LM Studio on 2026-11-27 (only its
+  bundled embedding model, `Packages/EnsembleKit/Tests/EnsembleKitTests/Fixtures/local/lmstudio-captured-*`) has the
+  same fields, and `owned_by` in `/v1/models` is `organization_owner` there too.
 - `GET /api/v1/models` answers the same three models in the newer shape, the list OpenCode's own LM Studio discovery
   reads: `{"models": [...]}` with `type` (`llm` or `embedding`), `publisher`, `key`, `display_name`, `architecture`,
   `quantization` (`name`, `bits_per_weight`), `size_bytes`, `params_string`, `loaded_instances` (always empty),
   `max_context_length`, `format` and, for the two chat models, `capabilities` (`vision`, `trained_for_tool_use`). Only
   `meta-llama-3.1-8b-instruct` is trained for tool use. The field names are the ones OpenCode 2.3.0 decodes plus
-  those in LM Studio's documentation. **Not captured from a running LM Studio either.**
+  those in LM Studio's documentation. The capture has every one of them except `architecture` and `capabilities`,
+  which its embedding model leaves out.
 
 ## Registering it with OpenCode
 

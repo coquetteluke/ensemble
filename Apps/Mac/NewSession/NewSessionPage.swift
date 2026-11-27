@@ -88,7 +88,7 @@ struct NewSessionPage: View {
         .task(id: store.models.count) {
             guard !isSnapshot, let billing = store.engine as? any EngineModelBilling else { return }
             modelBilling = try? await billing.modelBilling()
-            // Now the catalog knows which models run on this Mac: show the default as the composer would list it.
+            // Now the catalog knows who pays for each model: show the default as the composer would list it.
             if !modelPickedByHand { applyDefaultModel() }
         }
         .onAppear(perform: loadDefaults)
@@ -218,7 +218,9 @@ struct NewSessionPage: View {
         .accessibilityLabel("Model")
         .accessibilityValue(selectedModelName)
         .popover(isPresented: $showModelMenu, arrowEdge: .bottom) {
-            ModelPickerView(models: store.models, billing: modelBilling, current: ModelRef(string: modelID), context: nil) { ref in
+            // The page's job is a new agent session: models that cannot do it, or whose runtime is not running, are marked.
+            ModelPickerView(models: store.models, billing: modelBilling, current: ModelRef(string: modelID), context: nil,
+                            notesStore: store) { ref in
                 showModelMenu = false
                 pickModel(ref)
             }
@@ -347,7 +349,7 @@ struct NewSessionPage: View {
         window.composerFocusToken &+= 1
     }
 
-    /// The folder's default model, else the app's, else the first available one.
+    /// The folder's default model, else the app's, else the first one a session can use.
     private func applyDefaultModel() {
         let choice = store.defaultModelChoice(forFolder: directory)
         modelID = shownRef(for: choice.model)?.description ?? ""
@@ -355,13 +357,15 @@ struct NewSessionPage: View {
         modelPickedByHand = false
     }
 
-    /// `wanted` as the route the composer would use (`claude-code/default` is listed as Opus). Until the engines have
-    /// said who pays for each model the catalog cannot tell the models on this Mac apart and would answer with another
-    /// Ollama tag, so before that the model is taken exactly as it is; the page asks again once the answer is in.
+    /// `wanted` as the route the composer would use (`claude-code/default` is listed as Opus). With nothing wanted, the
+    /// first model in picker order that a session can use now (signed in, able to call tools, its local runtime
+    /// running), else the first that is set up. The catalog keeps every Ollama and LM Studio model apart even before
+    /// the engines have said who pays, so this holds before `modelBilling` arrives too.
     private func shownRef(for wanted: ModelRef?) -> ModelRef? {
-        guard let modelBilling else { return wanted ?? store.models.first(where: \.available)?.ref }
         let folders = ModelCatalog.folders(store.models, billing: modelBilling)
-        let fallback = folders.lazy.flatMap(\.all).first(where: \.available)?.primary?.ref
+        let usable = { (ref: ModelRef) in store.model(for: ref).map(store.isUsable) ?? false }
+        let fallback = folders.lazy.flatMap(\.all).compactMap(\.primary?.ref).first(where: usable)
+            ?? store.models.first(where: store.isUsable)?.ref
             ?? store.models.first(where: \.available)?.ref
         return ModelCatalog.resolvedRef(for: wanted ?? fallback, in: folders)
     }
