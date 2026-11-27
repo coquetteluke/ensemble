@@ -326,6 +326,17 @@ private let engineList = [opus, coder3bBase, coder7b, coder7bBase, gemma, cloud,
     }
 }
 
+@Suite struct PreviewFallbackModelTests {
+    @Test func aSessionWithoutAModelGetsOneThatCanCallTools() {
+        #expect(PreviewEngine.fallbackModel(in: [coder3bBase, coder7b, opus]) == coder7b.ref)
+        // Unknown is not known to lack tools.
+        #expect(PreviewEngine.fallbackModel(in: [info("x", "unknown"), coder7b]) == ModelRef(providerID: "x", id: "unknown"))
+        // Nothing can call tools: the first that is set up, as before.
+        #expect(PreviewEngine.fallbackModel(in: [info("y", "off", available: false), coder3bBase]) == coder3bBase.ref)
+        #expect(PreviewEngine.fallbackModel(in: []) == nil)
+    }
+}
+
 @Suite struct RemoteModelOptionBillingTests {
     /// `RemoteModelOption` as phones before the billing field decode it.
     private struct OldOption: Codable, Equatable {
