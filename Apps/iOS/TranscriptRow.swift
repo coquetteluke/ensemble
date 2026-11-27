@@ -41,7 +41,20 @@ struct TranscriptRow: View {
         case .reasoning(_, let text, let streaming):
             RemoteReasoningRow(text: text, streaming: streaming)
         case .tool(let tool):
-            RemoteToolRow(tool: tool)
+            // A picture made with Ensemble's image tool hangs on the call's row (`SessionStore.attachGeneratedPicture`).
+            let pictures = client.openTranscript?.attachments[tool.id] ?? []
+            if pictures.isEmpty {
+                RemoteToolRow(tool: tool)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    RemoteToolRow(tool: tool)
+                    ForEach(pictures) { picture in
+                        AttachmentChipRow(attachment: picture, sessionID: client.openTranscript?.sessionID, client: client)
+                    }
+                    .padding(.trailing, 48)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         case .permission(let request):
             if request.isQuestion {
                 RemoteQuestionCard(request: request, client: client, onError: onError)

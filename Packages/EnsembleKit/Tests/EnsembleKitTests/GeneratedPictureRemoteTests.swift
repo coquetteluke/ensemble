@@ -1,0 +1,212 @@
+#if os(macOS)
+import Foundation
+import Testing
+@testable import EnsembleKit
+
+/// A saved picture hangs on the row of the tool call that asked for it, in the session's attachments table, and goes
+/// to the phone with the transcript: no new row kind, no new message.
+@MainActor @Suite struct GeneratedPictureRowsTests {
+    static func tool(_ id: String, _ name: String, input: String = "{}") -> TranscriptItem {
+        .tool(ToolCallInfo(id: id, name: name, title: name, inputJSON: input, status: .succeeded))
+    }
+
+    static func saved(_ id: String = "Card-1:x", session: String = "s1", anchor: String?, path: String = "/tmp/pics/fox.png",
+                      format: String? = "PNG", tool: String? = nil) -> GeneratedImage {
+        GeneratedImage(id: id, sessionID: session, prompt: "A fox", modelName: "Mock Image 1", path: path, format: format,
+                       status: .saved, anchorItemID: anchor, toolItemID: tool)
+    }
+
+    @Test func theAttachmentIDIsStableAndSafeForThePhonesCache() throws {
+        let card = Self.saved(anchor: nil)
+        #expect(card.attachmentID == "generated-card-1x")
+        let attachment = try #require(card.attachment)
+        #expect(attachment.id == card.attachmentID)
+        #expect(attachment.kind == .image)
+        #expect(attachment.name == "fox.png")
+        #expect(attachment.mediaType == "image/png")
+        #expect(attachment.path == "/tmp/pics/fox.png")
+        #expect(Self.saved(anchor: nil, path: "/tmp/a.jpg", format: nil).attachment?.mediaType == "image/jpeg")
+        // Only a saved picture with a file is an attachment.
+        var waiting = card
+        waiting.status = .generating
+        #expect(waiting.attachment == nil)
+        #expect(Self.saved(anchor: nil, path: "").attachment == nil)
+    }
+
+    @Test func theRowIsTheFirstImageCallFromTheAnchorOnThatNoOtherCardUses() {
+        let items: [TranscriptItem] = [
+            .user(id: "u1", text: "Make two pictures", date: Date()),
+            Self.tool("t0", "mcp__ensemble__generate_image"),
+            .agentText(id: "a1", text: "One more", agentID: nil, streaming: false),
+            Self.tool("t1", "bash"),
+            Self.tool("t2", "ensemble_generate_image"),
+            Self.tool("t3", "call_mcp_tool", input: #"{"ServerName": "ensemble", "ToolName": "generate_image"}"#),
+            Self.tool("t4", "call_mcp_tool", input: #"{"ServerName": "rea", "ToolName": "read_bytes"}"#),
+        ]
+        #expect(GeneratedPictureRows.row(for: Self.saved(anchor: "u1"), in: items, taken: []) == "t0")
+        #expect(GeneratedPictureRows.row(for: Self.saved(anchor: "u1"), in: items, taken: ["t0"]) == "t2")
+        #expect(GeneratedPictureRows.row(for: Self.saved(anchor: "a1"), in: items, taken: ["t2"]) == "t3")
+        // An older call before the anchor is never taken; a generic MCP call of another tool is not an image call.
+        #expect(GeneratedPictureRows.row(for: Self.saved(anchor: "t4"), in: items, taken: []) == nil)
+        // Without the anchor in the transcript, the newest image call.
+        #expect(GeneratedPictureRows.row(for: Self.saved(anchor: "gone"), in: items, taken: []) == "t3")
+        #expect(GeneratedPictureRows.row(for: Self.saved(anchor: nil), in: items, taken: ["t3", "t2"]) == "t0")
+    }
+
+    @Test func aSavedPictureHangsOnItsRowAndGoesToThePhoneWithoutItsPath() throws {
+        let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
+        let photo = MessageAttachment(id: "u1:0", kind: .image, name: "sketch.png", mediaType: "image/png", path: "/tmp/sketch.png")
+        store.seed(StoreSeed(sessions: [EngineSession(id: "s1", title: "Pictures", directory: "/tmp/p")],
+                             transcripts: ["s1": [
+                                .user(id: "u1", text: "", date: Date()),
+                                Self.tool("t1", "mcp__ensemble__generate_image", input: #"{"prompt": "A fox"}"#),
+                                .agentText(id: "a1", text: "Saved.", agentID: nil, streaming: false),
+                             ]],
+                             attachments: ["u1": [photo]]))
+        let card = Self.saved(anchor: "u1")
+        store.generatedImages.add(card)
+
+        #expect(store.attachGeneratedPicture(card.id))
+        let session = try #require(store.session("s1"))
+        let expected = try #require(card.attachment)
+        #expect(session.attachments["t1"] == [expected])
+        #expect(store.generatedImages.image(card.id)?.toolItemID == "t1")
+        // Again: nothing changes, and the user's own picture is untouched.
+        #expect(!store.attachGeneratedPicture(card.id))
+        #expect(session.attachments["u1"] == [photo])
+        #expect(store.generatedPictureAttachments() == ["s1": [card.attachmentID]])
+
+        let rows = RemoteTranscript.remoteRows(session.items, attachments: session.attachments)
+        #expect(rows.attachments["t1"]?.map(\.id) == [card.attachmentID])
+        #expect(rows.attachments["t1"]?.first?.path == nil)
+        #expect(rows.attachments["u1"]?.first?.path == nil)
+        // The stand-in words are for user rows only: the tool row keeps its shape.
+        #expect(rows.items[0] == .user(id: "u1", text: "Picture", date: session.items[0].userDate ?? Date()))
+        #expect(rows.items[1] == session.items[1])
+    }
+
+    @Test func cardsThatAreNotSavedOrHaveNoRowAddNothing() {
+        let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
+        store.seed(StoreSeed(sessions: [EngineSession(id: "s1", title: "Pictures", directory: "/tmp/p")],
+                             transcripts: ["s1": [.user(id: "u1", text: "Draw", date: Date()), Self.tool("t1", "bash")]]))
+        var failed = Self.saved(id: "c-failed", anchor: "u1")
+        failed.status = .failed("No")
+        store.generatedImages.add(failed)
+        store.generatedImages.add(Self.saved(id: "c-norow", anchor: "u1"))
+        store.generatedImages.add(Self.saved(id: "c-gone", session: "gone", anchor: nil))
+        #expect(store.attachGeneratedPictures().isEmpty)
+        #expect(store.session("s1")?.attachments.isEmpty == true)
+        #expect(store.generatedPictureAttachments().isEmpty)
+    }
+
+    @Test func savedPicturesComeBackOnTheirRowsAfterARelaunch() {
+        let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
+        store.seed(StoreSeed(sessions: [EngineSession(id: "s1", title: "Pictures", directory: "/tmp/p")],
+                             transcripts: ["s1": [Self.tool("t1", "ensemble_generate_image"), Self.tool("t2", "ensemble_generate_image")]]))
+        store.generatedImages.add(Self.saved(id: "c1", anchor: nil, tool: "t1"))
+        store.generatedImages.add(Self.saved(id: "c2", anchor: "t1"))
+        #expect(store.attachGeneratedPictures() == ["s1"])
+        #expect(store.session("s1")?.attachments["t1"]?.map(\.id) == ["generated-c1"])
+        #expect(store.session("s1")?.attachments["t2"]?.map(\.id) == ["generated-c2"])
+    }
+}
+
+private extension TranscriptItem {
+    var userDate: Date? {
+        if case .user(_, _, let date) = self { return date }
+        return nil
+    }
+}
+
+/// A Mac whose one session gets a generated picture while the phone has it open.
+actor GeneratedPictureHost: RemoteHost {
+    private var transcriptValue: RemoteTranscript
+    private let picture: Data
+    private var continuations: [UUID: AsyncStream<RemoteUpdate>.Continuation] = [:]
+
+    init(transcript: RemoteTranscript, picture: Data) {
+        transcriptValue = transcript
+        self.picture = picture
+    }
+
+    func hubSnapshot() async -> RemoteHubSnapshot { RemoteHubSnapshot(sessions: []) }
+    func transcript(sessionID: String) async throws -> RemoteTranscript {
+        guard sessionID == transcriptValue.sessionID else { throw RemoteError(.notFound, "No session \(sessionID)") }
+        return transcriptValue
+    }
+    func rooms() async -> [RemoteRoom] { [] }
+    func usageSummary() async -> RemoteUsageSummary { RemoteUsageSummary() }
+    func updates() async -> AsyncStream<RemoteUpdate> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<RemoteUpdate>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        continuations[id] = continuation
+        return stream
+    }
+    func sendMessage(_ text: String, to target: RemoteTarget, agent: String?) async throws {}
+    func replyPermission(sessionID: String, requestID: String, decision: PermissionDecision) async throws {}
+    func setPermissionMode(_ mode: PermissionMode, for target: RemoteTarget) async throws {}
+    func interrupt(_ target: RemoteTarget) async throws {}
+    func controlRoom(_ roomID: UUID, action: RemoteRoomAction) async throws {}
+
+    func attachmentPreview(sessionID: String, attachmentID: String) async throws -> RemoteAttachmentPreview {
+        guard sessionID == transcriptValue.sessionID,
+              transcriptValue.attachments.values.flatMap({ $0 }).contains(where: { $0.id == attachmentID }) else {
+            throw RemoteError(.notFound, "No picture \(attachmentID)")
+        }
+        return RemoteAttachmentPreview(attachmentID: attachmentID, mediaType: "image/png", data: picture)
+    }
+
+    /// The picture landed: the whole transcript goes out again, as the Mac does when a picture is saved.
+    func land(_ transcript: RemoteTranscript) {
+        transcriptValue = transcript
+        for continuation in continuations.values { continuation.yield(.transcriptUpdated(transcript: transcript)) }
+    }
+}
+
+@MainActor @Suite(.serialized) struct GeneratedPictureLoopbackTests {
+    @Test func aPictureThatLandsReachesTheOpenChatUnderItsToolRow() async throws {
+        let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
+        let items: [TranscriptItem] = [
+            .user(id: "u1", text: "Draw a fox", date: Date()),
+            GeneratedPictureRowsTests.tool("t1", "mcp__ensemble__generate_image", input: #"{"prompt": "A fox"}"#),
+        ]
+        store.seed(StoreSeed(sessions: [EngineSession(id: "s1", title: "Pictures", directory: "/tmp/p")], transcripts: ["s1": items]))
+        func remote() throws -> RemoteTranscript {
+            let session = try #require(store.session("s1"))
+            let rows = RemoteTranscript.remoteRows(session.items, attachments: session.attachments)
+            return RemoteTranscript(sessionID: "s1", title: "Pictures", items: rows.items, attachments: rows.attachments)
+        }
+        let host = GeneratedPictureHost(transcript: try remote(), picture: TestPictures.png)
+        let token = RemoteToken.generate()
+        let server = RemoteServer(host: host, token: token, configuration: RemoteServer.Configuration(
+            port: 0, bindAddresses: ["127.0.0.1"], macName: "Loopback Mac", heartbeatInterval: .seconds(15), helloTimeout: .seconds(30)))
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let port = try #require(await server.boundPort)
+        let client = RemoteClient(pairing: RemotePairing(hosts: ["127.0.0.1"], port: Int(port), token: token, macName: "Loopback Mac"),
+                                  deviceName: "Test Phone", deviceID: "test-\(UUID().uuidString)")
+        client.handshakeTimeout = .seconds(30)
+        client.requestTimeout = .seconds(60)
+        client.start()
+        defer { client.stop() }
+        try await waitUntil("connected") { client.state.isConnected }
+        try await client.open(sessionID: "s1")
+        try await waitUntil("transcript open") { client.openTranscript?.sessionID == "s1" }
+        #expect(client.openTranscript?.attachments.isEmpty == true)
+
+        let card = GeneratedPictureRowsTests.saved(anchor: "u1")
+        store.generatedImages.add(card)
+        #expect(store.attachGeneratedPicture(card.id))
+        await host.land(try remote())
+
+        try await waitUntil("picture under the tool row") { client.openTranscript?.attachments["t1"]?.isEmpty == false }
+        let picture = try #require(client.openTranscript?.attachments["t1"]?.first)
+        #expect(picture.id == card.attachmentID)
+        #expect(picture.kind == .image)
+        #expect(picture.path == nil)
+        #expect(client.openTranscript?.items == items)
+        let preview = try await client.attachmentPreview(sessionID: "s1", attachmentID: picture.id)
+        #expect(preview.data == TestPictures.png)
+    }
+}
+#endif

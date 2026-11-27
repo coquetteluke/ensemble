@@ -21,6 +21,8 @@ final class ImageToolApp {
     var latestItem: String? = "item-9"
     var secondOpinion: (model: ModelRef, name: String)?
     var asked: [AskAgentRequest] = []
+    /// Cards the coordinator reported as saved (`AgentToolsEnvironment.imageSaved`).
+    var savedCards: [String] = []
     let root: URL
     let folder: String
     let support: URL
@@ -65,7 +67,8 @@ final class ImageToolApp {
             recordImageCost: { [unowned self] in costs.append($0) },
             imagesPerDay: { [unowned self] in perDay },
             generatedImagesFolder: { [unowned self] in support },
-            secondOpinionModel: { [unowned self] _ in secondOpinion }), images: images)
+            secondOpinionModel: { [unowned self] _ in secondOpinion },
+            imageSaved: { [unowned self] in savedCards.append($0) }), images: images)
     }
 }
 

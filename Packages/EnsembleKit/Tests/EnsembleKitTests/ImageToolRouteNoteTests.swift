@@ -70,6 +70,24 @@ final class ImageRouteHost: AgentToolsHost, Sendable {
         #expect(after.description?.contains("instead of an image tool of your own") == true)
     }
 
+    /// The app hangs a picture on its tool row (for the phone) only once the file is saved, once per picture.
+    @Test @MainActor func theAppHearsOfEachSavedPictureOnce() async throws {
+        let app = try ImageToolApp()
+        defer { app.cleanUp() }
+        app.add("A", mode: .bypass)
+        let coordinator = app.coordinator()
+        let caller = AgentToolsCaller(sessionID: "A", canUseSiteGrants: false)
+        #expect(!(await coordinator.handle(.generateImage(GenerateImageInput(prompt: "A red fox")), caller: caller)).isError)
+        let saved = try #require(coordinator.imageCards(for: "A").first)
+        #expect(saved.status == .saved)
+        #expect(app.savedCards == [saved.id])
+        // A failed picture is not reported.
+        app.answer = { _ in .failure(.provider("Busy")) }
+        app.add("A", mode: .bypass, turn: "2")
+        #expect(await coordinator.handle(.generateImage(GenerateImageInput(prompt: "A blue fox")), caller: caller).isError)
+        #expect(app.savedCards == [saved.id])
+    }
+
     @Test @MainActor func theCoordinatorCountsOnlyAModelThatIsOffered() async throws {
         let app = try ImageToolApp()
         defer { app.cleanUp() }
