@@ -83,6 +83,51 @@ struct SidebarTreeTests {
         #expect(shape(byState.groups[0].rows) == ["root+", ".child", ".elsewhere", "solo"])
     }
 
+    /// Command-1 to 9 count the rows on screen: sessions in a folded folder or under a folded parent have no row.
+    @Test func visibleOrderLeavesOutFoldedGroupsAndSessionsUnderAFoldedParent() {
+        let entries = [entry("pin", hoursAgo: 9, pinned: true), entry("pinChild", hoursAgo: 8, pinned: true),
+                       entry("child", hoursAgo: 1), entry("grandchild", hoursAgo: 1.5), entry("root", hoursAgo: 3),
+                       entry("solo", hoursAgo: 2), entry("site1", hoursAgo: 4, dir: "/a/site"), entry("site2", hoursAgo: 5, dir: "/a/site"),
+                       entry("docs", hoursAgo: 6, dir: "/a/docs")]
+        let parents = ["child": "root", "grandchild": "child", "pinChild": "pin"]
+        let result = SidebarArrangement.arrange(entries, grouping: .project, sort: .recent, parents: parents, now: now)
+        let all = ["pin", "pinChild", "solo", "root", "child", "grandchild", "site1", "site2", "docs"]
+        #expect(result.order.map(\.id) == all)
+        #expect(result.visibleOrder(collapsed: []).map(\.id) == all, "nothing folded: every session has a row")
+
+        // A folded folder: its sessions are gone and the sessions after it move up.
+        #expect(result.visibleOrder(collapsed: ["/a/site"]).map(\.id) == ["pin", "pinChild", "solo", "root", "child", "grandchild", "docs"])
+        #expect(result.visibleOrder(collapsed: ["/a/app"]).map(\.id) == ["pin", "pinChild", "site1", "site2", "docs"])
+        // A folded parent: every level under it is gone, the parent itself stays.
+        let links = SidebarArrangement.linksFoldKeyPrefix
+        #expect(result.visibleOrder(collapsed: [links + "root"]).map(\.id) == ["pin", "pinChild", "solo", "root", "site1", "site2", "docs"])
+        #expect(result.visibleOrder(collapsed: [links + "child"]).map(\.id)
+            == ["pin", "pinChild", "solo", "root", "child", "site1", "site2", "docs"])
+        // The Pinned section, and a folded parent inside it.
+        #expect(result.visibleOrder(collapsed: [SidebarArrangement.pinnedFoldKey]).map(\.id)
+            == ["solo", "root", "child", "grandchild", "site1", "site2", "docs"])
+        #expect(result.visibleOrder(collapsed: [links + "pin"]).map(\.id)
+            == ["pin", "solo", "root", "child", "grandchild", "site1", "site2", "docs"])
+        // Several at once. The fifth row is now "docs", not "child".
+        let shown = result.visibleOrder(collapsed: [links + "root", "/a/site", links + "pin"]).map(\.id)
+        #expect(shown == ["pin", "solo", "root", "docs"])
+        // Keys that fold nothing here change nothing: another folder, a session with nothing under it, a session id used
+        // as a group key, the Rooms section.
+        #expect(result.visibleOrder(collapsed: ["/a/other", links + "solo", "root", "rooms"]).map(\.id) == all)
+        #expect(result.visibleOrder(collapsed: ["/a/app", "/a/site", "/a/docs", SidebarArrangement.pinnedFoldKey]).isEmpty)
+    }
+
+    @Test func visibleOrderFollowsGroupsByStateAndDate() {
+        let entries = [entry("a", hoursAgo: 1), entry("b", hoursAgo: 30), entry("c", hoursAgo: 2)]
+        // `now` is 08:00 UTC: one and two hours ago are today, thirty hours ago is yesterday.
+        let byDate = SidebarArrangement.arrange(entries, grouping: .date, sort: .recent, now: now, calendar: ScheduleTestTime.calendar("UTC"))
+        #expect(byDate.groups.map(\.id) == ["date:today", "date:yesterday"])
+        #expect(byDate.visibleOrder(collapsed: ["date:today"]).map(\.id) == ["b"])
+        #expect(byDate.visibleOrder(collapsed: ["date:yesterday"]).map(\.id) == ["a", "c"])
+        let byState = SidebarArrangement.arrange(entries, grouping: .state, sort: .name, now: now)
+        #expect(byState.visibleOrder(collapsed: ["state:" + SidebarStateGroup.idle.rawValue]).isEmpty)
+    }
+
     @Test func pinnedParentLeavesChildAtTopLevel() {
         let entries = [entry("root", pinned: true), entry("child"), entry("pinnedChild", pinned: true)]
         let result = SidebarArrangement.arrange(entries, grouping: .project, sort: .name,
