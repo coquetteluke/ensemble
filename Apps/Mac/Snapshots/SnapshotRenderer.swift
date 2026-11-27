@@ -341,6 +341,9 @@ enum SnapshotRenderer {
                 ComposerQueueSnapshots.render(to: $0, zoom: $1)
                 return []
             },
+            SnapshotGroup(["composer-file-mention", "file-viewer-attach", "file-viewer-missing"]) {
+                ComposerMentionSnapshots.render(to: $0, zoom: $1)
+            },
             SnapshotGroup(["plan-card", "question-", "iphone-question", "mode-menu-plan"]) {
                 PlanQuestionSnapshots.render(to: $0, zoom: $1)
                 return []

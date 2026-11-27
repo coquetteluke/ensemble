@@ -316,7 +316,7 @@ struct MainView: View {
         case .file(let path, let line):
             FilesPane(link: search.filePreview ?? FileLink(path: path, line: line), base: paneBaseDirectory,
                       onOpen: { search.openFile(FileLink(path: $0)) }, onClose: { window.closeSidePane() },
-                      snapshotContent: snapshotFileContent)
+                      snapshotContent: snapshotFileContent, onAttach: AttachToMessage.action(store: store, window: window))
         case .files:
             FilesPane(link: nil, base: paneBaseDirectory, onOpen: { search.openFile(FileLink(path: $0)) },
                       onClose: { window.closeSidePane() })

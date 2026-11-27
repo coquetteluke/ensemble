@@ -68,7 +68,7 @@ struct FileViewerContent: Sendable {
 }
 
 /// The file viewer on the right of the window: line numbers, syntax colours, scrolled to the line an agent
-/// mentioned, with Copy path, Reveal in Finder and Open in.
+/// mentioned, with Attach to message, Copy path, Reveal in Finder and Open in.
 struct FileViewerPane: View {
     let link: FileLink
     /// The session's folder, for showing the path relative to it.
@@ -76,19 +76,25 @@ struct FileViewerPane: View {
     let onClose: () -> Void
     /// Space left for the title bar (the panel toggle sits there).
     var topInset: CGFloat = 46
+    /// Attaches the file at this path to the message box of the pane's session. Nil where no message box can take
+    /// it, and then the button is not shown.
+    var onAttach: ((String) -> Void)?
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var content: FileViewerContent?
     @State private var copied = false
+    @State private var attached = false
 
     static let width: CGFloat = 520
 
     /// Snapshots pass the content in, since they cannot wait for the load.
-    init(link: FileLink, base: String, onClose: @escaping () -> Void, topInset: CGFloat = 46, content: FileViewerContent? = nil) {
+    init(link: FileLink, base: String, onClose: @escaping () -> Void, topInset: CGFloat = 46, content: FileViewerContent? = nil,
+         onAttach: ((String) -> Void)? = nil) {
         self.link = link
         self.base = base
         self.onClose = onClose
         self.topInset = topInset
+        self.onAttach = onAttach
         self._content = State(initialValue: content)
     }
 
@@ -127,6 +133,16 @@ struct FileViewerPane: View {
             }
             .help(link.path)
             Spacer(minLength: theme.z(6))
+            if let onAttach, canAttach {
+                IconButton(attached ? "checkmark" : "paperclip", help: attached ? "Attached" : "Attach to message", size: 26) {
+                    onAttach(link.path)
+                    attached = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        attached = false
+                    }
+                }
+            }
             IconButton(copied ? "checkmark" : "doc.on.doc", help: copied ? "Copied" : "Copy path", size: 26) {
                 FileActions.copyPath(link)
                 copied = true
@@ -142,6 +158,12 @@ struct FileViewerPane: View {
         .padding(.leading, theme.z(14))
         .padding(.trailing, theme.z(8))
         .frame(height: theme.z(46))
+    }
+
+    /// A file that could not be opened (it is gone, or may not be read) has nothing to attach.
+    private var canAttach: Bool {
+        if case .unreadable = content?.kind { return false }
+        return true
     }
 
     /// "Sources/App" relative to the session folder, or the abbreviated folder when outside it.

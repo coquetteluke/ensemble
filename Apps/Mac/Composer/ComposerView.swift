@@ -4,7 +4,8 @@ import EnsembleKit
 
 /// Message box: text, attachments, attach button, permission-mode menu, model chip, dictation, send or stop.
 /// Above it: the agent's open question (`QuestionCardView`), messages queued while the agent works, and the side
-/// question panel (`/btw`, Command-semicolon).
+/// question panel (`/btw`, Command-semicolon). Typing `/` lists commands and typing `@` lists the folder's files;
+/// Command-Up in an empty box brings back the messages already sent.
 struct ComposerView: View {
     let store: SessionStore
     let session: SessionModel
@@ -19,6 +20,8 @@ struct ComposerView: View {
     var worktreeSwitchInMore = false
     /// Snapshots draw the "start a new session with this model" bar.
     var snapshotModelOffer: ModelChangeOffer?
+    /// Snapshots draw the `@` menu with these files (they never read the disk).
+    var snapshotMentionFiles: [FileTreeEntry]?
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
@@ -35,6 +38,18 @@ struct ComposerView: View {
     @State private var liveDictation = DictationController()
     /// Who pays for each model (from the engine), for the model menu's groups.
     @State private var modelBilling: [String: ModelBilling]?
+    /// Command-Up and Command-Down through the messages already sent.
+    @State private var recall = MessageRecall()
+    /// The `@word` the file menu is open for.
+    @State private var mention = FileMentionState()
+    /// The newest answer of the file search, and the typed text it answers (nil before the first answer).
+    @State private var mentionFound: [FileTreeEntry] = []
+    @State private var mentionFoundFor: String?
+    @State private var mentionSelection = 0
+    /// The pointer is over the `@` menu.
+    @State private var mentionHovered = false
+    /// Changes the text through the message field, so Undo and the cursor follow.
+    @State private var textEditor = ComposerTextEditor()
 
     private var dictation: DictationController { snapshotDictation ?? liveDictation }
 
@@ -79,12 +94,29 @@ struct ComposerView: View {
                         SlashCommandMenu(commands: slashMatches, selection: min(slashSelection, slashMatches.count - 1),
                                          onHover: { slashSelection = $0 }, onPick: pick)
                             .padding(.bottom, theme.z(8))
+                    } else if mentionMenuOpen {
+                        FileMentionMenu(files: mentionFiles, root: session.directory,
+                                        selection: min(mentionSelection, max(mentionFiles.count - 1, 0)),
+                                        searching: mentionSearching, onHover: { mentionSelection = $0 },
+                                        onPick: { file in
+                                            pickMention(file)
+                                            window.composerFocusToken &+= 1
+                                        })
+                            .onHover { mentionHovered = $0 }
+                            .onDisappear { mentionHovered = false }
+                            .padding(.bottom, theme.z(8))
                     } else if let panel = sideQuestionPanel {
                         panel.padding(.bottom, theme.z(8))
                     }
                 }
         }
         .background { sideQuestionShortcut }
+        // Session > Stop is a bare Escape, and menu shortcuts are tried before the message field sees the key: with
+        // a menu open here and the keyboard in the message field, Escape closes the menu and the agent keeps working.
+        .background(ComposerEscapeMonitor(isActive: !slashMatches.isEmpty || mentionMenuOpen, sessionID: session.id,
+                                          fieldHasKeyboard: { textEditor.hasKeyboard(in: $0) },
+                                          onEscape: { _ = handleKey(.escape) }))
+        .task(id: MentionSearch(typed: mention.query?.text, folder: session.directory)) { await searchMentionFiles() }
         .task(id: session.info.model?.description) { await store.loadModelOptions(for: session.info.model) }
         .task(id: session.directory) { await store.loadCommands(directory: session.directory) }
         .task(id: session.id) { await store.loadPlanModeSupport(for: session.id) }
@@ -109,8 +141,17 @@ struct ComposerView: View {
         }
         // The rewind sheet for this session (opened from a message's Rewind or `/rewind`).
         .modifier(RewindSheetPresenter(store: store, sessionID: session.id))
-        .onChange(of: draft.wrappedValue) { slashSelection = 0 }
-        .onChange(of: session.id) { liveDictation.cancel() }
+        .onChange(of: draft.wrappedValue) {
+            slashSelection = 0
+            // A draft changed from outside the field (sent, a queued message taken back) has no `@word` to follow.
+            mention.reconcile(with: draft.wrappedValue)
+        }
+        .onChange(of: mention.query?.text) { mentionSelection = 0 }
+        .onChange(of: session.id) {
+            liveDictation.cancel()
+            recall.reset()
+            mention.close()
+        }
         .onDisappear { liveDictation.cancel() }
     }
 
@@ -137,9 +178,12 @@ struct ComposerView: View {
                 .strokeBorder(dropTargeted ? theme.accent : theme.border, lineWidth: 1)
         )
         .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(10), y: theme.z(3))
-        .modifier(FileDrop(enabled: !isSnapshot, targeted: $dropTargeted) { urls in
-            window.attachments[session.id, default: []].append(contentsOf: urls.filter(\.isFileURL))
-        })
+        .modifier(FileDrop(enabled: !isSnapshot, targeted: $dropTargeted) { urls in attach(urls) })
+    }
+
+    /// Adds files to the message box. A file that is already there is not added twice.
+    private func attach(_ urls: [URL]) {
+        window.attachments[session.id] = ComposerAttachments.adding(urls, to: attachments)
     }
 
     // MARK: Queue
@@ -151,7 +195,7 @@ struct ComposerView: View {
         guard let message = store.takeQueued(message.id, in: session.id) else { return }
         let current = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.wrappedValue = current.isEmpty ? message.text : current + "\n\n" + message.text
-        if !message.files.isEmpty { window.attachments[session.id, default: []].append(contentsOf: message.files) }
+        attach(message.files)
         window.composerFocusToken &+= 1
     }
 
@@ -213,6 +257,8 @@ struct ComposerView: View {
     /// Return or the send button: `/btw` is handled here, everything else by the window (commands, queue, send).
     private func submit() {
         liveDictation.cancel()
+        recall.reset()
+        mention.close()
         let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if attachments.isEmpty, let command = SlashCommands.parse(text), command.name.lowercased() == "btw" {
             draft.wrappedValue = ""
@@ -240,6 +286,14 @@ struct ComposerView: View {
 
     private func handleKey(_ key: ComposerKey) -> Bool {
         let matches = slashMatches
+        if key == .recallOlder || key == .recallNewer {
+            // A recalled message that is a bare command ("/compact") opens the command menu, and the keys still walk
+            // on from it. With a menu open for text you typed, they move the cursor as usual.
+            let recalling = recall.isRecalling(draft: draft.wrappedValue, attached: attachments)
+            guard recalling || (matches.isEmpty && !mentionMenuOpen) else { return false }
+            return recallMessage(older: key == .recallOlder)
+        }
+        if matches.isEmpty, mentionMenuOpen { return handleMentionKey(key) }
         if matches.isEmpty, key == .escape, store.sideQuestions[session.id] != nil {
             Task { await store.closeSideQuestion(for: session.id) }
             return true
@@ -251,8 +305,129 @@ struct ComposerView: View {
         case .tab: draft.wrappedValue = "/\(matches[min(slashSelection, matches.count - 1)].name) "
         case .submit: pick(matches[min(slashSelection, matches.count - 1)])
         case .escape: slashDismissedFor = draft.wrappedValue
+        case .recallOlder, .recallNewer: return false
         }
         return true
+    }
+
+    // MARK: Message recall
+
+    /// Command-Up and Command-Down: swaps the box for an older or newer sent message, with the files that went
+    /// with it. False when the key is not recall's here, so it moves the cursor as usual.
+    private func recallMessage(older: Bool) -> Bool {
+        let history = MessageRecall.history(items: session.items, attachments: session.attachments, queued: queue)
+        let text = draft.wrappedValue
+        let step = older ? recall.older(draft: text, attached: attachments, history: history)
+                         : recall.newer(draft: text, attached: attachments, history: history)
+        switch step {
+        case .notHandled:
+            return false
+        case .unchanged:
+            return true
+        case .show(let change):
+            liveDictation.cancel()
+            window.attachments[session.id] = ComposerAttachments.adding(
+                change.addFiles, to: ComposerAttachments.removing(change.removeFiles, from: attachments))
+            if !textEditor.setText(change.text) { draft.wrappedValue = change.text }
+            mention.close()
+            return true
+        }
+    }
+
+    // MARK: File mentions
+
+    /// What the file search is asked: the text typed after the `@`, in which folder.
+    private struct MentionSearch: Equatable {
+        var typed: String?
+        var folder: String
+    }
+
+    /// The rows of the `@` menu: the answer for what is typed now, or, until it arrives, what the last answer
+    /// still has for it.
+    private var mentionFiles: [FileTreeEntry] {
+        if let snapshotMentionFiles { return snapshotMentionFiles }
+        guard let typed = mention.query?.text else { return [] }
+        if mentionFoundFor == typed { return mentionFound }
+        return FileMentions.narrow(mentionFound, to: typed, root: session.directory)
+    }
+
+    /// The search for what is typed now has not answered yet.
+    private var mentionSearching: Bool {
+        // A snapshot with no files draws the menu as it looks while the first search runs.
+        if let snapshotMentionFiles { return snapshotMentionFiles.isEmpty }
+        guard let typed = mention.query?.text else { return false }
+        return mentionFoundFor != typed
+    }
+
+    /// The menu is on screen while it has files to offer, or is still looking for some. While it is, the arrow
+    /// keys, Return, Tab and Esc are its own.
+    private var mentionMenuOpen: Bool {
+        if snapshotMentionFiles != nil { return true }
+        return mention.query != nil && (!mentionFiles.isEmpty || mentionSearching)
+    }
+
+    private func searchMentionFiles() async {
+        guard !isSnapshot, let typed = mention.query?.text else {
+            mentionFound = []
+            mentionFoundFor = nil
+            return
+        }
+        // A short pause, so fast typing starts one search and not one per letter. The first list comes at once.
+        if !typed.isEmpty {
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled else { return }
+        }
+        let folder = session.directory
+        let search = Task.detached(priority: .userInitiated) {
+            FileMentions.candidates(root: folder, query: typed, isCancelled: { Task.isCancelled })
+        }
+        let found = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+        guard !Task.isCancelled else { return }
+        mentionFound = found
+        mentionFoundFor = typed
+        mentionSelection = 0
+    }
+
+    private func handleMentionKey(_ key: ComposerKey) -> Bool {
+        let files = mentionFiles
+        switch key {
+        case .up: mentionSelection = max(0, min(mentionSelection, files.count - 1) - 1)
+        case .down: mentionSelection = max(0, min(files.count - 1, mentionSelection + 1))
+        case .tab, .submit:
+            // Still searching with nothing to offer: the key waits for the answer instead of sending the message.
+            if !files.isEmpty { pickMention(files[min(mentionSelection, files.count - 1)]) }
+        case .escape: mention.dismiss()
+        case .recallOlder, .recallNewer: return false
+        }
+        return true
+    }
+
+    /// Writes the file where its `@word` was typed and attaches it, which is how each engine is handed a file.
+    private func pickMention(_ file: FileTreeEntry) {
+        guard let query = mention.query else { return }
+        let reference = FileMentions.reference(to: file.path, root: session.directory)
+        guard let insertion = FileMentions.insert(reference, for: query, in: draft.wrappedValue) else {
+            mention.close()
+            return
+        }
+        if !textEditor.replace(query.range, with: insertion.replacement, cursor: insertion.cursor) {
+            draft.wrappedValue = insertion.text
+        }
+        mention.close()
+        attach([URL(fileURLWithPath: file.path)])
+    }
+
+    /// The message field reports an edit or a cursor move: the `@` menu opens, follows or closes.
+    private func noteCursor(_ event: ComposerCursorEvent) {
+        // The keyboard went elsewhere: the menu closes, unless the pointer is on it (a click on a row picks it).
+        guard event.focused || !mentionHovered else { return }
+        var next = mention
+        if event.edited {
+            next.textChanged(event.text, cursor: event.cursor)
+        } else {
+            next.cursorMoved(event.text, cursor: event.cursor)
+        }
+        if next != mention { mention = next }
     }
 
     /// Return on a command: run it now, or complete it when it takes arguments.
@@ -311,12 +486,16 @@ struct ComposerView: View {
                     onSubmit: submit,
                     onSteer: {
                         liveDictation.cancel()
+                        recall.reset()
+                        mention.close()
                         window.steerDraft(store: store)
                     },
                     onCycleMode: { Task { await store.setPermissionMode(store.nextPermissionMode(for: session.id), for: session.id) } },
                     onKey: handleKey,
+                    onCursor: noteCursor,
+                    editor: textEditor,
                     dictation: liveDictation,
-                    onAttach: { urls in window.attachments[session.id, default: []].append(contentsOf: urls) }
+                    onAttach: attach
                 )
                 .frame(height: min(max(textHeight, theme.z(22)), theme.z(220)))
             }
@@ -485,7 +664,7 @@ struct ComposerView: View {
         panel.directoryURL = URL(fileURLWithPath: session.directory)
         panel.prompt = "Attach"
         if panel.runModal() == .OK {
-            window.attachments[session.id, default: []].append(contentsOf: panel.urls)
+            attach(panel.urls)
         }
     }
 
