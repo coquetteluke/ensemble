@@ -36,7 +36,7 @@ struct SafetyCheckSettingsSection: View {
             Text("Safety check for Auto")
         } footer: {
             VStack(alignment: .leading, spacing: theme.z(6)) {
-                Text("OpenCode agents in Auto ask before any command outside a short read-only list. With this on, a model reads each such command with your latest message and may approve it only if it is a build, a test, a linter or a read-only command such as ls or grep. Everything else asks as before, and so does every command when the model is unsure, answers in any other way, fails or takes longer than 5 seconds. Approved tool cards show Checked, and each session lists the decisions in its side panel.")
+                Text("OpenCode agents in Auto ask before any command outside a short read-only list. With this on, a model reads each such command with your latest message and may approve it only if it is a build, a test, a linter or a read-only command such as ls or grep. Everything else asks as before, and so does every command when the model is unsure, answers in any other way, fails or takes longer than 5 seconds. A model on this Mac gets 30 seconds, because it may have to load first. Approved tool cards show Checked, and each session lists the decisions in its side panel.")
                 Text(dataLine)
                 Text("Read-only git (status, log, diff, show, branch lists) runs on its own. Always asks, whatever the model says: git that changes things, network access, files outside the project, hidden and protected files, commands such as rm -r, sudo, installs and publishing packages, and shell syntax the check cannot read, such as wildcards or $(...).")
                 Text("Gemini agents in Auto ask Ensemble before every edit and command. Edits inside the project, except hidden and protected files, and the same read-only commands run on their own, and a request to run outside Antigravity's sandbox always asks. Other commands go to the model chosen above. With Same provider as each session they ask, because Gemini's provider is not one this check can use.")
@@ -84,19 +84,12 @@ struct SafetyCheckSettingsSection: View {
         return "Where the data goes: the command, the project folder and your latest message go only to the provider the session already uses, to a small model it offers or else the session's own model. Choosing a model above sends them to that model's provider instead."
     }
 
-    /// "Mini, OpenAI, $0.25 / $2 per million tokens" or "Big Pickle, OpenCode, free".
+    /// "Mini, OpenAI, $0.25 / $2 per million tokens", "Big Pickle, OpenCode, free" or "qwen2.5-coder:7b, Ollama, on this
+    /// Mac" (`SafetyCheckModel.priceLabel`).
     static func label(_ model: SafetyCheckModel) -> String {
         var parts = [model.name]
         if let provider = model.providerName, !provider.isEmpty { parts.append(provider) }
-        if model.inputCostPerMillion == 0, model.outputCostPerMillion == 0 {
-            parts.append("free")
-        } else {
-            parts.append("\(price(model.inputCostPerMillion)) / \(price(model.outputCostPerMillion)) per million tokens")
-        }
+        parts.append(model.priceLabel)
         return parts.joined(separator: ", ")
-    }
-
-    private static func price(_ value: Double) -> String {
-        value.rounded() == value ? "$\(Int(value))" : String(format: "$%.2f", value)
     }
 }

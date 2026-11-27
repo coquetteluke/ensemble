@@ -56,4 +56,12 @@ public enum SubscriptionPlan: String, CaseIterable, Hashable, Sendable, Identifi
     public static func statusLine(for current: SubscriptionPlan?) -> SubscriptionPlan {
         current == .googleAI ? .googleAI : .claude
     }
+
+    /// The plan whose ring the status line shows for a session whose model is paid for as `billing` says, or nil for
+    /// no ring: a session on a model that runs on this Mac counts against no plan, so it shows none. Every other
+    /// session shows `statusLine(for:)`. `billing` nil means not known.
+    public static func statusLine(for current: SubscriptionPlan?, billing: ModelBilling?) -> SubscriptionPlan? {
+        if current == nil, billing == .local { return nil }
+        return statusLine(for: current)
+    }
 }

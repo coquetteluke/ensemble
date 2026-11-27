@@ -15,7 +15,65 @@ public enum ModelChangeResult: Equatable, Sendable {
     case failed
 }
 
+/// What happened when the user picked a model for a session (`SessionStore.requestModelChange`).
+public enum ModelChangeRequest: Equatable, Sendable {
+    /// Nothing stood in the way: `changeModel` ran, with this result.
+    case changed(ModelChangeResult)
+    /// The model cannot do something this session needs (`ModelFit`), so nothing changed. The warning waits in
+    /// `pendingModelSwitch(for:)` until `confirmModelChange` or `cancelModelChange`.
+    case warned(PendingModelSwitch)
+}
+
 extension SessionStore {
+    // MARK: Picking a model by hand, with the fit check first
+
+    /// The model switch waiting for an answer to its warning in this session, if any.
+    public func pendingModelSwitch(for sessionID: String) -> PendingModelSwitch? {
+        modelChoices.pendingSwitches[primarySessionID(for: sessionID)]
+    }
+
+    /// The user picked `model` for a session whose next message has `files` attached. When the model cannot use
+    /// tools, cannot read an attached picture, or has a window smaller than the conversation, nothing is changed and
+    /// the warning is kept for the caller to show. Otherwise this is `changeModel`.
+    public func requestModelChange(_ model: ModelRef, for sessionID: String, files: [URL] = []) async -> ModelChangeRequest {
+        let primaryID = primarySessionID(for: sessionID)
+        modelChoices.pendingSwitches[primaryID] = nil
+        let warnings = fitWarnings(forSwitching: primaryID, to: model, files: files)
+        guard warnings.isEmpty else {
+            let pending = PendingModelSwitch(sessionID: primaryID, model: model, warnings: warnings)
+            modelChoices.pendingSwitches[primaryID] = pending
+            return .warned(pending)
+        }
+        return .changed(await changeModelByHand(model, for: primaryID))
+    }
+
+    /// "Switch anyway": makes the switch a warning held back. The same warnings are not shown again for that model
+    /// in this session. Nil when no switch was waiting.
+    public func confirmModelChange(for sessionID: String, files: [URL] = []) async -> ModelChangeResult? {
+        let primaryID = primarySessionID(for: sessionID)
+        guard let pending = modelChoices.pendingSwitches.removeValue(forKey: primaryID) else { return nil }
+        acknowledgeFit(pending.warnings, in: primaryID, files: files)
+        return await changeModelByHand(pending.model, for: primaryID)
+    }
+
+    /// Drops the model switch a warning held back. The session keeps its model.
+    public func cancelModelChange(for sessionID: String) {
+        modelChoices.pendingSwitches[primarySessionID(for: sessionID)] = nil
+    }
+
+    /// `changeModel` for a model the user picked: the reason the app had for the old model no longer applies, and
+    /// what was kept for an empty session goes to the session that replaces it.
+    private func changeModelByHand(_ model: ModelRef, for primaryID: String) async -> ModelChangeResult {
+        let result = await changeModel(model, for: primaryID)
+        switch result {
+        case .switched, .stagedForNextMessage: modelChoices.pickReasons[primaryID] = nil
+        case .restarted(let from, let to): modelChoices.move(from: from, to: to)
+        case .needsNewSession, .failed: break
+        }
+        return result
+    }
+
+    // MARK: Changing the model
     /// The model staged to take effect on the next message for `sessionID`, if any.
     public func stagedModel(for sessionID: String) -> ModelRef? {
         pendingNextModel[primarySessionID(for: sessionID)]

@@ -30,8 +30,18 @@ public final class SessionStore {
     public var sessionAgentIDs: [String: [UUID]] = [:]
     /// Folders a session can use besides its project folder.
     public var extraFolders: [String: [String]] = [:]
-    /// Used for new sessions when nothing else is chosen.
-    public var defaultModel: ModelRef?
+    /// Used for new sessions when nothing else is chosen. Nil means the first model that can run: once the models are
+    /// loaded it is filled in at once, so "First available" in Settings never leaves new sessions without a model.
+    /// The model filled in is chosen the way `chooseFallbackDefaultModel` chooses (a usable model first) and counts as
+    /// the store's own choice, so it is chosen again when its local runtime stops.
+    public var defaultModel: ModelRef? {
+        didSet {
+            guard defaultModel == nil, isLoaded else { return }
+            guard let choice = models.first(where: isUsable)?.ref ?? models.first(where: \.available)?.ref else { return }
+            fallbackDefaultModel = choice
+            defaultModel = choice
+        }
+    }
     public var defaultPermissionMode: PermissionMode = .auto
 
     /// Effort and fast-mode options per model (`ModelRef.description`), from `EngineModelOptionsControl`.
@@ -105,6 +115,9 @@ public final class SessionStore {
     public let taskRouting = TaskRoutingStore()
     /// The cards of pictures agents made with `generate_image` (`ImageGeneration.swift`).
     public let generatedImages = GeneratedImageStore()
+    /// The default model per folder, fit warnings and why a model was chosen (`SessionStore+FolderDefaults.swift`,
+    /// `SessionStore+ModelFit.swift`).
+    public let modelChoices: SessionModelChoices
     /// Backing session id that emitted each open permission/interaction request id.
     @ObservationIgnored var permissionBackingSessions: [String: String] = [:]
     /// Per-backing-session usage accumulated into a primary thread.
@@ -127,6 +140,7 @@ public final class SessionStore {
 
     public init(engine: any OpenCodeAPI) {
         self.engine = engine
+        self.modelChoices = SessionModelChoices(folderRulesURL: FolderRules.defaultURL(isPreview: engine is PreviewEngine))
         self.sideQuestionRecordURL = Self.defaultSideQuestionRecordURL(isPreview: engine is PreviewEngine)
         worktrees.configure(fileURL: SessionWorktrees.defaultURL(isPreview: engine is PreviewEngine))
         threadLinks.configure(fileURL: SessionThreadLinks.defaultURL(isPreview: engine is PreviewEngine))
@@ -685,7 +699,7 @@ public final class SessionStore {
     /// Creates a session in `directory` and selects it.
     @discardableResult
     public func newSession(directory: String, model: ModelRef?, permissionMode: PermissionMode) async throws -> SessionModel {
-        let info = try await engine.createSession(directory: directory, model: model ?? defaultModel, agent: nil,
+        let info = try await engine.createSession(directory: directory, model: model ?? defaultModel(forFolder: directory), agent: nil,
                                                   permissionMode: permissionMode, parentID: nil)
         let session = upsertSession(info)
         session.permissionMode = permissionMode

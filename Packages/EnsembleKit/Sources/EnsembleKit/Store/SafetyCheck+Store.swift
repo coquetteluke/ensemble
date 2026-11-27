@@ -33,7 +33,16 @@ extension SessionStore {
             safetyCheck.modelsLoaded = true
             return
         }
-        let list = (try? await support.safetyCheckModels()) ?? []
+        let source = engine
+        async let listed = try? support.safetyCheckModels()
+        async let billing = try? (source as? any EngineModelBilling)?.modelBilling()
+        var list = await listed ?? []
+        // Which of them run on this Mac: the engine lists no price for those, which is not the same as a free model.
+        if let billing = await billing {
+            for index in list.indices where ModelBilling.lookup(list[index].ref, in: billing) == .local {
+                list[index].onThisMac = true
+            }
+        }
         safetyCheck.models = list
         safetyCheck.modelsLoaded = true
         safetyCheck.modelsLoadedAt = Date()
@@ -162,7 +171,9 @@ extension SessionStore {
         }
         let prompt = SafetyCheckClassifier.prompt(for: query, nonce: check.makeNonce())
         let ref = model.ref
-        let outcome = await SafetyCheckClassifier.run(timeout: check.settings.timeout) {
+        // A model on this Mac gets longer: it may have to load first.
+        let answerLimit = check.settings.timeout(for: model)
+        let outcome = await SafetyCheckClassifier.run(timeout: answerLimit) {
             try await support.generateSafetyCheckText(prompt: prompt, model: ref)
         }
         let verdict: SafetyCheckVerdict
@@ -180,7 +191,7 @@ extension SessionStore {
             }
         case .timedOut:
             check.addUsage(rootSessionID: rootSessionID, prompt: prompt, answer: nil, model: model)
-            (verdict, basis, reason) = (.ask, .failed, "The safety check took longer than \(Self.seconds(check.settings.timeout))")
+            (verdict, basis, reason) = (.ask, .failed, "The safety check took longer than \(Self.seconds(answerLimit))")
         case .failed(let message):
             (verdict, basis, reason) = (.ask, .failed, "The safety check failed: \(SafetyCheckClassifier.cleanReason(message))")
         }

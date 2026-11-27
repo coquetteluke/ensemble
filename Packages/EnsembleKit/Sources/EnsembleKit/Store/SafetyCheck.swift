@@ -115,17 +115,21 @@ public struct SafetyCheckModel: Identifiable, Hashable, Sendable {
     public var outputCostPerMillion: Double
     /// False for a session's own model the engine's list does not include: its price is not known (counted as 0).
     public var priceKnown: Bool
+    /// True for a model that runs on this Mac (Ollama, LM Studio). It costs nothing, but it is not a free cloud model:
+    /// the data stays here, and it may have to be loaded before it answers (`SafetyCheckSettings.localTimeout`).
+    public var onThisMac: Bool
 
     public var id: String { ref.description }
 
     public init(ref: ModelRef, name: String, providerName: String? = nil, inputCostPerMillion: Double = 0,
-                outputCostPerMillion: Double = 0, priceKnown: Bool = true) {
+                outputCostPerMillion: Double = 0, priceKnown: Bool = true, onThisMac: Bool = false) {
         self.ref = ref
         self.name = name
         self.providerName = providerName
         self.inputCostPerMillion = inputCostPerMillion
         self.outputCostPerMillion = outputCostPerMillion
         self.priceKnown = priceKnown
+        self.onThisMac = onThisMac
     }
 
     /// Typical tokens of one check (the fixed instructions plus a short command and message), for comparing prices.
@@ -140,6 +144,18 @@ public struct SafetyCheckModel: Identifiable, Hashable, Sendable {
     /// Cheap enough to turn the check on by itself: a known price of at most $1 per million input tokens and $5 per
     /// million output tokens (about a tenth of a cent per check).
     public var isCheap: Bool { priceKnown && inputCostPerMillion <= 1 && outputCostPerMillion <= 5 }
+
+    /// What the model costs, for a list: "on this Mac", "free", or "$0.25 / $2 per million tokens". A model on this
+    /// Mac costs nothing, but "free" is kept for free cloud models: where the data goes is not the same.
+    public var priceLabel: String {
+        if onThisMac { return "on this Mac" }
+        if inputCostPerMillion == 0, outputCostPerMillion == 0 { return "free" }
+        return "\(Self.price(inputCostPerMillion)) / \(Self.price(outputCostPerMillion)) per million tokens"
+    }
+
+    private static func price(_ value: Double) -> String {
+        value.rounded() == value ? "$\(Int(value))" : String(format: "$%.2f", value)
+    }
 }
 
 /// The user's settings (Settings > General > Safety check for Auto).
@@ -154,12 +170,22 @@ public struct SafetyCheckSettings: Codable, Hashable, Sendable {
     public var checkAcceptEdits: Bool
     /// How long the model may take before the prompt is left for the user.
     public var timeout: Duration
+    /// How long a model on this Mac may take. It may have to be loaded into memory first, which takes far longer than
+    /// a cloud model's answer: with `timeout` every check on a model that is not loaded would end in asking.
+    public var localTimeout: Duration
 
-    public init(enabled: Bool? = nil, model: ModelRef? = nil, checkAcceptEdits: Bool = false, timeout: Duration = .seconds(5)) {
+    public init(enabled: Bool? = nil, model: ModelRef? = nil, checkAcceptEdits: Bool = false, timeout: Duration = .seconds(5),
+                localTimeout: Duration = .seconds(30)) {
         self.enabled = enabled
         self.model = model
         self.checkAcceptEdits = checkAcceptEdits
         self.timeout = timeout
+        self.localTimeout = localTimeout
+    }
+
+    /// How long `model` may take to answer: `localTimeout` for a model on this Mac, else `timeout`.
+    public func timeout(for model: SafetyCheckModel?) -> Duration {
+        model?.onThisMac == true ? localTimeout : timeout
     }
 
     /// `UserDefaults` keys the Mac app's Settings section writes and the store reads at start.

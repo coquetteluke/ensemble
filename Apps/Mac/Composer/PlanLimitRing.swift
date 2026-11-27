@@ -4,8 +4,8 @@ import EnsembleKit
 /// The session's plan use in the status line (the Google AI plan in Gemini sessions, the Claude plan otherwise): a small
 /// ring (five-hour window outside, weekly inside) and the use of the window closest to its limit (the ring alone when
 /// `compact`). Amber from 80%, red when a window is used up. The tooltip gives each window's use and reset time; a click
-/// opens the usage popover. Hidden without a meter (no engine for the plan, or nothing it can report);
-/// `PlanLimitRefresh` keeps the meter current.
+/// opens the usage popover. Hidden without a meter (no engine for the plan, nothing it can report, or a session on a
+/// model that runs on this Mac, which counts against no plan); `PlanLimitRefresh` keeps the meter current.
 struct PlanLimitStatusItem: View {
     let meter: PlanLimitMeter?
     var plan: SubscriptionPlan = .claude
@@ -140,8 +140,8 @@ struct PlanLimitRing: View {
 }
 
 /// Reads the engine of the session's plan (`SubscriptionPlan.statusLine`): in a Gemini session agy's `/usage` for the
-/// session's model group, never Claude's; in every other session the Claude engine, whether it is signed in with a
-/// subscription, and its newest plan use.
+/// session's model group, never Claude's; in a session on a model that runs on this Mac nothing, so no ring shows; in
+/// every other session the Claude engine, whether it is signed in with a subscription, and its newest plan use.
 @Observable @MainActor
 final class PlanLimitLoader {
     private(set) var meter: PlanLimitMeter?
@@ -150,7 +150,15 @@ final class PlanLimitLoader {
     private(set) var group: String?
 
     func refresh(store: SessionStore, session: SessionModel?) async {
-        let shown = SubscriptionPlan.statusLine(for: PlanEngines.plan(of: session, store: store))
+        let current = PlanEngines.plan(of: session, store: store)
+        // A session on a model that runs on this Mac counts against no plan, so it shows no ring (not Claude's).
+        let billing = current == nil ? await Self.billing(of: session?.info.model, store: store) : nil
+        guard !Task.isCancelled else { return }
+        guard let shown = SubscriptionPlan.statusLine(for: current, billing: billing) else {
+            meter = nil
+            group = nil
+            return
+        }
         // Another plan's meter never stays up while this one loads (agy takes seconds to answer).
         if shown != plan {
             plan = shown
@@ -179,5 +187,12 @@ final class PlanLimitLoader {
             return
         }
         meter = limits.map(PlanLimitMeter.init(limits:)) ?? PlanLimitMeter(windows: [])
+    }
+
+    /// Who pays for `model`, as the engine says: the model's own entry, else its provider's. Nil when not known.
+    private static func billing(of model: ModelRef?, store: SessionStore) async -> ModelBilling? {
+        guard let model, let source = store.engine as? any EngineModelBilling,
+              let map = try? await source.modelBilling() else { return nil }
+        return map[ModelBilling.key(for: model)] ?? map[model.providerID]
     }
 }
