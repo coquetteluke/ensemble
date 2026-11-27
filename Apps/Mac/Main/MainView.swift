@@ -19,8 +19,8 @@ struct MainView: View {
     @AppStorage(Zoom.storageKey) private var zoom = 1.0
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var showPromoteSheet = false
-    @State private var promotingToRoom = false
+    /// The screens the centre shows in place of sheets (Add agents to a room).
+    @State private var pages = CenterPages()
     /// Widths the user dragged the sidebar and the right-hand pane to (before zoom); the pane's per kind of pane.
     @AppStorage("sidebarWidth") private var storedSidebarWidth = Double(MainView.sidebarWidth)
     @AppStorage("sidePaneWidths") private var storedPaneWidths = ""
@@ -42,6 +42,10 @@ struct MainView: View {
     var snapshotFileContent: FileViewerContent?
     /// Snapshots pass a ready review, since they cannot wait for git.
     var snapshotReview: ReviewModel?
+    /// Snapshots open a screen in the centre (New room, Add agents, Import) without the app's state behind it.
+    var snapshotPage: CenterPage?
+    /// Snapshots draw the waiting-for-you strip, which they leave out otherwise.
+    var snapshotShowsAttention = false
 
     var body: some View {
         content
@@ -67,7 +71,8 @@ struct MainView: View {
                 }
                 // A side panel that fills the window covers the conversation until it is put back.
                 if !sidePaneFillsWindow {
-                    CenterColumn(store: store, window: window, rooms: rooms, remote: remote)
+                    CenterColumn(store: store, window: window, rooms: rooms, remote: remote, openPage: centerPage, pages: pages,
+                                 showsAttention: !isSnapshot || snapshotShowsAttention)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(theme.background)
                         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
@@ -134,11 +139,11 @@ struct MainView: View {
             if let id, window.route == .session { window.registerTab(.session(id)) }
         }
         .navigationTitle(windowTitle)
-        // The centre column shows what went wrong. A side panel that fills the window covers it, so the same
-        // message is drawn over the panel, under the title row.
+        // The centre column shows questions and what went wrong. A side panel that fills the window covers it, so
+        // the same cards are drawn over the panel, under the title row.
         .overlay(alignment: .top) {
             if sidePaneFillsWindow {
-                WindowErrorBanners(store: store, rooms: rooms)
+                WindowNotices(store: store, window: window, rooms: rooms, showsAttention: !isSnapshot || snapshotShowsAttention)
                     .frame(maxWidth: theme.z(720))
                     .padding(.top, 46)
             }
@@ -160,19 +165,10 @@ struct MainView: View {
         }
         .toolbar(isFullScreen ? .hidden : .visible, for: .windowToolbar)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .sheet(isPresented: $showPromoteSheet) {
-            if let session = store.selected, let activeRooms {
-                PromoteToRoomSheet(
-                    store: store,
-                    session: session,
-                    rooms: activeRooms,
-                    isCreating: $promotingToRoom
-                ) { roomID in
-                    window.openRoom(roomID, rooms: activeRooms)
-                }
-                .ensembleTheme()
-            }
-        }
+        // A screen in the centre belongs to where it was opened: going to another page or session closes it, unless
+        // it is busy (an import running, a room being made).
+        .onChange(of: window.route) { pages.closeIdle(rooms: rooms) }
+        .onChange(of: store.selectedSessionID) { pages.closeIdle(rooms: rooms) }
         .background { if !isSnapshot { commandShortcuts } }
         .onReceive(NotificationCenter.default.publisher(for: .ensemblePromoteToRoom)) { _ in
             openPromoteSheet()
@@ -183,6 +179,12 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: .ensembleFindInCurrentView)) { _ in
             window.findRequestToken &+= 1
         }
+        .onReceive(NotificationCenter.default.publisher(for: .ensembleShowIPhonePairing)) { _ in
+            // Pair iPhone is Settings > Remote with the code shown, inside this window.
+            RemotePairingRequest.shared.pending = true
+            UserDefaults.standard.set(SettingsSection.remote.rawValue, forKey: CustomizationsFocus.tabKey)
+            if window.route != .settings { window.openSettings() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .ensembleShowReview)) { _ in
             if !window.reviewOpen { window.openSidePane(.review) }
         }
@@ -192,14 +194,6 @@ struct MainView: View {
             search.jump(to: itemID, in: sessionID)
         }
         .claudeImport(store: store)
-        .alert(trustTitle, isPresented: trustShown, presenting: store.pendingFolderTrust) { pending in
-            Button("Trust and Start") {
-                Task { await ModelSwitcher.trustAndRetry(pending, store: store, window: window) }
-            }
-            Button("Cancel", role: .cancel) { store.pendingFolderTrust = nil }
-        } message: { pending in
-            Text(Self.trustMessage(pending))
-        }
     }
 
     private var activeRooms: RoomsController? {
@@ -232,12 +226,20 @@ struct MainView: View {
         .allowsHitTesting(false)
     }
 
+    /// Session > Add Agents and the title row's Add agent: the Add agents screen for the session on screen.
     private func openPromoteSheet() {
         guard window.route == .session, let session = store.selected,
               !session.isSubagent, store.sessionAgentIDs[session.id] == nil,
               store.models.filter(\.available).count >= 2,
-              activeRooms != nil, !promotingToRoom else { return }
-        showPromoteSheet = true
+              activeRooms != nil, !pages.promoting else { return }
+        pages.promotingSessionID = session.id
+    }
+
+    /// The screen the centre shows in place of its page, if any.
+    private var centerPage: CenterPage? {
+        if isSnapshot { return snapshotPage }
+        return CenterPage.open(importing: ClaudeImportCenter.shared.model != nil, newRoom: rooms?.showNewRoom == true,
+                               promoting: pages.promotingSessionID)
     }
 
     private func copyTranscriptMarkdown() {
@@ -281,12 +283,8 @@ struct MainView: View {
         NSPasteboard.general.setString(markdown, forType: .string)
     }
 
-    private var trustShown: Binding<Bool> {
-        Binding(get: { store.pendingFolderTrust != nil && !isSnapshot }, set: { if !$0 { store.pendingFolderTrust = nil } })
-    }
-
-    private var trustTitle: String {
-        store.pendingFolderTrust?.onlyThisFolder == true ? "Trust your home folder?" : "Trust this folder?"
+    static func trustTitle(_ pending: PendingFolderTrust) -> String {
+        pending.onlyThisFolder ? "Trust your home folder?" : "Trust this folder?"
     }
 
     static func trustMessage(_ pending: PendingFolderTrust) -> String {
@@ -307,6 +305,8 @@ struct MainView: View {
     /// in place of the context panel).
     private var showsSidePane: Bool {
         guard window.showContextPanel else { return false }
+        // A screen in the centre (New room, Import) is not about the session, so its context panel steps aside.
+        if centerPage != nil { return window.sidePane != .context }
         return window.route == .session || window.sidePane != .context
     }
 
@@ -505,6 +505,11 @@ struct CenterColumn: View {
     var rooms: RoomsController?
     /// For the Settings page's Remote section.
     var remote: RemoteControlController?
+    /// A screen shown in place of the page (it replaced a sheet), with its own title row.
+    var openPage: CenterPage? = nil
+    var pages: CenterPages? = nil
+    /// The waiting-for-you strip (snapshots leave it out unless asked).
+    var showsAttention = true
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
 
@@ -521,30 +526,35 @@ struct CenterColumn: View {
             if !pageDrawsTitleRow {
                 CenterHeader(store: store, window: window, rooms: rooms)
             }
-            if !isSnapshot {
-                AttentionStripView(store: store, window: window, rooms: rooms)
-            }
-            // What went wrong, in the window instead of in an alert: under the title row, above the page.
+            // Waiting for you, questions and what went wrong, in the window instead of in alerts: under the title row,
+            // above the page.
             if !pageDrawsTitleRow {
-                WindowErrorBanners(store: store, rooms: rooms)
+                WindowNotices(store: store, window: window, rooms: rooms, showsAttention: showsAttention)
             }
-            page
+            Group {
+                if let openPage {
+                    CenterPageView(page: openPage, store: store, window: window, rooms: rooms, pages: pages)
+                } else {
+                    page
+                }
+            }
                 .overlay(alignment: .top) {
                     // A page that draws the title row itself has it at its very top, in the strip the window's
-                    // buttons and the traffic lights share. A message placed above the page would land in that
-                    // strip, its hide button under those buttons, so here it is drawn over the page, under the row.
+                    // buttons and the traffic lights share. A card placed above the page would land in that strip,
+                    // its buttons under those buttons, so here it is drawn over the page, under the row.
                     if pageDrawsTitleRow {
-                        WindowErrorBanners(store: store, rooms: rooms)
+                        WindowNotices(store: store, window: window, rooms: rooms, showsAttention: showsAttention)
                             .frame(maxWidth: theme.z(720))
-                            .padding(.top, window.route == .room ? 52 : 46)
+                            .padding(.top, window.route == .room && openPage == nil ? 52 : 46)
                     }
                 }
         }
         .background(theme.background)
     }
 
-    /// A room, Settings and split panes draw their own title row at the top of the page, so no `CenterHeader`.
-    private var pageDrawsTitleRow: Bool { window.route == .room || window.route == .settings || showsSplit }
+    /// A room, Settings, split panes and the screens that replaced sheets draw their own title row at the top of the
+    /// page, so no `CenterHeader`.
+    private var pageDrawsTitleRow: Bool { openPage != nil || window.route == .room || window.route == .settings || showsSplit }
 
     @ViewBuilder private var page: some View {
         switch window.route {
@@ -585,6 +595,42 @@ struct CenterColumn: View {
     }
 
     private var showsSplit: Bool { window.route == .session && window.split.isActive }
+}
+
+/// The cards the window shows over its pages, in place of system alerts: what waits for you elsewhere
+/// (`AttentionStripView`, with Allow once and Reject), a question about the whole window (trust a folder before an
+/// agent starts there), then what went wrong (`WindowErrorBanners`). Draws nothing when there is none. On a page that
+/// draws its own title row they sit under that row, so their buttons never land under the window's own buttons.
+struct WindowNotices: View {
+    let store: SessionStore
+    let window: WindowState
+    var rooms: RoomsController?
+    var showsAttention = true
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if showsAttention {
+                AttentionStripView(store: store, window: window, rooms: rooms)
+            }
+            if let pending = store.pendingFolderTrust {
+                WindowQuestionBanner(question: Self.trustQuestion(pending, store: store, window: window), symbol: "lock.shield")
+                    // A new question gets a card of its own, which takes the keyboard again.
+                    .id(pending.folder + "|" + pending.modelName)
+                    .padding(.horizontal, theme.z(16))
+                    .padding(.top, theme.z(8))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            WindowErrorBanners(store: store, rooms: rooms)
+        }
+    }
+
+    /// "Trust this folder?": what trusting loads, what it covers, Cancel and Trust and start.
+    static func trustQuestion(_ pending: PendingFolderTrust, store: SessionStore, window: WindowState) -> AppQuestion {
+        AppQuestion(title: MainView.trustTitle(pending), message: MainView.trustMessage(pending), confirmTitle: "Trust and start",
+                    onConfirm: { Task { await ModelSwitcher.trustAndRetry(pending, store: store, window: window) } },
+                    onCancel: { store.pendingFolderTrust = nil })
+    }
 }
 
 /// Shown for the room route when no room is open (it was deleted, or rooms are still loading).
@@ -674,9 +720,9 @@ private struct SplitWindowSync: ViewModifier {
     }
 }
 
-/// Room upkeep for the main window: the new room sheet, room agents' names and colours in the session list, the
-/// room route when its room goes away, and Keep awake for running rooms. (Room errors are drawn by
-/// `WindowErrorBanners`.)
+/// Room upkeep for the main window: room agents' names and colours in the session list, the room route when its room
+/// goes away, and Keep awake for running rooms. (New room is a screen drawn by `CenterPageView`; room errors are drawn
+/// by `WindowErrorBanners`.)
 private struct RoomsWindowSync: ViewModifier {
     let store: SessionStore
     @Bindable var window: WindowState
@@ -685,12 +731,6 @@ private struct RoomsWindowSync: ViewModifier {
     func body(content: Content) -> some View {
         if let rooms {
             content
-                .sheet(isPresented: Bindable(rooms).showNewRoom) {
-                    NewRoomSheet(controller: rooms, recentFolders: store.projects.map(\.directory)) { id in
-                        window.openRoom(id, rooms: rooms)
-                    }
-                    .ensembleTheme()
-                }
                 .onChange(of: rooms.roomSessionIDs, initial: true) { rooms.syncAgents(into: store) }
                 .onChange(of: rooms.selectedRoomID) { _, id in
                     if id == nil, window.route == .room { window.route = .session }
@@ -710,8 +750,6 @@ struct CenterHeader: View {
     var rooms: RoomsController? = nil
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var showPromoteSheet = false
-    @State private var promotingToRoom = false
     @State private var hoveringZenExit = false
 
     private var activeRooms: RoomsController? {
@@ -719,7 +757,7 @@ struct CenterHeader: View {
     }
 
     private func addAgentDisabled(for session: SessionModel) -> Bool {
-        store.models.filter(\.available).count < 2 || promotingToRoom || activeRooms == nil
+        store.models.filter(\.available).count < 2 || activeRooms == nil
     }
 
     var body: some View {
@@ -788,12 +826,13 @@ struct CenterHeader: View {
                 if !session.isSubagent, store.sessionAgentIDs[session.id] == nil, !isSnapshot {
                     let disabled = addAgentDisabled(for: session)
                     Button {
-                        if activeRooms != nil { showPromoteSheet = true }
+                        // Opens the Add agents screen in the centre, the same as Session > Add Agents.
+                        NotificationCenter.default.post(name: .ensemblePromoteToRoom, object: nil)
                     } label: {
                         HStack(spacing: theme.z(5)) {
                             Image(systemName: "person.badge.plus")
                                 .font(theme.font(size: 11, weight: .medium))
-                            Text(promotingToRoom ? "Creating..." : "Add agent")
+                            Text("Add agent")
                                 .font(theme.font(size: 12, weight: .medium))
                                 .lineLimit(1)
                         }
@@ -834,19 +873,6 @@ struct CenterHeader: View {
         .background(theme.background)
         .overlay(alignment: .bottom) { HLine(color: theme.separator.opacity(0.7)) }
         .zIndex(1)
-        .sheet(isPresented: $showPromoteSheet) {
-            if let session = store.selected, let activeRooms {
-                PromoteToRoomSheet(
-                    store: store,
-                    session: session,
-                    rooms: activeRooms,
-                    isCreating: $promotingToRoom
-                ) { roomID in
-                    window.openRoom(roomID, rooms: activeRooms)
-                }
-                .ensembleTheme()
-            }
-        }
     }
 }
 

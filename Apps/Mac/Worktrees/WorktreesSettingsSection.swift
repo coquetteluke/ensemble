@@ -3,13 +3,14 @@ import EnsembleKit
 
 /// Settings > General > Worktrees: the copies Ensemble made for sessions that work in their own git worktree, and the
 /// copies Team rooms made for their agents, with size and last use, Remove (asking first, and naming uncommitted
-/// changes; a room's copies only once the room is finished) and Remove unused. For a grouped `Form`.
+/// changes; a room's copies only once the room is finished) and Remove unused. Each asks in a popover on its own
+/// button. For a grouped `Form`.
 struct WorktreesSettingsSection: View {
     let store: SessionStore
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var confirmRemove: SessionWorktreeStatus?
-    @State private var confirmUnused = false
+    @State private var confirmRemove: SessionWorktreeStatus.ID?
+    @State private var unusedQuestion: AppQuestion?
     @State private var result: String?
 
     var body: some View {
@@ -29,8 +30,9 @@ struct WorktreesSettingsSection: View {
                                 sessionTitle: store.sessionTitle(for: status.record), unused: store.isUnused(status.record),
                                 busy: store.worktrees.busy.contains(status.id),
                                 removeUnavailableReason: store.removeWorktreeUnavailableReason(status.record),
-                                error: store.worktrees.errors[status.id]) {
-                        confirmRemove = status
+                                error: store.worktrees.errors[status.id],
+                                removeQuestion: removeQuestion(for: status)) {
+                        confirmRemove = status.id
                     }
                 }
             }
@@ -41,10 +43,11 @@ struct WorktreesSettingsSection: View {
                         .foregroundStyle(theme.textTertiary)
                 }
                 Spacer(minLength: 0)
-                Button("Remove unused\u{2026}") { confirmUnused = true }
+                Button("Remove unused\u{2026}") { unusedQuestion = makeUnusedQuestion(unused) }
                     .disabled(unused.isEmpty)
                     .help(unused.isEmpty ? "No copy is unused: each belongs to a session you still have or a room still running"
                           : "Removes copies whose session is gone or archived, and copies of finished rooms. Copies with uncommitted changes stay")
+                    .questionPopover($unusedQuestion, width: 300)
             }
         } header: {
             Text("Worktrees")
@@ -57,31 +60,39 @@ struct WorktreesSettingsSection: View {
             guard !isSnapshot else { return }
             await store.refreshWorktreeList()
         }
-        .confirmationDialog(confirmRemove.map(Self.removeTitle) ?? "",
-                            isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
-                            presenting: confirmRemove) { status in
-            Button(status.changedFiles.isEmpty ? "Remove Copy" : "Remove Copy and Changes", role: .destructive) {
-                Task {
-                    await store.removeWorktree(status.id, force: !status.changedFiles.isEmpty)
-                    await store.refreshWorktreeList()
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { status in
-            Text(Self.removeMessage(status))
-        }
-        .confirmationDialog(unused.count == 1 ? "Remove 1 unused copy?" : "Remove \(unused.count) unused copies?",
-                            isPresented: $confirmUnused) {
-            Button("Remove unused", role: .destructive) {
-                Task {
-                    let outcome = await store.removeUnusedWorktrees()
-                    result = Self.unusedResult(outcome)
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(Self.unusedMessage(unused))
-        }
+    }
+
+    /// The question on one row's Remove button, while that row asks.
+    private func removeQuestion(for status: SessionWorktreeStatus) -> Binding<AppQuestion?> {
+        Binding(get: { confirmRemove == status.id ? Self.removeQuestion(status, store: store) : nil },
+                set: { if $0 == nil { confirmRemove = nil } })
+    }
+
+    /// "Remove this copy?": the branch goes too unless it has unmerged commits; uncommitted changes are named.
+    static func removeQuestion(_ status: SessionWorktreeStatus, store: SessionStore) -> AppQuestion {
+        AppQuestion(title: removeTitle(status), message: removeMessage(status),
+                    confirmTitle: status.changedFiles.isEmpty ? "Remove copy" : "Remove copy and changes", destructive: true,
+                    onConfirm: {
+                        Task {
+                            await store.removeWorktree(status.id, force: !status.changedFiles.isEmpty)
+                            await store.refreshWorktreeList()
+                        }
+                    })
+    }
+
+    /// "Remove 3 unused copies?": which copies go and which stay.
+    private func makeUnusedQuestion(_ list: [SessionWorktreeStatus]) -> AppQuestion {
+        AppQuestion(title: Self.unusedTitle(list), message: Self.unusedMessage(list), confirmTitle: "Remove unused", destructive: true,
+                    onConfirm: {
+                        Task {
+                            let outcome = await store.removeUnusedWorktrees()
+                            result = Self.unusedResult(outcome)
+                        }
+                    })
+    }
+
+    static func unusedTitle(_ list: [SessionWorktreeStatus]) -> String {
+        list.count == 1 ? "Remove 1 unused copy?" : "Remove \(list.count) unused copies?"
     }
 
     private var unused: [SessionWorktreeStatus] {
@@ -125,6 +136,8 @@ struct WorktreeRow: View {
     let busy: Bool
     let removeUnavailableReason: String?
     let error: String?
+    /// Remove asks in a popover on itself while this is set.
+    var removeQuestion: Binding<AppQuestion?> = .constant(nil)
     let onRemove: () -> Void
     @Environment(\.theme) private var theme
 
@@ -163,6 +176,7 @@ struct WorktreeRow: View {
                     Button("Remove", action: onRemove)
                         .disabled(removeUnavailableReason != nil)
                         .help(removeUnavailableReason ?? "Remove this copy from disk")
+                        .questionPopover(removeQuestion, width: 320)
                 }
             }
             if let error {

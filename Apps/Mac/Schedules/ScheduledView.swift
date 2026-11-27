@@ -2,7 +2,8 @@ import SwiftUI
 import EnsembleKit
 
 /// The Scheduled screen: every scheduled task with its next run, last run and outcome, Run now, Pause or Resume, Edit,
-/// Delete, and each task's history. Ensemble runs the tasks itself, on any engine, while it is open.
+/// Delete, and each task's history. Ensemble runs the tasks itself, on any engine, while it is open. New task, Edit and
+/// the templates open the editor in place of the list, with Back (Escape) to return to it.
 struct ScheduledView: View {
     let store: SessionStore
     @Bindable var window: WindowState
@@ -16,13 +17,15 @@ struct ScheduledView: View {
     var trustLines: [UUID: NewSessionTrustLine]?
     /// Snapshots preset the search text.
     var initialQuery = ""
+    /// Snapshots open the editor in place of the list.
+    var initialEditor: ScheduleEditorRequest?
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var editor: ScheduleEditorRequest?
     @State private var expanded: Set<UUID>?
-    @State private var deleting: ScheduledTask?
     @State private var typedQuery: String?
+    @State private var showSort = false
     @AppStorage("scheduleSort") private var sortRaw = ScheduleListing.Sort.created.rawValue
 
     private var query: String { typedQuery ?? initialQuery }
@@ -30,20 +33,18 @@ struct ScheduledView: View {
 
     var body: some View {
         if let scheduler = scheduler ?? ScheduleCenter.shared.scheduler {
-            TimelineView(.everyMinute) { context in
-                content(scheduler, now: now ?? context.date)
-            }
-            .sheet(item: $editor) { request in
-                ScheduleEditorSheet(store: store, request: request) { task in
-                    if request.isNew { scheduler.add(task) } else { scheduler.update(task) }
+            if let request = editor ?? (isSnapshot ? initialEditor : nil) {
+                InWindowPage(title: request.isNew ? "New scheduled task" : "Edit scheduled task", isTitleRow: false, scrolls: false,
+                             onClose: { editor = nil }) {
+                    ScheduleEditorSheet(store: store, request: request, now: now, embedded: true, onClose: { editor = nil }) { task in
+                        if request.isNew { scheduler.add(task) } else { scheduler.update(task) }
+                    }
+                    .id(request.id)
                 }
-                .ensembleTheme()
-            }
-            .alert(deleteTitle, isPresented: deleteShown, presenting: deleting) { task in
-                Button("Delete", role: .destructive) { scheduler.delete(task.id) }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("Its history is deleted too. Sessions it started stay.")
+            } else {
+                TimelineView(.everyMinute) { context in
+                    content(scheduler, now: now ?? context.date)
+                }
             }
         } else {
             VStack(spacing: theme.z(10)) {
@@ -84,7 +85,7 @@ struct ScheduledView: View {
                         ScheduleTaskCard(store: store, scheduler: scheduler, task: task, now: now,
                                          trustLine: trustLine(for: task), expanded: expandedBinding(task.id),
                                          onEdit: { editor = ScheduleEditorRequest(task: task, isNew: false) },
-                                         onDelete: { deleting = task },
+                                         onDelete: { scheduler.delete(task.id) },
                                          onOpenSession: { window.open($0, store: store) })
                     }
                 }
@@ -151,25 +152,19 @@ struct ScheduledView: View {
                     .foregroundStyle(theme.textTertiary)
             }
             Spacer(minLength: theme.z(8))
-            if isSnapshot {
-                sortLabel
-            } else {
-                Menu {
-                    Picker("Sort by", selection: $sortRaw) {
-                        ForEach(ScheduleListing.Sort.allCases) { sort in
-                            Text(sort.label).tag(sort.rawValue)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    sortLabel
-                }
-                .menuStyle(.button)
+            Button { showSort.toggle() } label: { sortLabel }
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Order of the list")
-            }
+                .accessibilityLabel("Sort by")
+                .accessibilityValue(sort.label)
+                .appMenu(isPresented: $showSort, width: 200) {
+                    [AppMenuSection(id: "sort", title: "Sort by", items: ScheduleListing.Sort.allCases.map { option in
+                        AppMenuItem(id: option.rawValue, title: option.label, mark: option == sort ? .check : .none) {
+                            sortRaw = option.rawValue
+                        }
+                    })]
+                }
         }
     }
 
@@ -226,16 +221,6 @@ struct ScheduledView: View {
                     if open { set.insert(id) } else { set.remove(id) }
                     expanded = set
                 })
-    }
-
-    private var deleteTitle: String {
-        guard let deleting else { return "Delete this task?" }
-        let name = deleting.name.isEmpty ? "this task" : "\u{201C}\(deleting.name)\u{201D}"
-        return "Delete \(name)?"
-    }
-
-    private var deleteShown: Binding<Bool> {
-        Binding(get: { deleting != nil && !isSnapshot }, set: { if !$0 { deleting = nil } })
     }
 }
 

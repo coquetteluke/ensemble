@@ -4,11 +4,15 @@ import EnsembleKit
 
 /// Above the composer: the session branch's pull request with its checks, review and actions, or the step
 /// that comes before one (Create branch, Create pull request, installing or signing in to gh). Hidden when the
-/// folder is not a GitHub repository.
+/// folder is not a GitHub repository. Create pull request opens its form in a popover over the bar.
 struct PullRequestBar: View {
     @Bindable var controller: GitHubPullRequestController
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
+    /// Push or Merge when ready, asked in a popover over the bar.
+    @State private var question: AppQuestion?
+    /// The form was put away by a click outside it: what was typed stays for the next Create pull request.
+    @State private var formHidden = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -33,25 +37,48 @@ struct PullRequestBar: View {
         .overlay(RoundedRectangle(cornerRadius: theme.z(12), style: .continuous).strokeBorder(theme.border, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pull request")
-        .alert(controller.confirmation?.title ?? "", isPresented: confirmationShown, presenting: controller.confirmation) { confirmation in
-            Button(confirmation.confirmTitle) { Task { await controller.confirm() } }
-            Button("Cancel", role: .cancel) { controller.cancelConfirmation() }
-        } message: { confirmation in
-            Text(confirmation.message)
-        }
-        .sheet(isPresented: formShown) {
+        .questionPopover($question, arrowEdge: .top, width: 340)
+        .onChange(of: controller.confirmation?.id, initial: true) { syncQuestion() }
+        .onChange(of: controller.form == nil) { syncQuestion() }
+        .popover(isPresented: formShown, arrowEdge: .top) {
             PullRequestFormSheet(controller: controller)
+                .ensembleTheme()
+        }
+        // Escape backs out of the form's question, else closes the form; it never reaches Session > Stop.
+        .background(EscapeKeyMonitor(isActive: formShown.wrappedValue, onEscape: {
+            if controller.confirmation != nil { controller.cancelConfirmation() } else { controller.cancelPullRequest() }
+        }))
+        .onChange(of: controller.form == nil) { _, closed in if closed { formHidden = false } }
+    }
+
+    /// Create pull request: opens the form, or brings back the one put away with what was typed in it.
+    private func createPullRequest() {
+        if controller.form != nil {
+            formHidden = false
+        } else {
+            Task { await controller.beginPullRequest() }
         }
     }
 
-    /// The bar's own alert; while the form is open the form shows the confirmation instead.
-    private var confirmationShown: Binding<Bool> {
-        Binding(get: { controller.confirmation != nil && controller.form == nil },
-                set: { if !$0, controller.form == nil { controller.cancelConfirmation() } })
+    /// The bar asks its own questions; while the form is open the form asks in its place.
+    private func syncQuestion() {
+        guard let confirmation = controller.confirmation, controller.form == nil else {
+            question = nil
+            return
+        }
+        question = Self.question(confirmation, controller: controller)
     }
 
+    /// The question for an outward step: what is sent where, Cancel and the step.
+    static func question(_ confirmation: GitHubConfirmation, controller: GitHubPullRequestController) -> AppQuestion {
+        AppQuestion(title: confirmation.title, message: confirmation.message, confirmTitle: confirmation.confirmTitle,
+                    onConfirm: { Task { await controller.confirm() } },
+                    onCancel: { controller.cancelConfirmation() })
+    }
+
+    /// Cancel and Escape clear the form; a click outside only puts it away.
     private var formShown: Binding<Bool> {
-        Binding(get: { controller.form != nil && !isSnapshot }, set: { if !$0 { controller.cancelPullRequest() } })
+        Binding(get: { controller.form != nil && !formHidden && !isSnapshot }, set: { if !$0 { formHidden = true } })
     }
 
     @ViewBuilder private var row: some View {
@@ -59,7 +86,7 @@ struct PullRequestBar: View {
         case .pullRequest(let pr):
             PullRequestRow(controller: controller, pr: pr)
         case .noPullRequest(let branch, let base):
-            BranchRow(controller: controller, branch: branch, base: base)
+            BranchRow(controller: controller, branch: branch, base: base, onCreate: createPullRequest)
         case .defaultBranch(let branch):
             DefaultBranchRow(controller: controller, branch: branch)
         case .needsCLI:
@@ -285,6 +312,7 @@ private struct BranchRow: View {
     @Bindable var controller: GitHubPullRequestController
     let branch: String
     let base: String?
+    let onCreate: () -> Void
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -300,9 +328,7 @@ private struct BranchRow: View {
                     .help(detail)
             }
         } trailing: {
-            Button {
-                Task { await controller.beginPullRequest() }
-            } label: {
+            Button(action: onCreate) {
                 HStack(spacing: theme.z(5)) {
                     if controller.busy.contains(.creatingPullRequest) {
                         Spinner(size: 10, color: theme.onAccent)
@@ -492,45 +518,50 @@ private struct NarrowBarRow<Leading: View, Detail: View, Trailing: View>: View {
     }
 }
 
-/// The pull request's "..." menu: Open on GitHub, Fix failing checks, Merge when ready, the auto-archive
-/// switch and Refresh.
-private struct PullRequestMenu: View {
+/// The pull request's "..." menu, in the app's own menu popover: Open on GitHub, Fix failing checks, Merge when ready,
+/// the auto-archive switch and Refresh.
+struct PullRequestMenu: View {
     @Bindable var controller: GitHubPullRequestController
     let pr: GitHubPullRequest
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.openURL) private var openURL
+    @State private var open = false
 
     var body: some View {
-        if isSnapshot {
-            label
-        } else {
-            Menu {
-                Button("Open on GitHub") { if let url = controller.pullRequestURL { openURL(url) } }
-                    .disabled(controller.pullRequestURL == nil)
-                Divider()
-                Button("Fix Failing Checks") { Task { await controller.fixFailingChecks() } }
-                    .disabled(!pr.isOpen || pr.failingChecks.isEmpty || controller.busy.contains(.fixing))
-                if pr.autoMergeEnabled {
-                    Button("Turn Off Auto-merge") { Task { await controller.disableAutoMerge() } }
-                        .disabled(controller.busy.contains(.merging))
-                } else {
-                    Button("Merge When Ready\u{2026}") { Task { await controller.requestMerge() } }
-                        .disabled(!pr.isOpen || pr.isDraft || controller.busy.contains(.merging))
-                }
-                Divider()
-                Toggle("Archive Session After Merge", isOn: $controller.autoArchive)
-                Divider()
-                Button("Refresh") { Task { await controller.refresh(force: true) } }
-            } label: {
-                label
-            }
-            .menuStyle(.button)
+        Button { open.toggle() } label: { label }
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("Pull request actions")
-        }
+            .accessibilityLabel("Pull request actions")
+            .appMenu(isPresented: $open, width: 290) { Self.sections(controller: controller, pr: pr, openURL: openURL) }
+    }
+
+    static func sections(controller: GitHubPullRequestController, pr: GitHubPullRequest, openURL: OpenURLAction) -> [AppMenuSection] {
+        let merge = pr.autoMergeEnabled
+            ? AppMenuItem(id: "merge", title: "Turn off auto-merge", symbol: "arrow.triangle.merge",
+                          enabled: !controller.busy.contains(.merging)) { Task { await controller.disableAutoMerge() } }
+            : AppMenuItem(id: "merge", title: "Merge when ready\u{2026}", symbol: "arrow.triangle.merge",
+                          enabled: pr.isOpen && !pr.isDraft && !controller.busy.contains(.merging)) { Task { await controller.requestMerge() } }
+        return [
+            AppMenuSection(id: "open", items: [
+                AppMenuItem(id: "github", title: "Open on GitHub", symbol: "arrow.up.right.square",
+                            enabled: controller.pullRequestURL != nil) { if let url = controller.pullRequestURL { openURL(url) } },
+            ]),
+            AppMenuSection(id: "act", items: [
+                AppMenuItem(id: "fix", title: "Fix failing checks", symbol: "wrench.and.screwdriver",
+                            enabled: pr.isOpen && !pr.failingChecks.isEmpty && !controller.busy.contains(.fixing)) {
+                    Task { await controller.fixFailingChecks() }
+                },
+                merge,
+            ]),
+            AppMenuSection(id: "archive", items: [
+                AppMenuItem(id: "archive", title: "Archive session after merge", symbol: "archivebox",
+                            mark: .toggle(controller.autoArchive)) { controller.autoArchive.toggle() },
+            ]),
+            AppMenuSection(id: "refresh", items: [
+                AppMenuItem(id: "refresh", title: "Refresh", symbol: "arrow.clockwise") { Task { await controller.refresh(force: true) } },
+            ]),
+        ]
     }
 
     private var label: some View {

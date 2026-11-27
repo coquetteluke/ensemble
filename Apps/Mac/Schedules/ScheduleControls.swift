@@ -41,9 +41,10 @@ struct ScheduleChip<Popover: View>: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            popover({ open = false })
-                .ensembleTheme()
+        // The app's menu popover: Escape closes it (never the editor's page behind it, never Session > Stop) and the
+        // keyboard goes back to where it was.
+        .menuPopover(isPresented: $open, arrowEdge: .bottom) { dismiss in
+            popover({ dismiss() })
         }
     }
 }

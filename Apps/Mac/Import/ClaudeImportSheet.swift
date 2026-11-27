@@ -8,6 +8,8 @@ import EnsembleKit
 struct ClaudeImportSheet: View {
     @Bindable var model: ClaudeImportModel
     var onClose: () -> Void = {}
+    /// False on the page in the window, whose own title row names it.
+    var showsTitle = true
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var middleHeight: CGFloat = 0
@@ -39,9 +41,11 @@ struct ClaudeImportSheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: theme.z(5)) {
-            Text("Import Claude sessions")
-                .font(theme.font(size: 15, weight: .semibold))
-                .foregroundStyle(theme.textPrimary)
+            if showsTitle {
+                Text("Import Claude sessions")
+                    .font(theme.font(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+            }
             Text("From the claude CLI and the Claude desktop app. Sessions resume where they left off, and their files stay where they are.")
                 .font(theme.font(size: 12))
                 .foregroundStyle(theme.textSecondary)
@@ -198,8 +202,7 @@ struct ClaudeImportSheet: View {
 
     private var trustBox: some View {
         HStack(alignment: .top, spacing: theme.z(10)) {
-            ImportCheckbox(isOn: model.trustFolders) { model.trustFolders.toggle() }
-                .accessibilityLabel("Trust these folders")
+            ImportCheckbox(isOn: model.trustFolders, label: "Trust these folders") { model.trustFolders.toggle() }
                 .disabled(model.trustCandidates.isEmpty)
                 .padding(.top, theme.z(1))
             VStack(alignment: .leading, spacing: theme.z(4)) {
@@ -229,8 +232,8 @@ struct ClaudeImportSheet: View {
     private var archiveBox: some View {
         let count = model.outsideDesktopAppCount
         return HStack(alignment: .top, spacing: theme.z(10)) {
-            ImportCheckbox(isOn: model.archiveOutsideDesktopApp && count > 0) { model.archiveOutsideDesktopApp.toggle() }
-                .accessibilityLabel("Archive sessions started outside the desktop app")
+            ImportCheckbox(isOn: model.archiveOutsideDesktopApp && count > 0,
+                           label: "Archive sessions started outside the desktop app") { model.archiveOutsideDesktopApp.toggle() }
                 .disabled(count == 0)
                 .padding(.top, theme.z(1))
             VStack(alignment: .leading, spacing: theme.z(4)) {
@@ -442,7 +445,7 @@ private struct FolderRow: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: theme.z(10)) {
-                ImportCheckbox(isOn: isOn && enabled, action: toggle)
+                ImportCheckbox(isOn: isOn && enabled, label: "Import \(Format.folderName(folder.path))", action: toggle)
                     .allowsHitTesting(false)
                 Image(systemName: folder.exists ? "folder" : "folder.badge.questionmark")
                     .font(.system(size: theme.z(13)))
@@ -606,9 +609,11 @@ private struct EnvironmentRow: View {
     }
 }
 
-/// A square checkbox drawn in SwiftUI (renders in snapshots, matches the theme in both modes).
+/// A square checkbox drawn in SwiftUI (renders in snapshots, matches the theme in both modes). Its mark is all it
+/// shows, so `label` is what VoiceOver says it does.
 struct ImportCheckbox: View {
     let isOn: Bool
+    let label: String
     let action: () -> Void
     @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var isEnabled
@@ -631,6 +636,7 @@ struct ImportCheckbox: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(isOn ? "On" : "Off")
     }

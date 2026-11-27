@@ -46,41 +46,38 @@ struct FindingCommands: Commands {
     }
 }
 
-/// The small transcript view control for the window's header: shows the current mode, opens the three choices.
+/// The small transcript view control for the window's header: shows the current mode, opens the three choices in the
+/// app's own menu popover.
 struct TranscriptViewModeMenu: View {
     @AppStorage(TranscriptViewMode.storageKey) private var saved = TranscriptViewMode.normal.rawValue
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.transcriptViewMode) private var forced
     @State private var hovering = false
+    @State private var open = false
 
     private var mode: TranscriptViewMode { forced ?? TranscriptViewMode(rawValue: saved) ?? .normal }
 
     var body: some View {
-        if isSnapshot {
-            label
-        } else {
-            Menu {
-                Picker("Transcript view", selection: $saved) {
-                    ForEach(TranscriptViewMode.allCases) { mode in
-                        Label { Text(mode.label) } icon: { Image(systemName: mode.symbol) }
-                            .tag(mode.rawValue)
-                    }
-                }
-                .pickerStyle(.inline)
-                Divider()
-                Button("Next Transcript View") { TranscriptViewMode.cycle() }
-                    .appShortcut(.nextTranscriptView)
-            } label: {
-                label
-            }
-            .menuStyle(.button)
+        Button { open.toggle() } label: { label }
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .onHover { hovering = $0 }
             .help("Transcript view: \(mode.label). \(mode.summary). Control-O switches.")
-        }
+            .appMenu(isPresented: $open, width: 260) { Self.sections(current: mode) { saved = $0.rawValue } }
+    }
+
+    /// The three views with a check on the current one, then Next transcript view.
+    static func sections(current: TranscriptViewMode, select: @escaping (TranscriptViewMode) -> Void) -> [AppMenuSection] {
+        [
+            AppMenuSection(id: "modes", title: "Transcript view", items: TranscriptViewMode.allCases.map { choice in
+                AppMenuItem(id: choice.rawValue, title: choice.label, detail: choice.summary, symbol: choice.symbol,
+                            mark: choice == current ? .check : .none) { select(choice) }
+            }),
+            AppMenuSection(id: "next", items: [
+                AppMenuItem(id: "next", title: "Next transcript view", symbol: "arrow.triangle.2.circlepath",
+                            help: "Control-O") { TranscriptViewMode.cycle() },
+            ]),
+        ]
     }
 
     private var label: some View {

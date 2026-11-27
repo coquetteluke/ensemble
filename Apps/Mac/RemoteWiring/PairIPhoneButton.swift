@@ -1,11 +1,9 @@
 import SwiftUI
 
-/// Window menu item that opens the Pair iPhone window.
+/// Window menu item that shows the pairing code in Settings > Remote, inside the main window.
 struct PairIPhoneButton: View {
-    @Environment(\.openWindow) private var openWindow
-
     var body: some View {
-        Button("Pair iPhone…") { openWindow(id: "pair-iphone") }
+        Button("Pair iPhone…") { RemotePairingRequest.show() }
             .keyboardShortcut("p", modifiers: [.command, .shift, .option])
     }
 }

@@ -76,18 +76,25 @@ struct RoomSidePanel: View {
                               models: controller.models(for: engine.state.spec.directory)) {
                     selectedAgentID = agent.id
                 }
-                .contextMenu {
-                    Button("Show transcript") { selectedAgentID = agent.id }
-                    if let openSession, let sid = engine.sessionID(for: agent.id) {
-                        Button("Open as session") { openSession(sid) }
-                    }
-                    if engine.state.spec.mode != .solo && engine.leadID != agent.id {
-                        Button(engine.state.runMode == .debate ? "Make judge" : "Make lead") { engine.setLead(agent.id) }
-                    }
-                }
+                .secondaryClickAppMenu("Agent menu", width: 220) { memberMenu(agent) }
             }
         }
         .padding(.top, theme.z(4))
+    }
+
+    /// A member's menu: its transcript, its session, and making it the lead (the judge in a debate).
+    private func memberMenu(_ agent: AgentSpec) -> [AppMenuSection] {
+        var items = [AppMenuItem(id: "transcript", title: "Show transcript", symbol: "text.bubble") { selectedAgentID = agent.id }]
+        if let openSession, let sid = engine.sessionID(for: agent.id) {
+            items.append(AppMenuItem(id: "session", title: "Open as session", symbol: "arrow.up.right.square", movesKeyboard: true) {
+                openSession(sid)
+            })
+        }
+        if engine.state.spec.mode != .solo && engine.leadID != agent.id {
+            items.append(AppMenuItem(id: "lead", title: engine.state.runMode == .debate ? "Make judge" : "Make lead",
+                                     symbol: "person.badge.shield.checkmark") { engine.setLead(agent.id) })
+        }
+        return [AppMenuSection(id: "member", items: items)]
     }
 
     /// "2 active of 3", or the count when nobody works.

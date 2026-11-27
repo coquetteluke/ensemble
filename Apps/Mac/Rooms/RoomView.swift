@@ -917,19 +917,37 @@ struct AgentChip: View {
         .buttonStyle(.plain)
         .fixedSize()
         .onHover { hovering = $0 }
-        .contextMenu {
-            if onFilterAgent != nil || onJumpToLatest != nil {
-                Button("Open transcript") { (onOpenTranscript ?? action)() }
-                if let onFilterAgent {
-                    Button("Filter board to \(agent.name)", action: onFilterAgent)
-                }
-                if let onJumpToLatest {
-                    Button("Jump to latest message", action: onJumpToLatest)
-                }
-            }
-        }
+        .modifier(AgentChipMenu(name: blindAlias ?? agent.name, open: onOpenTranscript ?? action,
+                                filter: onFilterAgent, jump: onJumpToLatest))
         .help("\(blindAlias ?? agent.name): \(activity.label). Click to see its session.")
         .accessibilityLabel("\(blindAlias ?? agent.name), \(blindAlias == nil ? model : "Hidden model"), \(activity.label)")
+    }
+}
+
+/// An agent chip's menu on a secondary click, when the board offers more than opening the transcript: Open transcript,
+/// Filter board to the agent, Jump to latest message.
+private struct AgentChipMenu: ViewModifier {
+    let name: String
+    let open: () -> Void
+    let filter: (() -> Void)?
+    let jump: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if filter != nil || jump != nil {
+            content.secondaryClickAppMenu("Agent menu", width: 240) {
+                var items = [AppMenuItem(id: "open", title: "Open transcript", symbol: "text.bubble", action: open)]
+                if let filter {
+                    items.append(AppMenuItem(id: "filter", title: "Filter board to \(name)", symbol: "line.3.horizontal.decrease.circle",
+                                             action: filter))
+                }
+                if let jump {
+                    items.append(AppMenuItem(id: "jump", title: "Jump to latest message", symbol: "arrow.down.to.line", action: jump))
+                }
+                return [AppMenuSection(id: "agent", items: items)]
+            }
+        } else {
+            content
+        }
     }
 }
 

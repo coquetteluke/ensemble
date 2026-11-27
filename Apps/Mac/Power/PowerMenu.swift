@@ -102,6 +102,7 @@ struct PowerStatusLineView: View {
     let line: PowerStatusLine
     let power: PowerController
     @Environment(\.theme) private var theme
+    @State private var setupQuestion: AppQuestion?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.z(7)) {
@@ -122,10 +123,11 @@ struct PowerStatusLineView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if line.offersSetup {
                     Button(power.setupRunning ? "Waiting for setup" : "Set up") {
-                        PowerSetupPrompt.present(power)
+                        setupQuestion = PowerSetupPrompt.question(power)
                     }
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(power.setupRunning)
+                    .questionPopover($setupQuestion, width: 340) { PowerSetupPrompt.rule(for: $0) }
                 }
             }
         }
@@ -163,25 +165,6 @@ struct PowerMenuButton: View {
                 PowerMenu(holder: holder)
                     .environment(power)
                     .ensembleTheme()
-            }
-        }
-    }
-}
-
-/// The two switches as native menu items, for a sidebar row's context menu or a "..." menu.
-struct PowerMenuItems: View {
-    let holder: PowerHolderID
-    @Environment(PowerController.self) private var power: PowerController?
-
-    var body: some View {
-        if let power {
-            Toggle("Keep Mac Awake", isOn: Binding(
-                get: { power.level(for: holder).keepAwake },
-                set: { power.setKeepAwake($0, for: holder) }))
-            if power.hasLid {
-                Toggle("Keep Running with the Lid Closed", isOn: Binding(
-                    get: { power.level(for: holder).lidLock },
-                    set: { power.setLidLock($0, for: holder) }))
             }
         }
     }

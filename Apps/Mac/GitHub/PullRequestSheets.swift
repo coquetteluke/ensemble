@@ -2,13 +2,28 @@ import SwiftUI
 import EnsembleKit
 
 /// Create pull request: title, description (Write description asks a hidden copy of the session), draft
-/// switch. Open pull request asks for a confirmation that names the remote, branch and repository first.
+/// switch. Open pull request asks first, in place of the form, naming the remote, branch and repository.
 struct PullRequestFormSheet: View {
     @Bindable var controller: GitHubPullRequestController
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
+        if let confirmation = controller.confirmation {
+            QuestionCard(question: PullRequestBar.question(confirmation, controller: controller), width: 400,
+                         onCancel: { controller.cancelConfirmation() },
+                         onConfirm: { Task { await controller.confirm() } })
+                .background(EscapeKeyMonitor(isActive: !isSnapshot, onEscape: { controller.cancelConfirmation() }, onKey: { key in
+                    guard QuestionKeys.answer(for: key) == .confirm else { return true }
+                    Task { await controller.confirm() }
+                    return true
+                }))
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: theme.z(14)) {
             VStack(alignment: .leading, spacing: theme.z(4)) {
                 Text("Create pull request")
@@ -90,13 +105,7 @@ struct PullRequestFormSheet: View {
         }
         .padding(theme.z(20))
         .frame(width: theme.z(560))
-        .background(theme.background)
-        .alert(controller.confirmation?.title ?? "", isPresented: confirmationShown, presenting: controller.confirmation) { confirmation in
-            Button(confirmation.confirmTitle) { Task { await controller.confirm() } }
-            Button("Cancel", role: .cancel) { controller.cancelConfirmation() }
-        } message: { confirmation in
-            Text(confirmation.message)
-        }
+        .background(theme.popover)
     }
 
     private var canOpen: Bool {
@@ -110,10 +119,6 @@ struct PullRequestFormSheet: View {
         guard let plan = controller.pushPlan else { return "The branch is already on GitHub." }
         let what = plan.commits.map { $0 == 1 ? "1 new commit" : "\($0) new commits" } ?? plan.branch
         return "Pushes \(what) to \(plan.remoteName) first. Never force-pushed."
-    }
-
-    private var confirmationShown: Binding<Bool> {
-        Binding(get: { controller.confirmation != nil }, set: { if !$0 { controller.cancelConfirmation() } })
     }
 
     private var draftBinding: Binding<Bool> {

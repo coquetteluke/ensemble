@@ -55,6 +55,13 @@ struct WorktreeStatusControls: View {
         return availability != nil && availability != notRepository
     }
 
+    /// "Switch the copy to main?": the uncommitted changes come along, Cancel and Switch to main.
+    static func switchQuestion(_ pending: PendingSwitch, sessionID: String, store: SessionStore) -> AppQuestion {
+        AppQuestion(title: "Switch the copy to \(pending.branch)?", message: uncommittedMessage(pending),
+                    confirmTitle: "Switch to \(pending.branch)",
+                    onConfirm: { switchBranch(pending.branch, sessionID: sessionID, store: store) })
+    }
+
     static func uncommittedMessage(_ pending: PendingSwitch) -> String {
         let count = pending.changes.count == 1 ? "1 file" : "\(pending.changes.count) files"
         let list = pending.changes.prefix(4).joined(separator: ", ") + (pending.changes.count > 4 ? " and \(pending.changes.count - 4) more" : "")
@@ -100,8 +107,8 @@ struct WorktreeStatusControls: View {
 }
 
 /// Loads whether the folder is a git repository and the session's branches, reads them again after each turn (the agent
-/// can change branches itself) and when the branch menu opens, and asks before switching a copy with uncommitted
-/// changes.
+/// can change branches itself) and when the branch menu opens, and asks in a popover before switching a copy with
+/// uncommitted changes.
 struct WorktreeStatusTasks: ViewModifier {
     let store: SessionStore
     let session: SessionModel
@@ -123,16 +130,13 @@ struct WorktreeStatusTasks: ViewModifier {
             .onChange(of: showBranches) {
                 if showBranches { Task { await store.loadBranches(for: session.id) } }
             }
-            .confirmationDialog(pendingSwitch.map { "Switch the copy to \($0.branch)?" } ?? "",
-                                isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } }),
-                                presenting: pendingSwitch) { pending in
-                Button("Switch to \(pending.branch)") {
-                    WorktreeStatusControls.switchBranch(pending.branch, sessionID: session.id, store: store)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { pending in
-                Text(WorktreeStatusControls.uncommittedMessage(pending))
-            }
+            // Asked in a popover over the line under the composer, where the branch chip is.
+            .questionPopover(question, arrowEdge: .top, width: 320)
+    }
+
+    private var question: Binding<AppQuestion?> {
+        Binding(get: { pendingSwitch.map { WorktreeStatusControls.switchQuestion($0, sessionID: session.id, store: store) } },
+                set: { if $0 == nil { pendingSwitch = nil } })
     }
 }
 

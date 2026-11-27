@@ -204,35 +204,26 @@ struct FileViewerPane: View {
     }
 }
 
-/// The "Open in" menu: installed editors, then the default app.
+/// The "Open in" menu: the installed editors, in the app's own menu popover.
 private struct OpenInMenu: View {
     let link: FileLink
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var open = false
 
     var body: some View {
-        if isSnapshot {
-            label
-        } else {
-            Menu {
-                ForEach(ExternalEditors.installed) { editor in
-                    Button {
-                        ExternalEditors.open(link, in: editor)
-                    } label: {
-                        Label { Text(editor.name) } icon: { Image(nsImage: ExternalEditors.icon(for: editor)) }
-                    }
-                }
-            } label: {
-                label
-            }
-            .menuStyle(.button)
-            .disabled(ExternalEditors.installed.isEmpty)
-            .help(ExternalEditors.installed.isEmpty ? "No supported editor is installed" : "Open in an editor")
+        let editors = ExternalEditors.installed
+        Button { open.toggle() } label: { label }
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
-            .help(link.line.map { "Open in another app at line \($0)" } ?? "Open in another app")
-        }
+            .disabled(editors.isEmpty)
+            .help(editors.isEmpty ? "No supported editor is installed"
+                  : link.line.map { "Open in another app at line \($0)" } ?? "Open in another app")
+            .accessibilityLabel("Open in")
+            .appMenu(isPresented: $open, width: 220) {
+                [AppMenuSection(id: "editors", items: editors.map { editor in
+                    AppMenuItem(id: editor.id, title: editor.name, symbol: "arrow.up.forward.app") { ExternalEditors.open(link, in: editor) }
+                })]
+            }
     }
 
     private var label: some View {

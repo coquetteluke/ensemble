@@ -40,6 +40,8 @@ enum SettingsSnapshots {
                               to: directory.appendingPathComponent("settings-page-general-full-dark\(suffix).png")) {
             written.append(path)
         }
+        // The GitHub page drew the sample account and never ran gh, so no real account name reaches a snapshot.
+        print("Settings GitHub check: gh never ran \(GitHubSettingsSection.checksRun == 0)")
         print("Rendered \(written.count) settings snapshots:")
         for path in written { print(path) }
         return written

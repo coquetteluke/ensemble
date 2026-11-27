@@ -43,36 +43,47 @@ enum RemoteRelayStatusDisplay {
     }
 }
 
-/// The pairing sheet: QR code for the iPhone, the addresses it will try, Regenerate code, connected phones.
+/// Pairing an iPhone: QR code for the iPhone, the addresses it will try, Regenerate code, connected phones. Shown in
+/// Settings > Remote under Show pairing code (`embedded`), which is also where Window > Pair iPhone goes.
 struct RemotePairingView: View {
     @Bindable var controller: RemoteControlController
+    /// Inside the Remote settings page: no title or switch of its own (the page has them) and Hide pairing code in
+    /// place of Done.
+    var embedded = false
+    /// Hide pairing code, on the page.
+    var onDone: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var confirmRegenerate: Bool
 
     /// `confirmingRegenerate` is for snapshots; the app passes nothing.
-    init(controller: RemoteControlController, confirmingRegenerate: Bool = false) {
+    init(controller: RemoteControlController, confirmingRegenerate: Bool = false, embedded: Bool = false,
+         onDone: (() -> Void)? = nil) {
         self.controller = controller
+        self.embedded = embedded
+        self.onDone = onDone
         _confirmRegenerate = State(initialValue: confirmingRegenerate)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(18)) {
-            HStack {
-                Text("Pair your iPhone")
-                    .font(theme.font(size: 18, weight: .semibold))
-                    .foregroundStyle(theme.textPrimary)
-                Spacer()
-                Toggle("Remote Control", isOn: Binding(
-                    get: { controller.isOn },
-                    set: { on in Task { await controller.setEnabled(on) } }))
-                    .toggleStyle(CompactSwitchStyle())
-                    .foregroundStyle(theme.textSecondary)
-                    .fixedSize()
+            if !embedded {
+                HStack {
+                    Text("Pair your iPhone")
+                        .font(theme.font(size: 18, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                    Spacer()
+                    Toggle("Remote Control", isOn: Binding(
+                        get: { controller.isOn },
+                        set: { on in Task { await controller.setEnabled(on) } }))
+                        .toggleStyle(CompactSwitchStyle())
+                        .foregroundStyle(theme.textSecondary)
+                        .fixedSize()
+                }
             }
 
-            if controller.needsRescanNotice {
+            if controller.needsRescanNotice && !embedded {
                 HStack(spacing: theme.z(8)) {
                     Image(systemName: "qrcode")
                         .foregroundStyle(theme.warning)
@@ -89,7 +100,7 @@ struct RemotePairingView: View {
                 .background(theme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: theme.z(8), style: .continuous))
             }
 
-            HStack(alignment: .top, spacing: theme.z(24)) {
+            HStack(alignment: .top, spacing: theme.z(embedded ? 18 : 24)) {
                 qrPanel
                 VStack(alignment: .leading, spacing: theme.z(14)) {
                     steps
@@ -112,16 +123,21 @@ struct RemotePairingView: View {
                     Button("Regenerate code") { confirmRegenerate = true }
                         .buttonStyle(SecondaryButtonStyle())
                     Spacer()
-                    Button("Done") { dismiss() }
-                        .buttonStyle(PrimaryButtonStyle())
-                        .keyboardShortcut(.defaultAction)
+                    // On the page the row above it hides the code; no second button for it.
+                    if !embedded {
+                        Button("Done") { dismiss() }
+                            .buttonStyle(PrimaryButtonStyle())
+                            .keyboardShortcut(.defaultAction)
+                    }
                 }
             }
         }
         .font(theme.font(size: 13))
-        .padding(theme.z(24))
-        .frame(width: theme.z(620))
-        .background(theme.background)
+        .padding(embedded ? 0 : theme.z(24))
+        .padding(.vertical, embedded ? theme.z(8) : 0)
+        .frame(width: embedded ? nil : theme.z(620))
+        .frame(maxWidth: embedded ? .infinity : nil, alignment: .leading)
+        .background(embedded ? Color.clear : theme.background)
         .onAppear {
             if controller.pairing == nil { controller.rebuildPairing() }
         }
@@ -146,16 +162,26 @@ struct RemotePairingView: View {
             Spacer(minLength: theme.z(8))
             Button("Cancel") { confirmRegenerate = false }
                 .buttonStyle(SecondaryButtonStyle())
-                .keyboardShortcut(.cancelAction)
-            Button("Regenerate") {
-                confirmRegenerate = false
-                Task { await controller.regenerateCode() }
-            }
-            .buttonStyle(SecondaryButtonStyle(foreground: theme.danger))
+                .help("Keep the code (Escape)")
+            Button("Regenerate", action: regenerate)
+                .buttonStyle(SecondaryButtonStyle(foreground: theme.danger))
+                .help("Make a new code (Return)")
         }
         .padding(.horizontal, theme.z(12))
         .padding(.vertical, theme.z(8))
         .background(theme.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: theme.z(8), style: .continuous))
+        // Escape backs out of the question only, never out of the page or into Session > Stop; Return regenerates
+        // unless a text field has the keyboard.
+        .background(EscapeKeyMonitor(isActive: !isSnapshot, onEscape: { confirmRegenerate = false }, onKey: { key in
+            guard QuestionKeys.answer(for: key, typing: WindowQuestionBanner.isTyping) == .confirm else { return false }
+            regenerate()
+            return true
+        }))
+    }
+
+    private func regenerate() {
+        confirmRegenerate = false
+        Task { await controller.regenerateCode() }
     }
 
     private var qrPanel: some View {
@@ -185,7 +211,7 @@ struct RemotePairingView: View {
                 .padding(theme.z(14))
             }
         }
-        .frame(width: theme.z(224), height: theme.z(224))
+        .frame(width: theme.z(embedded ? 200 : 224), height: theme.z(embedded ? 200 : 224))
     }
 
     private var noCodeReason: String {
@@ -321,11 +347,12 @@ struct RemotePairingView: View {
     }
 }
 
-/// Remote Control settings: the toggle, cloud relay, direct connection options and the pairing sheet.
+/// Remote Control settings: the toggle, the pairing code (shown on the page under Show pairing code), cloud relay and
+/// direct connection options.
 struct RemoteControlSettingsView: View {
     @Bindable var controller: RemoteControlController
     @Environment(\.theme) private var theme
-    @State private var showPairing = false
+    @State private var showPairing: Bool
     @State private var portText: String
     @State private var portError: String?
     @State private var advancedExpanded: Bool
@@ -338,8 +365,10 @@ struct RemoteControlSettingsView: View {
          initialRelayAddressText: String? = nil,
          initialRelayAddressError: String? = nil,
          initialPortText: String? = nil,
-         initialPortError: String? = nil) {
+         initialPortError: String? = nil,
+         pairingInitiallyShown: Bool = false) {
         self.controller = controller
+        _showPairing = State(initialValue: pairingInitiallyShown)
         _portText = State(initialValue: initialPortText ?? String(controller.port))
         _portError = State(initialValue: initialPortError)
         _advancedExpanded = State(initialValue: advancedInitiallyExpanded)
@@ -362,7 +391,7 @@ struct RemoteControlSettingsView: View {
                     get: { controller.isOn },
                     set: { on in Task { await controller.setEnabled(on) } }))
                 LabeledContent("Pair an iPhone") {
-                    Button("Show pairing code") { showPairing = true }
+                    Button(showPairing ? "Hide pairing code" : "Show pairing code") { setPairing(!showPairing) }
                 }
                 if controller.needsRescanNotice {
                     HStack(spacing: theme.z(8)) {
@@ -377,6 +406,14 @@ struct RemoteControlSettingsView: View {
                 }
             } footer: {
                 Text("Lets Ensemble on your iPhone watch and steer this Mac. Only paired phones can connect.")
+            }
+
+            if showPairing {
+                Section {
+                    RemotePairingView(controller: controller, embedded: true) { setPairing(false) }
+                } header: {
+                    Text("Pairing code")
+                }
             }
 
             Section {
@@ -466,10 +503,16 @@ struct RemoteControlSettingsView: View {
                 portError = nil
             }
         }
-        .sheet(isPresented: $showPairing) {
-            RemotePairingView(controller: controller)
-                .ensembleTheme()
+        // Window > Pair iPhone and the command palette open this page with the code shown.
+        .onChange(of: RemotePairingRequest.shared.pending, initial: true) { _, pending in
+            guard pending else { return }
+            RemotePairingRequest.shared.pending = false
+            setPairing(true)
         }
+    }
+
+    private func setPairing(_ shown: Bool) {
+        withAnimation(.easeOut(duration: 0.15)) { showPairing = shown }
     }
 
     /// A problem with what was typed in the field above it.
