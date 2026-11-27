@@ -100,6 +100,10 @@ struct NewRoomSheet: View {
     /// Folders to offer as quick picks.
     var recentFolders: [String] = []
     var onCreated: (UUID) -> Void = { _ in }
+    /// Shown as a page in the window: Cancel and creating the room call this instead of closing a sheet.
+    var onClose: (() -> Void)?
+    /// False on the page, whose own title row names it.
+    var showsTitle = true
 
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -119,10 +123,12 @@ struct NewRoomSheet: View {
 
     init(controller: RoomsController, recentFolders: [String] = [], draft: NewRoomDraft? = nil,
          billing: [String: ModelBilling]? = nil, prices: [String: ModelTokenPrice]? = nil,
-         onCreated: @escaping (UUID) -> Void = { _ in }) {
+         onCreated: @escaping (UUID) -> Void = { _ in }, onClose: (() -> Void)? = nil, showsTitle: Bool = true) {
         self.controller = controller
         self.recentFolders = recentFolders
         self.onCreated = onCreated
+        self.onClose = onClose
+        self.showsTitle = showsTitle
         self._draft = State(initialValue: draft ?? NewRoomDraft())
         self._billing = State(initialValue: billing ?? [:])
         self._prices = State(initialValue: prices ?? [:])
@@ -132,16 +138,18 @@ struct NewRoomSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(0)) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("New room")
-                    .font(theme.font(size: 15, weight: .semibold))
-                    .foregroundStyle(theme.textPrimary)
-                Spacer()
-                Text("Multi-agent workspace")
-                    .font(theme.font(size: 11.5))
-                    .foregroundStyle(theme.textTertiary)
+            if showsTitle {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("New room")
+                        .font(theme.font(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                    Spacer()
+                    Text("Multi-agent workspace")
+                        .font(theme.font(size: 11.5))
+                        .foregroundStyle(theme.textTertiary)
+                }
+                .padding(.bottom, theme.z(14))
             }
-            .padding(.bottom, theme.z(14))
 
             VStack(alignment: .leading, spacing: theme.z(16)) {
                 templateStrip
@@ -161,7 +169,7 @@ struct NewRoomSheet: View {
             HStack(spacing: theme.z(10)) {
                 RoomCostLine(summary: costSummary)
                 Spacer(minLength: 0)
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { close() }
                     .buttonStyle(SecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 Button(creating ? "Creating..." : "Create room", action: create)
@@ -551,6 +559,11 @@ struct NewRoomSheet: View {
         }
     }
 
+    /// Closes the sheet, or the page it is shown on.
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
     private func create() {
         triedCreate = true
         error = nil
@@ -562,7 +575,7 @@ struct NewRoomSheet: View {
             do {
                 try await controller.create(spec: spec, userLeads: userLeads)
                 onCreated(spec.id)
-                dismiss()
+                close()
             } catch {
                 self.error = "Could not create the room: \(error.localizedDescription)"
             }

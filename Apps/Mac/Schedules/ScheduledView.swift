@@ -2,7 +2,8 @@ import SwiftUI
 import EnsembleKit
 
 /// The Scheduled screen: every scheduled task with its next run, last run and outcome, Run now, Pause or Resume, Edit,
-/// Delete, and each task's history. Ensemble runs the tasks itself, on any engine, while it is open.
+/// Delete, and each task's history. Ensemble runs the tasks itself, on any engine, while it is open. New task, Edit and
+/// the templates open the editor in place of the list, with Back (Escape) to return to it.
 struct ScheduledView: View {
     let store: SessionStore
     @Bindable var window: WindowState
@@ -16,6 +17,8 @@ struct ScheduledView: View {
     var trustLines: [UUID: NewSessionTrustLine]?
     /// Snapshots preset the search text.
     var initialQuery = ""
+    /// Snapshots open the editor in place of the list.
+    var initialEditor: ScheduleEditorRequest?
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
@@ -29,14 +32,18 @@ struct ScheduledView: View {
 
     var body: some View {
         if let scheduler = scheduler ?? ScheduleCenter.shared.scheduler {
-            TimelineView(.everyMinute) { context in
-                content(scheduler, now: now ?? context.date)
-            }
-            .sheet(item: $editor) { request in
-                ScheduleEditorSheet(store: store, request: request) { task in
-                    if request.isNew { scheduler.add(task) } else { scheduler.update(task) }
+            if let request = editor ?? (isSnapshot ? initialEditor : nil) {
+                InWindowPage(title: request.isNew ? "New scheduled task" : "Edit scheduled task", isTitleRow: false, scrolls: false,
+                             onClose: { editor = nil }) {
+                    ScheduleEditorSheet(store: store, request: request, now: now, embedded: true, onClose: { editor = nil }) { task in
+                        if request.isNew { scheduler.add(task) } else { scheduler.update(task) }
+                    }
+                    .id(request.id)
                 }
-                .ensembleTheme()
+            } else {
+                TimelineView(.everyMinute) { context in
+                    content(scheduler, now: now ?? context.date)
+                }
             }
         } else {
             VStack(spacing: theme.z(10)) {

@@ -2,8 +2,9 @@ import SwiftUI
 import EnsembleKit
 
 extension View {
-    /// The "Import Claude sessions" sheet (opened from File > Import Claude Sessions...) and the one-time card that
-    /// offers it on first launch. Attach once to the main window's content: `.claudeImport(store: store)`.
+    /// The one-time card that offers "Import Claude sessions" on first launch. The import itself (opened from File >
+    /// Import Claude Sessions or the card) is a page in the window's centre, drawn by `CenterPageView` while
+    /// `ClaudeImportCenter.shared.model` is set. Attach once to the main window's content: `.claudeImport(store: store)`.
     func claudeImport(store: SessionStore) -> some View {
         modifier(ClaudeImportPresenter(store: store))
     }
@@ -15,19 +16,13 @@ private struct ClaudeImportPresenter: ViewModifier {
     @Environment(\.isSnapshot) private var isSnapshot
 
     func body(content: Content) -> some View {
-        @Bindable var center = ClaudeImportCenter.shared
+        let center = ClaudeImportCenter.shared
         content
             .overlay(alignment: .bottomTrailing) {
                 if let offer = center.offer, center.model == nil, !isSnapshot {
                     ClaudeImportOfferCard(scan: offer, review: { center.acceptOffer(store: store) }, dismiss: center.declineOffer)
                         .padding(theme.z(18))
                         .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .sheet(isPresented: $center.isPresented) {
-                if let model = center.model {
-                    ClaudeImportSheet(model: model) { center.model = nil }
-                        .ensembleTheme()
                 }
             }
             .task(id: ObjectIdentifier(store)) {

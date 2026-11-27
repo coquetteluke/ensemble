@@ -8,6 +8,10 @@ struct PromoteToRoomSheet: View {
     let rooms: RoomsController
     @Binding var isCreating: Bool
     var onPromoted: (UUID) -> Void
+    /// Shown as a page in the window: Cancel and starting the room call this instead of closing a sheet.
+    var onClose: (() -> Void)?
+    /// False on the page, whose own title row names it.
+    var showsTitle = true
 
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -25,13 +29,17 @@ struct PromoteToRoomSheet: View {
         session: SessionModel,
         rooms: RoomsController,
         isCreating: Binding<Bool>,
-        onPromoted: @escaping (UUID) -> Void
+        onPromoted: @escaping (UUID) -> Void,
+        onClose: (() -> Void)? = nil,
+        showsTitle: Bool = true
     ) {
         self.store = store
         self.session = session
         self.rooms = rooms
         self._isCreating = isCreating
         self.onPromoted = onPromoted
+        self.onClose = onClose
+        self.showsTitle = showsTitle
         let rawTitle = session.info.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let folderTitle = Format.folderName(store.projectFolder(for: session))
         self._title = State(initialValue: rawTitle.isEmpty || rawTitle == "New session" ? folderTitle : rawTitle)
@@ -62,9 +70,11 @@ struct PromoteToRoomSheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: theme.z(4)) {
-            Text("Add agents to a room")
-                .font(theme.font(size: 15, weight: .semibold))
-                .foregroundStyle(theme.textPrimary)
+            if showsTitle {
+                Text("Add agents to a room")
+                    .font(theme.font(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+            }
             Text("Folder: \(Format.abbreviatedPath(store.projectFolder(for: session)))")
                 .font(theme.font(size: 12))
                 .foregroundStyle(theme.textSecondary)
@@ -224,7 +234,7 @@ struct PromoteToRoomSheet: View {
     private var footer: some View {
         HStack(spacing: theme.z(8)) {
             Spacer()
-            Button("Cancel") { dismiss() }
+            Button("Cancel") { close() }
                 .buttonStyle(SecondaryButtonStyle())
                 .keyboardShortcut(.cancelAction)
                 .disabled(isCreating)
@@ -286,6 +296,11 @@ struct PromoteToRoomSheet: View {
         }
     }
 
+    /// Closes the sheet, or the page it is shown on.
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
     private func startRoom() {
         let pickedModels = selectedIDs.compactMap { id in
             store.models.first { $0.available && $0.ref.description == id }
@@ -307,7 +322,7 @@ struct PromoteToRoomSheet: View {
                     mode: mode,
                     starterPrompt: starterPrompt
                 )
-                dismiss()
+                close()
                 onPromoted(engine.state.id)
             } catch {
                 self.error = error.localizedDescription

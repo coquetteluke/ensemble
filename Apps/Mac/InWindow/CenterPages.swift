@@ -1,0 +1,94 @@
+import SwiftUI
+import EnsembleKit
+
+/// A screen the centre of the window shows in place of its page, where a sheet used to open: Import Claude sessions,
+/// New room, and Add agents to a room. One at a time; going to another page or session closes it unless it is busy.
+enum CenterPage: Equatable {
+    case importClaude
+    case newRoom
+    case promoteToRoom(sessionID: String)
+
+    /// The screen to show: an import first (it can be running), then a new room, then turning a session into a room.
+    static func open(importing: Bool, newRoom: Bool, promoting: String?) -> CenterPage? {
+        if importing { return .importClaude }
+        if newRoom { return .newRoom }
+        return promoting.map { .promoteToRoom(sessionID: $0) }
+    }
+
+    var title: String {
+        switch self {
+        case .importClaude: "Import Claude sessions"
+        case .newRoom: "New room"
+        case .promoteToRoom: "Add agents to a room"
+        }
+    }
+}
+
+/// The window's own part of the screens above: which session is being turned into a room, and whether that is under
+/// way. (An import is `ClaudeImportCenter`'s; a new room is `RoomsController.showNewRoom`.)
+@MainActor
+@Observable
+final class CenterPages {
+    /// The session the Add agents screen is for, while it is open.
+    var promotingSessionID: String?
+    /// The room is being made: the screen stays until it is done.
+    var promoting = false
+
+    init(promotingSessionID: String? = nil) {
+        self.promotingSessionID = promotingSessionID
+    }
+
+    /// Closes the open screen when the window goes elsewhere, unless it is in the middle of something (an import
+    /// running, a room being made), which it then finishes in view.
+    func closeIdle(rooms: RoomsController?) {
+        let imports = ClaudeImportCenter.shared
+        if let model = imports.model, model.phase != .importing { imports.model = nil }
+        if rooms?.showNewRoom == true { rooms?.showNewRoom = false }
+        if !promoting { promotingSessionID = nil }
+    }
+}
+
+/// The screen for a `CenterPage`, under its own title row with Back.
+struct CenterPageView: View {
+    let page: CenterPage
+    let store: SessionStore
+    let window: WindowState
+    let rooms: RoomsController?
+    let pages: CenterPages?
+    @Environment(\.theme) private var theme
+
+    private var leadingInset: CGFloat { window.showSidebar ? 0 : 110 }
+
+    var body: some View {
+        switch page {
+        case .importClaude:
+            if let model = ClaudeImportCenter.shared.model {
+                InWindowPage(title: page.title, leadingInset: leadingInset, canClose: model.phase != .importing,
+                             onClose: closeImport) {
+                    ClaudeImportSheet(model: model, onClose: closeImport, showsTitle: false)
+                }
+            }
+        case .newRoom:
+            if let rooms {
+                InWindowPage(title: page.title, leadingInset: leadingInset, onClose: { rooms.showNewRoom = false }) {
+                    NewRoomSheet(controller: rooms, recentFolders: store.projects.map(\.directory), onCreated: { id in
+                        window.openRoom(id, rooms: rooms)
+                    }, onClose: { rooms.showNewRoom = false }, showsTitle: false)
+                }
+            }
+        case .promoteToRoom(let sessionID):
+            if let pages, let session = store.session(sessionID), let rooms = rooms ?? RoomsController.live ?? AgentToolsCenter.shared.rooms {
+                InWindowPage(title: page.title, leadingInset: leadingInset, canClose: !pages.promoting,
+                             onClose: { pages.promotingSessionID = nil }) {
+                    PromoteToRoomSheet(store: store, session: session, rooms: rooms, isCreating: Bindable(pages).promoting,
+                                       onPromoted: { roomID in window.openRoom(roomID, rooms: rooms) },
+                                       onClose: { pages.promotingSessionID = nil }, showsTitle: false)
+                }
+            }
+        }
+    }
+
+    private func closeImport() {
+        ClaudeImportCenter.shared.model = nil
+    }
+}

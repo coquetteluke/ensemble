@@ -8,6 +8,8 @@ import EnsembleKit
 struct ClaudeImportSheet: View {
     @Bindable var model: ClaudeImportModel
     var onClose: () -> Void = {}
+    /// False on the page in the window, whose own title row names it.
+    var showsTitle = true
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var middleHeight: CGFloat = 0
@@ -39,9 +41,11 @@ struct ClaudeImportSheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: theme.z(5)) {
-            Text("Import Claude sessions")
-                .font(theme.font(size: 15, weight: .semibold))
-                .foregroundStyle(theme.textPrimary)
+            if showsTitle {
+                Text("Import Claude sessions")
+                    .font(theme.font(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+            }
             Text("From the claude CLI and the Claude desktop app. Sessions resume where they left off, and their files stay where they are.")
                 .font(theme.font(size: 12))
                 .foregroundStyle(theme.textSecondary)

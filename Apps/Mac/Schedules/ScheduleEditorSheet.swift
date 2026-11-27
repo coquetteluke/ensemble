@@ -4,7 +4,7 @@ import EnsembleKit
 
 /// New or edited scheduled task: name, prompt, where it runs (a new session in a folder with a model, or one session),
 /// permission mode (Ask by default; Bypass only after its warning is confirmed), the trigger card, catch-up and keep
-/// awake.
+/// awake. The Scheduled page shows it in place of its list (`embedded`), under a title row with Back.
 struct ScheduleEditorSheet: View {
     let store: SessionStore
     let request: ScheduleEditorRequest
@@ -13,6 +13,11 @@ struct ScheduleEditorSheet: View {
     var now: Date?
     /// Snapshots pass a fixed trust line; the app asks the store.
     var trustLineOverride: NewSessionTrustLine??
+    /// Shown on the Scheduled page: no title of its own (the page's row names it), and as tall as the page, with the
+    /// buttons kept at the bottom.
+    var embedded = false
+    /// Cancel and Save call this on the page instead of closing a sheet.
+    var onClose: (() -> Void)?
 
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -22,11 +27,14 @@ struct ScheduleEditorSheet: View {
     @State private var billing: [String: ModelBilling]?
 
     init(store: SessionStore, request: ScheduleEditorRequest, now: Date? = nil, trustLineOverride: NewSessionTrustLine?? = nil,
-         bypassConfirmed: Bool? = nil, onSave: @escaping (ScheduledTask) -> Void) {
+         bypassConfirmed: Bool? = nil, embedded: Bool = false, onClose: (() -> Void)? = nil,
+         onSave: @escaping (ScheduledTask) -> Void) {
         self.store = store
         self.request = request
         self.now = now
         self.trustLineOverride = trustLineOverride
+        self.embedded = embedded
+        self.onClose = onClose
         self.onSave = onSave
         _draft = State(initialValue: request.task)
         _bypassConfirmed = State(initialValue: bypassConfirmed ?? (!request.isNew && request.task.permissionMode == .bypass))
@@ -36,12 +44,16 @@ struct ScheduleEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(request.isNew ? "New scheduled task" : "Edit scheduled task")
-                .font(theme.font(size: 15, weight: .semibold))
-                .foregroundStyle(theme.textPrimary)
-                .padding(.horizontal, theme.z(22))
-                .padding(.top, theme.z(20))
-                .padding(.bottom, theme.z(14))
+            if embedded {
+                Color.clear.frame(height: theme.z(18))
+            } else {
+                Text(request.isNew ? "New scheduled task" : "Edit scheduled task")
+                    .font(theme.font(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                    .padding(.horizontal, theme.z(22))
+                    .padding(.top, theme.z(20))
+                    .padding(.bottom, theme.z(14))
+            }
             AdaptiveScroll(.vertical) {
                 VStack(alignment: .leading, spacing: theme.z(16)) {
                     field("Name") {
@@ -93,11 +105,13 @@ struct ScheduleEditorSheet: View {
                 .padding(.horizontal, theme.z(22))
                 .padding(.bottom, theme.z(16))
             }
-            .frame(height: isSnapshot ? nil : theme.z(560))
+            .frame(height: isSnapshot || embedded ? nil : theme.z(560))
+            .frame(maxHeight: embedded ? .infinity : nil, alignment: .top)
             HLine()
             footer
         }
         .frame(width: theme.z(580))
+        .frame(maxHeight: embedded ? .infinity : nil, alignment: .top)
         .background(theme.background)
         .task {
             guard !isSnapshot, let source = store.engine as? any EngineModelBilling else { return }
@@ -289,7 +303,7 @@ struct ScheduleEditorSheet: View {
                     .lineLimit(2)
             }
             Spacer(minLength: theme.z(8))
-            Button("Cancel") { dismiss() }
+            Button("Cancel") { close() }
                 .buttonStyle(SecondaryButtonStyle())
                 .keyboardShortcut(.cancelAction)
             Button(request.isNew ? "Create task" : "Save") { save() }
@@ -318,7 +332,12 @@ struct ScheduleEditorSheet: View {
             task.model = session.info.model
         }
         onSave(task)
-        dismiss()
+        close()
+    }
+
+    /// Closes the sheet, or goes back from the page it is shown on.
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
     }
 
     private func chooseFolder() {

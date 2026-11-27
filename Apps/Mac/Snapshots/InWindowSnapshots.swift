@@ -63,9 +63,38 @@ enum InWindowSnapshots {
                 MainView(store: store, window: window, remoteControlOverride: true, zoomOverride: zoom)
             }
             store.pendingFolderTrust = nil
+
+            // The screens that replaced sheets, in the centre of the window under their own title row.
+            let rooms = RoomSeed().controller
+            save("in-window-page-new-room-\(tone)", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: sampleWindow(), rooms: rooms, remoteControlOverride: true, zoomOverride: zoom,
+                         snapshotPage: .newRoom)
+            }
+            save("in-window-page-add-agents-\(tone)", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: sampleWindow(), rooms: rooms, remoteControlOverride: true, zoomOverride: zoom,
+                         snapshotPage: .promoteToRoom(sessionID: PreviewData.mainSessionID))
+            }
+            ClaudeImportCenter.shared.model = ClaudeImportModel(engine: nil, permissionMode: .auto, scan: ImportSnapshots.sampleScan())
+            let hiddenSidebar = sampleWindow()
+            hiddenSidebar.showSidebar = false
+            save("in-window-page-import-\(tone)", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: hiddenSidebar, rooms: rooms, remoteControlOverride: true, zoomOverride: zoom,
+                         snapshotPage: .importClaude)
+            }
+            ClaudeImportCenter.shared.model = nil
+            // New task opens the editor in place of the Scheduled list.
+            save("in-window-schedule-editor-\(tone)\(suffix)", width: 1000, height: 760, scheme: scheme) {
+                ScheduledEditorPage(store: store)
+            }
+            // Window > Pair iPhone: Settings > Remote with the pairing code shown on the page.
+            if let path = capturePairingSettings(store: store, zoom: zoom, scheme: scheme,
+                                                 to: directory.appendingPathComponent("in-window-pairing-\(tone)\(suffix).png")) {
+                written.append(path)
+            }
         }
 
         checkKeys()
+        checkPages()
         print("Rendered \(written.count) in-window snapshots:")
         for path in written { print(path) }
         return written
@@ -90,7 +119,63 @@ enum InWindowSnapshots {
     static let pushPlan = GitHubPushPlan(root: "/Projects/widgets", remoteName: "origin", branch: GitHubSnapshots.branch,
                                          remote: GitHubSnapshots.remote, commits: 2)
 
+    /// The Settings page on Remote, opened the way Window > Pair iPhone opens it (`RemotePairingRequest`), drawn in a
+    /// window that is never shown so the settings form draws as in the app. The tab is kept in a fixed defaults suite.
+    private static func capturePairingSettings(store: SessionStore, zoom: CGFloat, scheme: ColorScheme, to url: URL) -> String? {
+        let defaults = UserDefaults(suiteName: "ensemble-in-window-snapshots") ?? .standard
+        defaults.set(SettingsSection.remote.rawValue, forKey: CustomizationsFocus.tabKey)
+        RemotePairingRequest.shared.pending = true
+        defer { RemotePairingRequest.shared.pending = false }
+        let remote = RemoteControlController.snapshot(relayStatus: .connected)
+        let page = SettingsPage(store: store, remote: remote, onClose: {}).defaultAppStorage(defaults)
+        let size = CGSize(width: 1100 * zoom, height: 980 * zoom)
+        let root = page
+            .frame(width: size.width, height: size.height)
+            .ensembleTheme()
+            .environment(\.zoom, zoom)
+            .environment(\.isSnapshot, true)
+            .environment(SnapshotRenderer.power)
+            .preferredColorScheme(scheme)
+        let hosting = NSHostingView(rootView: root)
+        hosting.frame = CGRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return nil }
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        window.close()
+        guard let image = rep.cgImage,
+              let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? url.path : nil
+    }
+
     // MARK: Checks
+
+    /// Which screen the centre shows, and that going elsewhere closes it unless it is busy.
+    private static func checkPages() {
+        let importFirst = CenterPage.open(importing: true, newRoom: true, promoting: "ses") == .importClaude
+        let newRoomNext = CenterPage.open(importing: false, newRoom: true, promoting: "ses") == .newRoom
+        let promoteLast = CenterPage.open(importing: false, newRoom: false, promoting: "ses") == .promoteToRoom(sessionID: "ses")
+        let noneShut = CenterPage.open(importing: false, newRoom: false, promoting: nil) == nil
+        let pages = CenterPages(promotingSessionID: "ses")
+        pages.promoting = true
+        pages.closeIdle(rooms: nil)
+        let busyStays = pages.promotingSessionID == "ses"
+        pages.promoting = false
+        pages.closeIdle(rooms: nil)
+        let idleCloses = pages.promotingSessionID == nil
+        let rooms = RoomSeed().controller
+        rooms.showNewRoom = true
+        CenterPages().closeIdle(rooms: rooms)
+        let newRoomCloses = !rooms.showNewRoom
+        print("In-window pages check: an import comes first \(importFirst), then New room \(newRoomNext), then Add agents \(promoteLast), "
+              + "nothing open shows the page \(noneShut), a room being made stays \(busyStays), an idle screen closes \(idleCloses), "
+              + "New room closes \(newRoomCloses)")
+    }
 
     /// Return answers a window question and Escape cancels it; Escape on a page goes back. Neither Escape reaches
     /// the window behind (a button there with the Escape shortcut stands in for Session > Stop).
@@ -130,6 +215,29 @@ enum InWindowSnapshots {
         print("In-window keys check: Return answers a window question \(returnConfirms), Escape cancels it \(escapeCancels), "
               + "the question's Escape goes no further \(escapeStops), Escape goes back from a page \(pageCloses), "
               + "the page's Escape goes no further \(pageStops)")
+    }
+}
+
+/// The Scheduled page with New task open: the window's header row, then the editor in place of the list.
+private struct ScheduledEditorPage: View {
+    let store: SessionStore
+    @State private var window: WindowState = {
+        let window = InWindowSnapshots.sampleWindow()
+        window.route = .scheduled
+        return window
+    }()
+
+    var body: some View {
+        let now = Date(timeIntervalSince1970: 1_795_000_000)
+        let samples = ScheduleSamples.contents(now: now)
+        let scheduler = TaskScheduler(storage: InMemoryScheduleStorage(samples), now: { now })
+        let request = ScheduleEditorRequest(task: ScheduledTask(name: "Morning triage", prompt: "Read new issues and label them",
+                                                                directory: store.selected?.directory ?? NSHomeDirectory(),
+                                                                model: store.defaultModel, permissionMode: .ask), isNew: true)
+        VStack(spacing: 0) {
+            CenterHeader(store: store, window: window)
+            ScheduledView(store: store, window: window, scheduler: scheduler, now: now, initialEditor: request)
+        }
     }
 }
 

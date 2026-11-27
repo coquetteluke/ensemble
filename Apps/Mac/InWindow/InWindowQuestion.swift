@@ -254,6 +254,8 @@ struct InWindowPage<Content: View>: View {
     var leadingInset: CGFloat = 0
     /// The row is the window's title row: it leaves room on the right for the window's own buttons.
     var isTitleRow = true
+    /// False for a screen that scrolls its own middle and keeps its buttons in view.
+    var scrolls = true
     /// Back is greyed out while the screen is busy (a room being made).
     var canClose = true
     let onClose: () -> Void
@@ -264,17 +266,23 @@ struct InWindowPage<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            AdaptiveScroll(.vertical) {
+            if scrolls {
+                AdaptiveScroll(.vertical) {
+                    content
+                        .frame(maxWidth: .infinity, alignment: .top)
+                        .padding(.top, theme.z(isTitleRow ? 18 : 8))
+                        .padding(.bottom, theme.z(24))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
                 content
-                    .frame(maxWidth: .infinity, alignment: .top)
-                    .padding(.top, theme.z(isTitleRow ? 18 : 8))
-                    .padding(.bottom, theme.z(24))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(theme.background)
-        .background(PageEscapeMonitor(isActive: !isSnapshot && canClose, onEscape: onClose))
+        // While the screen is busy Escape does nothing, and still goes no further.
+        .background(PageEscapeMonitor(isActive: !isSnapshot, onEscape: { if canClose { onClose() } }))
     }
 
     private var header: some View {

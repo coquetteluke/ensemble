@@ -4,13 +4,15 @@ import EnsembleKit
 
 /// Above the composer: the session branch's pull request with its checks, review and actions, or the step
 /// that comes before one (Create branch, Create pull request, installing or signing in to gh). Hidden when the
-/// folder is not a GitHub repository.
+/// folder is not a GitHub repository. Create pull request opens its form in a popover over the bar.
 struct PullRequestBar: View {
     @Bindable var controller: GitHubPullRequestController
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     /// Push or Merge when ready, asked in a popover over the bar.
     @State private var question: AppQuestion?
+    /// The form was put away by a click outside it: what was typed stays for the next Create pull request.
+    @State private var formHidden = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -38,8 +40,23 @@ struct PullRequestBar: View {
         .questionPopover($question, arrowEdge: .top, width: 340)
         .onChange(of: controller.confirmation?.id, initial: true) { syncQuestion() }
         .onChange(of: controller.form == nil) { syncQuestion() }
-        .sheet(isPresented: formShown) {
+        .popover(isPresented: formShown, arrowEdge: .top) {
             PullRequestFormSheet(controller: controller)
+                .ensembleTheme()
+        }
+        // Escape backs out of the form's question, else closes the form; it never reaches Session > Stop.
+        .background(EscapeKeyMonitor(isActive: formShown.wrappedValue, onEscape: {
+            if controller.confirmation != nil { controller.cancelConfirmation() } else { controller.cancelPullRequest() }
+        }))
+        .onChange(of: controller.form == nil) { _, closed in if closed { formHidden = false } }
+    }
+
+    /// Create pull request: opens the form, or brings back the one put away with what was typed in it.
+    private func createPullRequest() {
+        if controller.form != nil {
+            formHidden = false
+        } else {
+            Task { await controller.beginPullRequest() }
         }
     }
 
@@ -59,8 +76,9 @@ struct PullRequestBar: View {
                     onCancel: { controller.cancelConfirmation() })
     }
 
+    /// Cancel and Escape clear the form; a click outside only puts it away.
     private var formShown: Binding<Bool> {
-        Binding(get: { controller.form != nil && !isSnapshot }, set: { if !$0 { controller.cancelPullRequest() } })
+        Binding(get: { controller.form != nil && !formHidden && !isSnapshot }, set: { if !$0 { formHidden = true } })
     }
 
     @ViewBuilder private var row: some View {
@@ -68,7 +86,7 @@ struct PullRequestBar: View {
         case .pullRequest(let pr):
             PullRequestRow(controller: controller, pr: pr)
         case .noPullRequest(let branch, let base):
-            BranchRow(controller: controller, branch: branch, base: base)
+            BranchRow(controller: controller, branch: branch, base: base, onCreate: createPullRequest)
         case .defaultBranch(let branch):
             DefaultBranchRow(controller: controller, branch: branch)
         case .needsCLI:
@@ -294,6 +312,7 @@ private struct BranchRow: View {
     @Bindable var controller: GitHubPullRequestController
     let branch: String
     let base: String?
+    let onCreate: () -> Void
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -309,9 +328,7 @@ private struct BranchRow: View {
                     .help(detail)
             }
         } trailing: {
-            Button {
-                Task { await controller.beginPullRequest() }
-            } label: {
+            Button(action: onCreate) {
                 HStack(spacing: theme.z(5)) {
                     if controller.busy.contains(.creatingPullRequest) {
                         Spinner(size: 10, color: theme.onAccent)

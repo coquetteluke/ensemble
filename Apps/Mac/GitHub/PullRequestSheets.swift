@@ -105,7 +105,7 @@ struct PullRequestFormSheet: View {
         }
         .padding(theme.z(20))
         .frame(width: theme.z(560))
-        .background(theme.background)
+        .background(theme.popover)
     }
 
     private var canOpen: Bool {

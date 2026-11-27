@@ -525,7 +525,7 @@ enum CommandRegistry {
         case .settings, .customizations: return context.openSettings != nil
         case .toggleTerminal: return store != nil
         case .newTerminalTab: return TerminalOwner.current(store: store, rooms: context.search.rooms, route: context.window.route) != nil
-        case .pairIPhone: return context.openWindow != nil
+        case .pairIPhone: return true
         default: return true
         }
     }
@@ -551,7 +551,7 @@ enum CommandRegistry {
             let folder = window.route == .room ? search.rooms?.selectedEngine?.state.spec.directory : store?.selected?.directory
             CustomizationsFocus.shared.show(folder: folder)
             context.openSettings?()
-        case .pairIPhone: context.openWindow?(id: "pair-iphone")
+        case .pairIPhone: RemotePairingRequest.show()
         case .sendMessage: if let store { window.sendDraft(store: store) }
         case .stopAgent: if let store { Task { await store.stop() } }
         case .nextSession: if let store { window.openNeighbourSession(1, store: store) }
