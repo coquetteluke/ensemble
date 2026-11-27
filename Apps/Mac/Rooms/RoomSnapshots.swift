@@ -122,6 +122,12 @@ enum RoomCostSamples {
         "ollama": .local, "opencode": .free,
     ]
 
+    /// The plan model and the local model as an engine lists them, so the model chips name them.
+    static let extraModels: [ModelInfo] = [
+        ModelInfo(ref: planOpus, name: "Opus 5.5", providerName: "Claude (your subscription)", contextLimit: 1_000_000),
+        ModelInfo(ref: qwen, name: "qwen2.5-coder:7b", providerName: "Ollama", contextLimit: 32_768),
+    ]
+
     static let prices: [String: ModelTokenPrice] = [
         ModelBilling.key(for: opus): ModelTokenPrice(inputPerMillion: 10, outputPerMillion: 50),
         ModelBilling.key(for: gpt): ModelTokenPrice(inputPerMillion: 2.5, outputPerMillion: 15),
@@ -224,7 +230,8 @@ struct RoomSeed {
     init() {
         let api = PreviewEngine()
         let store = InMemoryRoomStore()
-        let models = PreviewData.seed().models
+        // The sample models plus one on the Claude plan and one on this Mac, for the new room page's cost line.
+        let models = PreviewData.seed().models + RoomCostSamples.extraModels
         let opusRef = ModelRef(providerID: "anthropic", id: "claude-opus-5-5")
         let sonnetRef = ModelRef(providerID: "anthropic", id: "claude-sonnet-5")
         let haikuRef = ModelRef(providerID: "anthropic", id: "claude-haiku-5")
