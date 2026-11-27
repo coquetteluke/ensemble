@@ -109,7 +109,7 @@ private let engineList = [opus, coder3bBase, coder7b, coder7bBase, gemma, cloud,
         #expect(LocalModelText.facts(LocalModel(serverID: "ollama", modelID: "bare")) == nil)
     }
 
-    @Test func contextSentencesSayWhereToRaiseIt() {
+    @Test func contextSentencesSayWhereToRaiseIt() throws {
         var ollama = LocalServerStatus(server: LocalServer(.ollama), state: .running(version: "0.40.17"), defaultContext: 8192)
         #expect(LocalModelText.runtimeContextSentence(ollama)
                 == "Ollama runs models with a context of 8k tokens. Agents need about 16k: raise Context length in Ollama's settings.")
@@ -129,6 +129,13 @@ private let engineList = [opus, coder3bBase, coder7b, coder7bBase, gemma, cloud,
                 == "Loaded with a context of 4k tokens. Agents need about 16k: raise the model's context length in LM Studio.")
         gemma.runningContext = 32768
         #expect(LocalModelText.modelContextSentence(gemma, in: lmStudio) == nil)
+        // The embedding model LM Studio comes with has a 2k context (captured from LM Studio): raising it would not
+        // make it a model sessions can use, so nothing tells the user to.
+        let captured = try Fixtures.decode(LMStudioWire.List.self, "local/lmstudio-captured-v1-models.json")
+        let embedding = LocalRuntimeProbe.lmStudioModel(try #require(captured.models.first?.value), serverID: "lmstudio")
+        #expect(!embedding.isChatModel)
+        #expect(LocalModelText.tooSmallContext(embedding) == 2048)
+        #expect(LocalModelText.modelContextSentence(embedding, in: lmStudio) == nil)
         // A runtime that is not running says nothing about context.
         #expect(LocalModelText.runtimeContextSentence(LocalServerStatus(server: LocalServer(.ollama), state: .notRunning, defaultContext: 8192)) == nil)
     }

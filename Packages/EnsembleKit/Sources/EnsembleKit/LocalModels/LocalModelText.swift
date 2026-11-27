@@ -86,8 +86,9 @@ public enum LocalModelText {
     }
 
     /// Settings: the sentence for one model whose context is too small, unless the runtime's sentence already says it.
+    /// Never for a model that cannot hold a conversation (an embedding model): no context makes it usable.
     public static func modelContextSentence(_ model: LocalModel, in status: LocalServerStatus) -> String? {
-        guard let context = tooSmallContext(model) else { return nil }
+        guard model.isChatModel, let context = tooSmallContext(model) else { return nil }
         if runtimeContextSentence(status) != nil, model.runningContext == status.defaultContext { return nil }
         let verb = model.loaded ? "Loaded with" : "Runs with"
         return "\(verb) a context of \(tokens(context)) tokens. \(contextAdvice(status.server.runtime))"
@@ -158,12 +159,15 @@ public enum LocalModelText {
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
-    /// Settings: what to do when a running runtime has no models yet.
-    public static func noModelsSentence(_ runtime: LocalRuntime) -> String {
-        switch runtime.listing {
-        case .ollama: "\(runtime.name) has no models yet. Download one in a terminal, for example:"
-        case .lmStudio: "\(runtime.name) has no models yet. Download one in \(runtime.name)'s Discover tab."
-        case .llamaCpp, .koboldCpp, .vllm, .textGenWebUI, .openAICompatible: "\(runtime.name) lists no models."
+    /// Settings: what to do when a running runtime has no chat models yet. `hasOtherModels` is true when it lists
+    /// models that cannot hold a conversation (an embedding model, which LM Studio comes with): they are shown below,
+    /// so the sentence must not say there are none.
+    public static func noModelsSentence(_ runtime: LocalRuntime, hasOtherModels: Bool = false) -> String {
+        let none = hasOtherModels ? "no chat models" : "no models"
+        return switch runtime.listing {
+        case .ollama: "\(runtime.name) has \(none) yet. Download one in a terminal, for example:"
+        case .lmStudio: "\(runtime.name) has \(none) yet. Download one in \(runtime.name)'s Discover tab."
+        case .llamaCpp, .koboldCpp, .vllm, .textGenWebUI, .openAICompatible: "\(runtime.name) lists \(none)."
         }
     }
 
@@ -187,9 +191,11 @@ public enum LocalModelText {
         "Writes this server's entry in OpenCode's config file, \(configPath ?? defaultConfigPath), again with the models it serves now."
     }
 
-    /// Help for the button that removes an added server.
-    public static func removeHelp(configPath: String?) -> String {
-        "Forgets this server and removes its entry from OpenCode's config file, \(configPath ?? defaultConfigPath)."
+    /// Help for the button that removes an added server. `hasEntry` is false for a server whose entry was never
+    /// written: then there is nothing in the file to remove.
+    public static func removeHelp(configPath: String?, hasEntry: Bool = true) -> String {
+        hasEntry ? "Forgets this server and removes its entry from OpenCode's config file, \(configPath ?? defaultConfigPath)."
+            : "Forgets this server. OpenCode's config file, \(configPath ?? defaultConfigPath), has no entry for it."
     }
 
     /// Help for the button of the form that adds a server by its address.

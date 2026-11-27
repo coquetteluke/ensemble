@@ -145,6 +145,33 @@ import Testing
         #expect(try String(contentsOf: folder.config.backupFile, encoding: .utf8) == Self.usersOwn)
     }
 
+    @Test func aConfigThatIsALinkStaysALinkAndTheFileItPointsToChanges() throws {
+        // A config kept in a dotfiles folder and linked into ~/.config/opencode.
+        let dotfiles = try Folder()
+        defer { dotfiles.done() }
+        let folder = try Folder()
+        defer { folder.done() }
+        try dotfiles.write(Self.usersOwn, mode: 0o640)
+        try FileManager.default.createSymbolicLink(at: folder.file, withDestinationURL: dotfiles.file)
+
+        #expect(try folder.config.apply(Self.llamaCpp))
+        let type = try FileManager.default.attributesOfItem(atPath: folder.file.path)[.type] as? FileAttributeType
+        #expect(type == .typeSymbolicLink, "the link was replaced by a file")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: folder.file.path) == dotfiles.file.path)
+        // The entry is in the file the link points to, which keeps its mode.
+        #expect(try folder.config.ensembleEntries().keys.sorted() == ["ensemble-llamacpp"])
+        #expect(try OrderedJSON.parse(Data(try dotfiles.text().utf8))["providers"]?["ensemble-llamacpp"] != nil)
+        #expect(dotfiles.mode() == 0o640)
+        // The copy holds what the file said before, not a second link to the changed file.
+        let backup = folder.config.backupFile
+        #expect(try FileManager.default.attributesOfItem(atPath: backup.path)[.type] as? FileAttributeType == .typeRegular)
+        #expect(try String(contentsOf: backup, encoding: .utf8) == Self.usersOwn)
+
+        #expect(try folder.config.remove(id: "ensemble-llamacpp"))
+        #expect(try FileManager.default.attributesOfItem(atPath: folder.file.path)[.type] as? FileAttributeType == .typeSymbolicLink)
+        #expect(try OrderedJSON.parse(Data(try dotfiles.text().utf8))["providers"]?["ensemble-llamacpp"] == nil)
+    }
+
     @Test func onlyEnsemblesOwnEntriesAreRemoved() throws {
         let folder = try Folder()
         defer { folder.done() }

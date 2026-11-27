@@ -24,6 +24,15 @@ enum LocalModelSamples {
         LocalServerStatus(server: LocalServer(.lmStudio), state: .notRunning)
     }
 
+    /// LM Studio running with nothing but the embedding model it comes with, as captured from LM Studio on 2026-11-27.
+    static var lmStudioEmbeddingOnly: LocalServerStatus {
+        LocalServerStatus(server: LocalServer(.lmStudio), state: .running(version: nil), models: [nomicEmbed])
+    }
+
+    static let nomicEmbed = LocalModel(serverID: "lmstudio", modelID: "text-embedding-nomic-embed-text-v1.5", name: "Nomic Embed Text v1.5",
+                                       quantization: "Q4_K_M", format: "gguf", sizeBytes: 84_106_624, trainedContext: 2048,
+                                       isChatModel: false)
+
     static let coder = LocalModel(serverID: "ollama", modelID: "qwen2.5-coder:7b", family: "qwen2", parameterSize: "7.6B",
                                   quantization: "Q4_K_M", format: "gguf", sizeBytes: 4_683_087_561, trainedContext: 32768,
                                   runningContext: 32768, loaded: true, tools: .yes, vision: .no)

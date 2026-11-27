@@ -120,6 +120,9 @@ public struct OpenCodeProviderConfig: Sendable {
     public var commentedFile: URL { fileURL.deletingPathExtension().appendingPathExtension("jsonc") }
     /// The copy of the file as it was before Ensemble first changed it.
     public var backupFile: URL { fileURL.appendingPathExtension("before-ensemble") }
+    /// The file that is really written: `fileURL`, or what it links to when it is a symbolic link (a config kept in a
+    /// dotfiles folder). The link itself stays a link.
+    var writtenFile: URL { fileURL.resolvingSymlinksInPath() }
 
     /// The path as a person reads it, with the home folder as `~`.
     public static func shownPath(_ url: URL, home: String = NSHomeDirectory()) -> String {
@@ -190,18 +193,21 @@ public struct OpenCodeProviderConfig: Sendable {
     private func write(_ root: OrderedJSON, replacing original: OrderedJSON?) throws -> Bool {
         if let original, original == root { return false }
         let fm = FileManager.default
-        let folder = fileURL.deletingLastPathComponent()
+        // A link is followed: the file it points to is replaced, and the link is left as it was.
+        let target = writtenFile
+        let folder = target.deletingLastPathComponent()
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let existingMode = (try? fm.attributesOfItem(atPath: fileURL.path)[.posixPermissions]) as? Int
+            let existingMode = (try? fm.attributesOfItem(atPath: target.path)[.posixPermissions]) as? Int
             if original != nil, !fm.fileExists(atPath: backupFile.path) {
-                try fm.copyItem(at: fileURL, to: backupFile)
+                // The content, not a second link to a file that is about to change.
+                try fm.copyItem(at: target, to: backupFile)
             }
             // Written next to the file and moved over it, so OpenCode never reads half a file.
             let temporary = folder.appendingPathComponent(".opencode.json.ensemble-\(UUID().uuidString.prefix(8))")
             try Data(root.text().utf8).write(to: temporary)
             try fm.setAttributes([.posixPermissions: existingMode ?? 0o600], ofItemAtPath: temporary.path)
-            if rename(temporary.path, fileURL.path) != 0 {
+            if rename(temporary.path, target.path) != 0 {
                 let reason = String(cString: strerror(errno))
                 try? fm.removeItem(at: temporary)
                 throw Problem.writeFailed(fileURL, reason)

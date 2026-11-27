@@ -98,6 +98,19 @@ import Testing
         #expect(LocalModelRequests.toolOutcome(.failure(.init("no answer in time."))) == .failed("no answer in time."))
     }
 
+    @Test func anAnswerCutOffBeforeItEndsSaysNothingAboutTools() {
+        func outcome(_ body: String) -> LocalToolTestOutcome {
+            LocalModelRequests.toolOutcome(.success((200, Data(body.utf8))))
+        }
+        // A model that thinks first and is still thinking at the token limit: not a "no", which would grey it out.
+        let thinking = outcome(#"{"choices":[{"index":0,"message":{"role":"assistant","content":"<think>The user wants the weather in Paris. I should"},"finish_reason":"length"}]}"#)
+        #expect(thinking.capability == nil)
+        #expect(thinking == .failed("the answer was cut off before the model called a tool or finished, so this test cannot tell."))
+        // Cut off after the call is still a call; a finished text answer is still a "no".
+        #expect(outcome(#"{"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"get_weather","arguments":"{\"ci"}}]},"finish_reason":"length"}]}"#) == .calledTheTool)
+        #expect(outcome(#"{"choices":[{"message":{"role":"assistant","content":"It is sunny."},"finish_reason":"stop"}]}"#) == .answeredWithoutTheTool)
+    }
+
     // MARK: Ollama's copy with a larger context
 
     @Test func ollamaMakesACopyFromTheSameWeightsAndTheProbeSeesIt() async throws {

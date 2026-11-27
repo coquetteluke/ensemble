@@ -102,10 +102,16 @@ public final class LocalModelRequests: LocalModelRequesting, Sendable {
         case .failure(let failure):
             return .failed(failure.reason)
         case .success(let (status, data)):
-            if status == 200, let reply = try? JSONDecoder().decode(ChatReply.self, from: data), let message = reply.choices.first?.message {
+            if status == 200, let reply = try? JSONDecoder().decode(ChatReply.self, from: data), let choice = reply.choices.first,
+               let message = choice.message {
                 let names = (message.toolCalls ?? []).map { $0.function?.name ?? "" }
                 if names.contains(toolName) { return .calledTheTool }
                 if let other = names.first { return .calledAnotherTool(other.isEmpty ? "no name" : String(other.prefix(60))) }
+                // Cut off at the token limit before it called anything: a model that thinks first is still thinking,
+                // which says nothing about tool calling. Saving a "no" would grey out a model that may well call tools.
+                if choice.finishReason == "length" {
+                    return .failed("the answer was cut off before the model called a tool or finished, so this test cannot tell.")
+                }
                 return .answeredWithoutTheTool
             }
             let reason = errorText(data)
@@ -169,7 +175,15 @@ public final class LocalModelRequests: LocalModelRequesting, Sendable {
     }
 
     private struct ChatReply: Decodable {
-        struct Choice: Decodable { var message: Message? }
+        struct Choice: Decodable {
+            var message: Message?
+            /// `stop`, `tool_calls`, or `length` when the answer hit `max_tokens`.
+            var finishReason: String?
+            enum CodingKeys: String, CodingKey {
+                case message
+                case finishReason = "finish_reason"
+            }
+        }
         struct Message: Decodable {
             var toolCalls: [Call]?
             enum CodingKeys: String, CodingKey { case toolCalls = "tool_calls" }

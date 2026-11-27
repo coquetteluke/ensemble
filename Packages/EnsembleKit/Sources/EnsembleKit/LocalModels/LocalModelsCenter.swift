@@ -516,11 +516,21 @@ public final class LocalModelsCenter {
 
     // MARK: Servers in OpenCode's config
 
-    /// True when the server `serverID` is a runtime found on its default address that the engine only learns from an
-    /// entry in OpenCode's config, and the user has not added it yet.
-    public func canAddToEngine(_ serverID: String) -> Bool {
-        guard let status = status(for: serverID), status.server.origin == .detected else { return false }
-        return LocalRuntime.isRegisteredByEnsemble(providerID: serverID)
+    /// True when the server `serverID` needs an entry in OpenCode's config that it does not have: a runtime found on
+    /// its default address that the user has not added yet, or a server the user added whose entry was never written
+    /// (OpenCode's config could not be changed then) or was removed since, while it runs and serves chat models.
+    /// `engineModels` stands in for OpenCode's config when the file cannot be read.
+    public func canAddToEngine(_ serverID: String, engineModels: [ModelInfo] = []) -> Bool {
+        guard let status = status(for: serverID), LocalRuntime.isRegisteredByEnsemble(providerID: serverID) else { return false }
+        switch status.server.origin {
+        case .detected:
+            return true
+        case .added:
+            guard status.isRunning, status.models.contains(where: \.isChatModel) else { return false }
+            return registration(of: status, engineModels: engineModels.filter { $0.ref.providerID == serverID }) == .missing
+        case .known:
+            return false
+        }
     }
 
     /// True when OpenCode's config has an entry for the server `serverID` that Ensemble wrote (read from the file, else
@@ -608,12 +618,16 @@ public final class LocalModelsCenter {
     }
 
     /// Adds a runtime found on its default address: saves it with the added servers and writes its entry into
-    /// OpenCode's config file. Returns false when it could not be saved or written.
+    /// OpenCode's config file. For a server the user already added, writes its missing entry. Returns false when it
+    /// could not be saved or written; `notices[serverID]` then says why, with the entry to paste when that helps.
     @discardableResult
-    public func addToEngine(_ serverID: String) async -> Bool {
-        guard canAddToEngine(serverID), let status = status(for: serverID), !working.contains(serverID) else { return false }
+    public func addToEngine(_ serverID: String, engineModels: [ModelInfo] = []) async -> Bool {
+        guard canAddToEngine(serverID, engineModels: engineModels), let status = status(for: serverID), !working.contains(serverID) else {
+            return false
+        }
         working.insert(serverID)
         defer { working.remove(serverID) }
+        if status.server.origin == .added { return writeEntry(for: status.server) }
         var server = status.server
         server.origin = .added
         serverStore.add(server)

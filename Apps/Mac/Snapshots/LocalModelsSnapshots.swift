@@ -10,7 +10,8 @@ import EnsembleKit
 /// model that nearly fills a 16 GB Mac while LM Studio's models are not listed by the engine yet; llama.cpp found on
 /// its usual port and not yet in OpenCode's config; servers added by hand (tested and untested models, an entry that
 /// no longer lists every model, one that does not answer, a server that asks for a key); the entry to paste when
-/// OpenCode's config has comments; and Ollama's copy with a 32k context. Then the Escape checks for text fields in
+/// OpenCode's config has comments; Ollama's copy with a 32k context; and LM Studio running with only its embedding
+/// model while the engine still lists a model it no longer has. Then the Escape checks for text fields in
 /// Settings. Sample data only: no runtime is asked, started or changed, and no config is written. Called from
 /// `SnapshotRenderer.run`.
 @MainActor
@@ -35,6 +36,9 @@ enum LocalModelsSnapshots {
              ("http://10.0.0.8:1337", "Jan on the desk"), 1300),
             ("config-problem", configProblemCenter, [], ("", ""), 1360),
             ("ollama-copy", ollamaCopyCenter, [0, 2, 3].map { LocalModelSamples.engineModels[$0] }, ("", ""), 1000),
+            // LM Studio started with only its embedding model, while the engine still lists a model it no longer has.
+            ("lmstudio-embedding", LocalModelSamples.center([LocalModelSamples.ollamaRunning, LocalModelSamples.lmStudioEmbeddingOnly]),
+             LocalModelSamples.engineModels, ("", ""), 1180),
         ]
         for item in cases {
             var seed = PreviewData.seed()

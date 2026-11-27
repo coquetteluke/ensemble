@@ -189,6 +189,53 @@ import Testing
         #expect(try folder.text() == "{}")
     }
 
+    @Test func anAddedServerWhoseEntryWasNotWrittenCanBeAddedToTheConfigLater() async throws {
+        let folder = try Folder()
+        defer { folder.done() }
+        try folder.write("{}")
+        try "{ // the user's own\n}".write(to: folder.config.commentedFile, atomically: true, encoding: .utf8)
+        let probe = FakeProbe(["ollama": [.refused], "lmstudio": [.refused],
+                               "ensemble-studio": [.running(version: nil, models: Self.studioModels(), defaultContext: nil)],
+                               "ensemble-box": [.running(version: nil, models: Self.studioModels("ensemble-box"), defaultContext: nil)]])
+        let store = LocalServerStore()
+        let center = LocalModelsCenter.forTests(probe: probe, serverStore: store, providerConfig: folder.config)
+        await center.refresh()
+        let id = try #require(await center.addServer(address: "192.168.1.20:1234", name: "Studio"))
+        #expect(await center.addServer(address: "192.168.1.21:1234", name: "Box") == "ensemble-box")
+        #expect(try folder.text() == "{}")
+
+        // The next launch: the notice with the entry to paste is gone, and the page says "Add it to OpenCode's config
+        // to use its models". There is a button that does it.
+        let later = LocalModelsCenter.forTests(probe: probe, serverStore: store, providerConfig: folder.config)
+        await later.refresh()
+        #expect(later.notices[id] == nil)
+        #expect(later.entries(forServer: id, engineModels: []).first?.problem == .serverNotAdded)
+        #expect(later.canAddToEngine(id))
+        // While the file still cannot be changed, a click writes nothing and brings the entry to paste back.
+        #expect(await later.addToEngine(id) == false)
+        #expect(try folder.text() == "{}")
+        #expect(later.notices[id]?.snippet?.hasPrefix("\"ensemble-studio\": {") == true)
+
+        // The user moved the commented file away: the next click writes the entry, and the button goes.
+        try FileManager.default.removeItem(at: folder.config.commentedFile)
+        #expect(await later.addToEngine(id))
+        #expect(try folder.config.ensembleEntries() == [id: ["google/gemma-4-12b", "qwen3-4b-mlx"]])
+        #expect(later.notices[id] == nil)
+        #expect(!later.canAddToEngine(id))
+        #expect(later.hasEngineEntry(id, engineModels: []))
+        // It stays where it was on the page, among the servers the user added.
+        #expect(store.servers.map(\.id) == [id, "ensemble-box"])
+        #expect(later.statuses.map(\.id) == ["ollama", "lmstudio", id, "ensemble-box"])
+        #expect(later.canAddToEngine("ensemble-box"))
+
+        // Not for a server that does not answer: there is nothing to write for it.
+        try folder.config.remove(id: id)
+        probe.set(id, .refused)
+        await later.refresh(force: true)
+        #expect(later.status(for: id)?.isRunning == false)
+        #expect(!later.canAddToEngine(id))
+    }
+
     @Test func removingAServerRemovesItsEntryAndNothingElse() async throws {
         let folder = try Folder()
         defer { folder.done() }
@@ -387,6 +434,8 @@ import Testing
         #expect(LocalModelText.addServerHelp(configPath: nil) == "Asks the server for its models, then adds an entry for it to OpenCode's config file, ~/.config/opencode/opencode.json.")
         #expect(LocalModelText.updateHelp(configPath: "/Users/me/cfg/opencode/opencode.json").contains("OpenCode's config file, /Users/me/cfg/opencode/opencode.json, again"))
         #expect(LocalModelText.removeHelp(configPath: path) == "Forgets this server and removes its entry from OpenCode's config file, ~/.config/opencode/opencode.json.")
+        // A server whose entry was never written has nothing in the file to remove.
+        #expect(LocalModelText.removeHelp(configPath: path, hasEntry: false) == "Forgets this server. OpenCode's config file, ~/.config/opencode/opencode.json, has no entry for it.")
         #expect(LocalModelText.copyButton == "Make a copy with a 32k context")
         #expect(LocalModelText.copyHelp(.coder7b) == "Asks Ollama to make qwen2.5-coder:7b-32k from the same weights with a 32k context. Nothing is downloaded.")
         let server = LocalServer(.custom, root: URL(string: "http://192.168.1.30:8080")!, id: "ensemble-mac-mini", name: "Mac mini", origin: .added)
@@ -409,6 +458,10 @@ import Testing
         #expect(LocalModelText.status(LocalServerStatus(server: LocalServer(.ollama), state: .notRunning)) == "Installed, not running")
         #expect(LocalModelText.contextAdvice(.llamaCpp) == "Agents need about 16k: start llama-server with a larger --ctx-size.")
         #expect(LocalModelText.noModelsSentence(.koboldCpp) == "KoboldCpp lists no models.")
+        // LM Studio comes with an embedding model, which the page lists below: it has models, and no chat model.
+        #expect(LocalModelText.noModelsSentence(.lmStudio, hasOtherModels: true) == "LM Studio has no chat models yet. Download one in LM Studio's Discover tab.")
+        #expect(LocalModelText.noModelsSentence(.lmStudio) == "LM Studio has no models yet. Download one in LM Studio's Discover tab.")
+        #expect(LocalModelText.noModelsSentence(.ollama, hasOtherModels: true) == "Ollama has no chat models yet. Download one in a terminal, for example:")
     }
 }
 

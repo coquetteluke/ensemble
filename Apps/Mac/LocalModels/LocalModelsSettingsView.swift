@@ -135,7 +135,7 @@ private struct LocalModelsForm: View {
                     LocalWarningRow(text: sentence)
                 }
                 if chatModels.isEmpty {
-                    LocalNoModelsRow(runtime: status.server.runtime)
+                    LocalNoModelsRow(runtime: status.server.runtime, hasOtherModels: !status.models.isEmpty)
                 } else if looking {
                     HStack(spacing: theme.z(8)) {
                         Spinner(size: 10)
@@ -177,7 +177,7 @@ private struct LocalRuntimeStatusRow: View {
                     .foregroundStyle(theme.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 detail
-                if center.canAddToEngine(status.id) {
+                if status.server.origin == .detected, center.canAddToEngine(status.id) {
                     Text(LocalModelText.foundSentence)
                         .font(theme.font(size: 11.5))
                         .foregroundStyle(theme.textTertiary)
@@ -222,6 +222,7 @@ private struct LocalRuntimeStatusRow: View {
                     Text(runtime.name)
                         .font(theme.font(size: 11.5))
                         .foregroundStyle(theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -232,18 +233,30 @@ private struct LocalRuntimeStatusRow: View {
             LocalWorkingLabel(text: "Starting")
         } else if center.working.contains(status.id) {
             LocalWorkingLabel(text: "Writing OpenCode's config")
-        } else if center.canAddToEngine(status.id) {
-            Button("Add to OpenCode's config") {
-                Task { await center.addToEngine(status.id) }
+        } else if center.canAddToEngine(status.id, engineModels: engineModels) {
+            HStack(spacing: theme.z(8)) {
+                // An added server whose entry is missing can also be forgotten; it has nothing in the config to remove.
+                if status.server.origin == .added {
+                    Button("Remove from this page") {
+                        center.removeServer(status.id)
+                    }
+                    .help(LocalModelText.removeHelp(configPath: center.configFilePath, hasEntry: false))
+                }
+                Button("Add to OpenCode's config") {
+                    Task { await center.addToEngine(status.id, engineModels: engineModels) }
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .help(LocalModelText.addHelp(configPath: center.configFilePath))
             }
-            .buttonStyle(PrimaryButtonStyle())
-            .help(LocalModelText.addHelp(configPath: center.configFilePath))
+            // The labels stay whole; the status and address beside them wrap instead.
+            .fixedSize()
         } else if status.server.origin == .added {
             // A server whose entry could not be written has nothing in OpenCode's config to remove.
-            Button(center.hasEngineEntry(status.id, engineModels: engineModels) ? "Remove from OpenCode's config" : "Remove from this page") {
+            let hasEntry = center.hasEngineEntry(status.id, engineModels: engineModels)
+            Button(hasEntry ? "Remove from OpenCode's config" : "Remove from this page") {
                 center.removeServer(status.id)
             }
-            .help(LocalModelText.removeHelp(configPath: center.configFilePath))
+            .help(LocalModelText.removeHelp(configPath: center.configFilePath, hasEntry: hasEntry))
         } else if status.state == .notRunning, center.startMethod(for: status.id) != nil {
             Button("Start \(status.server.name)") {
                 Task { await center.start(status.id) }
@@ -379,14 +392,16 @@ private struct LocalWarningRow: View {
     }
 }
 
-/// A running runtime with no models: how to get one.
+/// A running runtime with no chat models: how to get one. Models it has that cannot hold a conversation (an
+/// embedding model) are listed below this row.
 private struct LocalNoModelsRow: View {
     let runtime: LocalRuntime
+    let hasOtherModels: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(6)) {
-            Text(LocalModelText.noModelsSentence(runtime))
+            Text(LocalModelText.noModelsSentence(runtime, hasOtherModels: hasOtherModels))
                 .foregroundStyle(theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let command = LocalModelText.noModelsCommand(runtime) {
