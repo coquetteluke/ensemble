@@ -228,8 +228,9 @@ struct ConversationView: View {
                             .overlay(Circle().strokeBorder(theme.border))
                             .shadow(color: .black.opacity(0.25), radius: theme.z(6), y: theme.z(2))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FilledHoverButtonStyle())
                     .help("Jump to the newest message")
+                    .accessibilityLabel("Jump to the newest message")
                     .padding(.bottom, theme.z(10))
                 }
             }

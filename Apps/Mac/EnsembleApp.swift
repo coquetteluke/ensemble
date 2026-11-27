@@ -108,6 +108,11 @@ final class AppEngine {
         Task { await manager.checkNow() }
     }
 
+    /// Restarts the OpenCode service so it runs the copy that is on disk now (after an update), then checks again.
+    func restartService() {
+        Task { await manager.restartService() }
+    }
+
     /// Untrusted folders get their own OpenCode server. Until it answers, its slot in the router refuses new sessions
     /// (never falling back to the shared service); each time it (re)starts its client takes the slot and the session
     /// list is reloaded so its sessions appear.
@@ -181,7 +186,8 @@ struct EnsembleApp: App {
                 if let store = app.store {
                     MainView(store: store, window: window, rooms: app.rooms, search: search, remote: app.remote)
                 } else {
-                    EngineStatusView(status: app.status, retry: app.retry)
+                    EngineStatusView(status: app.status, installedVersion: app.manager.installedVersion,
+                                     retry: app.retry, restart: app.restartService)
                 }
             }
             .frame(minWidth: 980, minHeight: 620)
@@ -220,7 +226,8 @@ struct EnsembleApp: App {
                             .padding(24)
                     }
                 } else {
-                    EngineStatusView(status: app.status, retry: app.retry)
+                    EngineStatusView(status: app.status, installedVersion: app.manager.installedVersion,
+                                     retry: app.retry, restart: app.restartService)
                 }
             }
             .frame(minWidth: 520, minHeight: 580)
@@ -229,42 +236,6 @@ struct EnsembleApp: App {
             .preferredColorScheme(colorScheme)
         }
         .defaultSize(width: 520, height: 600)
-    }
-}
-
-/// Shown until the engine is ready, or when it cannot start.
-struct EngineStatusView: View {
-    let status: EngineStatus
-    let retry: () -> Void
-
-    var body: some View {
-        if status == .notInstalled {
-            // The guided setup: the install commands, Open Terminal and Check again.
-            EngineSetupView(retry: retry)
-        } else {
-            message
-        }
-    }
-
-    private var message: some View {
-        VStack(spacing: 14) {
-            switch status {
-            case .starting, .running, .notInstalled:
-                ProgressView().controlSize(.large)
-                Text("Starting the engine").font(.title3)
-            case .tooOld(let found, let required):
-                Text("OpenCode \(found) is too old").font(.title3.weight(.semibold))
-                Text("Ensemble needs \(required) or newer. Update it, then press Try again.").foregroundStyle(.secondary)
-                Text("brew upgrade opencode").font(.body.monospaced()).textSelection(.enabled)
-                Button("Try again", action: retry).keyboardShortcut(.defaultAction)
-            case .failed(let message):
-                Text("The engine did not start").font(.title3.weight(.semibold))
-                Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center).textSelection(.enabled)
-                Button("Try again", action: retry).keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

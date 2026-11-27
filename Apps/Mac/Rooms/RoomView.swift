@@ -406,16 +406,7 @@ struct RoomBoardContent: View {
             if let error = engine.lastError, error != dismissedError {
                 HStack(alignment: .top, spacing: theme.z(6)) {
                     ErrorRow(message: error)
-                    Button {
-                        dismissedError = error
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(theme.font(size: 10, weight: .semibold))
-                            .foregroundStyle(theme.textTertiary)
-                            .frame(width: theme.z(22), height: theme.z(22))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Hide this error")
+                    IconButton("xmark", help: "Hide this error", size: 22) { dismissedError = error }
                 }
             }
         }
@@ -582,8 +573,9 @@ struct RoomScroll<Content: View>: View {
                                     .overlay(Circle().strokeBorder(theme.border))
                                     .shadow(color: .black.opacity(0.25), radius: theme.z(6), y: theme.z(2))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(FilledHoverButtonStyle())
                             .help("Jump to the newest message")
+                            .accessibilityLabel("Jump to the newest message")
                             .padding(.bottom, theme.z(10))
                         }
                     }
@@ -1029,6 +1021,7 @@ private struct RoomBoardFilterBar: View {
                         }
                         .buttonStyle(.plain)
                         .help("Clear search text")
+                        .accessibilityLabel("Clear search text")
                     }
                 }
                 .padding(.horizontal, theme.z(8))
@@ -1070,19 +1063,11 @@ private struct RoomBoardFilterBar: View {
                             .frame(height: theme.z(22))
                             .background(RoundedRectangle(cornerRadius: theme.z(5), style: .continuous).fill(theme.accent.opacity(0.12)))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FilledHoverButtonStyle())
                     .fixedSize()
                     .help("Clear all board filters")
                 } else {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(theme.font(size: 10, weight: .semibold))
-                            .foregroundStyle(theme.textTertiary)
-                            .frame(width: theme.z(22), height: theme.z(22))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Hide filter bar")
+                    IconButton("xmark", help: "Hide filter bar", size: 22, action: onClose)
                 }
             }
 

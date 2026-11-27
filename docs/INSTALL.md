@@ -175,7 +175,7 @@ One thing does come back after every update: if Ensemble keeps something in your
 
 Updating from 0.1.1 or earlier asks once for each item the old version kept separately, one last time. After that it is one question per update.
 
-To update the engine: `~/.opencode/bin/opencode upgrade`, or `brew upgrade opencode` if you installed it with Homebrew.
+To update the engine: `~/.opencode/bin/opencode upgrade`, or `brew upgrade opencode` if you installed it with Homebrew. When the engine on your Mac is too old for a new Ensemble, Ensemble says so when it opens and offers **Update the engine**, which downloads and checks the newest OpenCode the same way the installer does, then restarts the OpenCode service.
 
 ## Uninstalling
 
@@ -207,4 +207,6 @@ The iPhone app is not part of this download. Without a paid Apple Developer acco
 - **"You do not have permission to change that folder."** Ask someone with an administrator account on this Mac to run the installer.
 - **The engine download fails.** The installer says why. "Did not match the checksum" or "is not signed by OpenCode" means the file was changed or cut short on the way: press Try again. No connection: connect and press Try again, or press Set up later and use the Install the engine button in Ensemble.
 - **Ensemble shows "Install the engine".** OpenCode is not installed yet. Press the button there. It does the same as the installer.
+- **"OpenCode is too old."** Press **Update the engine**. If your OpenCode came from Homebrew, the screen shows `brew upgrade opencode` instead: run it in Terminal, then press Check again.
+- **"The OpenCode service is still version ..."** OpenCode was updated, but its background service was started by the old version. Press **Restart the service**. This ends any turn another OpenCode window is running at that moment.
 - **"The engine did not start."** Run `opencode service status` in Terminal and read what it says, then press Try again in Ensemble.

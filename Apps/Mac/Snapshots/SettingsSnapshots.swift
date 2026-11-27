@@ -16,6 +16,9 @@ enum SettingsSnapshots {
         let store = SessionStore(engine: PreviewEngine())
         store.seed(PreviewData.seed())
         let defaults = UserDefaults(suiteName: "ensemble-settings-snapshots") ?? .standard
+        // The app always has a remote controller once the engine runs. Without one the Remote row is hidden and its
+        // page is a title over nothing, which is what these snapshots showed until 2026-11-27.
+        let remote = RemoteControlController.snapshot(relayStatus: .connected)
 
         for section in SettingsSection.allCases {
             for scheme in [ColorScheme.dark, .light] {
@@ -23,7 +26,7 @@ enum SettingsSnapshots {
                 defaults.set(section.rawValue, forKey: CustomizationsFocus.tabKey)
                 let customizations = CustomizationsModel(fixed: CustomizationsSnapshots.sample(trusted: true), section: .rules,
                                                          home: CustomizationsSnapshots.home)
-                let page = SettingsPage(store: store, onClose: {}, customizationsModel: customizations)
+                let page = SettingsPage(store: store, remote: remote, onClose: {}, customizationsModel: customizations)
                     .defaultAppStorage(defaults)
                 let url = directory.appendingPathComponent("settings-page-\(section.rawValue)-\(tone)\(suffix).png")
                 if let path = capture(page, size: CGSize(width: 1100, height: 760), zoom: zoom, scheme: scheme, to: url) {
@@ -32,7 +35,7 @@ enum SettingsSnapshots {
             }
         }
         defaults.set(SettingsSection.general.rawValue, forKey: CustomizationsFocus.tabKey)
-        let tall = SettingsPage(store: store, onClose: {}).defaultAppStorage(defaults)
+        let tall = SettingsPage(store: store, remote: remote, onClose: {}).defaultAppStorage(defaults)
         if let path = capture(tall, size: CGSize(width: 1100, height: 1500), zoom: zoom, scheme: .dark,
                               to: directory.appendingPathComponent("settings-page-general-full-dark\(suffix).png")) {
             written.append(path)
@@ -66,5 +69,22 @@ enum SettingsSnapshots {
               let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(destination, image, nil)
         return CGImageDestinationFinalize(destination) ? url.path : nil
+    }
+}
+
+/// One settings section drawn the way the Settings page draws it (Ensemble's form style and the page's inset), for
+/// snapshots of a section on its own.
+struct SettingsSectionSnapshot<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Form { content }
+            .settingsControls()
+            .zoomedForm()
+            .padding(.horizontal, theme.z(SettingsPage.contentInset))
+            .padding(.vertical, theme.z(24))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(theme.background)
     }
 }

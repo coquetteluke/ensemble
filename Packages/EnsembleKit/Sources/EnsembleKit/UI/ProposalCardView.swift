@@ -151,7 +151,7 @@ public struct ProposalCardView: View {
                 if let symbol {
                     Image(systemName: symbol).font(theme.font(size: 12)).foregroundStyle(tint)
                 } else {
-                    Spinner(size: theme.z(11))
+                    Spinner(size: 11)
                 }
             }
             .frame(width: theme.z(16))

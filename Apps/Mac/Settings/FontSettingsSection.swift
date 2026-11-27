@@ -81,7 +81,7 @@ private struct FontRow: View {
             Button(action: select) {
                 HStack(spacing: theme.z(10)) {
                     Image(systemName: "checkmark")
-                        .font(.system(size: theme.z(11), weight: .semibold))
+                        .font(theme.font(size: 11, weight: .semibold))
                         .foregroundStyle(theme.accent)
                         .opacity(selected ? 1 : 0)
                         .frame(width: theme.z(14))
@@ -98,9 +98,14 @@ private struct FontRow: View {
                         .font(theme.font(size: 11.5))
                         .foregroundStyle(theme.textTertiary)
                 }
+                .padding(.horizontal, theme.z(6))
+                .padding(.vertical, theme.z(4))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            // The card's hover fill, reaching a little past the text; the text stays where it was.
+            .buttonStyle(RowButtonStyle(cornerRadius: theme.z(7), raised: true))
+            .padding(.horizontal, -theme.z(6))
+            .padding(.vertical, -theme.z(4))
             .accessibilityLabel("\(font.name), \(font.detail)")
             .accessibilityAddTraits(selected ? .isSelected : [])
             if let remove {

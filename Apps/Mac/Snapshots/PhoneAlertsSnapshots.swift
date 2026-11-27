@@ -22,18 +22,17 @@ enum PhoneAlertsSnapshots {
             let ready = NtfyAlertCenter(storage: .memory(.init(server: "https://ntfy.sh", topic: "ensemble-k7m2q9xw4tnc8vhe5rpd",
                                                                accessToken: "tk_sample")),
                                         defaults: nil, enabled: true, hideTitles: false)
-            let form = Form {
+            let form = SettingsSectionSnapshot {
                 AttentionSettingsSection()
                 NtfyAlertsSection(center: ready)
             }
-            .formStyle(.grouped)
             if let path = capture(form, size: size, zoom: zoom, scheme: scheme,
                                   to: directory.appendingPathComponent("settings-alerts-ntfy-\(tone)\(suffix).png")) {
                 written.append(path)
             }
 
             let off = NtfyAlertCenter(storage: .memory(), defaults: nil, enabled: false, hideTitles: false)
-            let offForm = Form { NtfyAlertsSection(center: off) }.formStyle(.grouped)
+            let offForm = SettingsSectionSnapshot { NtfyAlertsSection(center: off) }
             if let path = capture(offForm, size: CGSize(width: 600, height: 260), zoom: zoom, scheme: scheme,
                                   to: directory.appendingPathComponent("settings-alerts-ntfy-off-\(tone)\(suffix).png")) {
                 written.append(path)
@@ -42,7 +41,7 @@ enum PhoneAlertsSnapshots {
 
         // The refusal of plain http to an ordinary server, with the reason on screen.
         let refusing = NtfyAlertCenter(storage: .memory(), defaults: nil, enabled: true, hideTitles: true)
-        let refused = Form { NtfyRefusalSnapshot(center: refusing) }.formStyle(.grouped)
+        let refused = SettingsSectionSnapshot { NtfyRefusalSnapshot(center: refusing) }
         if let path = capture(refused, size: CGSize(width: 600, height: 560), zoom: zoom, scheme: .dark,
                               to: directory.appendingPathComponent("settings-alerts-ntfy-http-refused-dark\(suffix).png")) {
             written.append(path)

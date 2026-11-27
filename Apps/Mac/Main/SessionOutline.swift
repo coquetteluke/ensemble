@@ -146,7 +146,9 @@ struct SessionOutlineList: View {
                 .overlay(Capsule().strokeBorder(theme.border.opacity(selected ? 1 : 0.6)))
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        // The popover's hover fill, behind a chip that is not the chosen one.
+        .buttonStyle(RowButtonStyle(cornerRadius: theme.z(11), raised: true))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

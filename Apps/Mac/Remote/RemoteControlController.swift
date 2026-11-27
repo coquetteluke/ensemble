@@ -194,7 +194,7 @@ final class RemoteControlController {
     }
 
     func setPort(_ newPort: Int) async {
-        guard (1024...65535).contains(newPort), newPort != port else { return }
+        guard RemotePort.allowed.contains(newPort), newPort != port else { return }
         port = newPort
         defaults.set(newPort, forKey: Keys.port)
         await restartIfOn()

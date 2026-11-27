@@ -199,6 +199,7 @@ struct ClaudeImportSheet: View {
     private var trustBox: some View {
         HStack(alignment: .top, spacing: theme.z(10)) {
             ImportCheckbox(isOn: model.trustFolders) { model.trustFolders.toggle() }
+                .accessibilityLabel("Trust these folders")
                 .disabled(model.trustCandidates.isEmpty)
                 .padding(.top, theme.z(1))
             VStack(alignment: .leading, spacing: theme.z(4)) {
@@ -229,6 +230,7 @@ struct ClaudeImportSheet: View {
         let count = model.outsideDesktopAppCount
         return HStack(alignment: .top, spacing: theme.z(10)) {
             ImportCheckbox(isOn: model.archiveOutsideDesktopApp && count > 0) { model.archiveOutsideDesktopApp.toggle() }
+                .accessibilityLabel("Archive sessions started outside the desktop app")
                 .disabled(count == 0)
                 .padding(.top, theme.z(1))
             VStack(alignment: .leading, spacing: theme.z(4)) {
