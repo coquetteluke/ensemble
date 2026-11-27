@@ -28,6 +28,9 @@ final class GitHubCenter {
                 guard let store else { throw GitHubError("The session is closed") }
                 let directory = store.session(sessionID)?.directory ?? ""
                 return try await store.draftPullRequest(sessionID: sessionID, directory: directory, context: context)
+            },
+            descriptionTrace: { [weak store] in
+                store?.pullRequestTextTrace(sessionID: sessionID, directory: store?.session(sessionID)?.directory ?? "")?.label
             })
     }
 }

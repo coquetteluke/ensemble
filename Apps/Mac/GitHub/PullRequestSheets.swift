@@ -43,7 +43,17 @@ struct PullRequestFormSheet: View {
                 }
             }
             field("Title") { titleField }
-            field("Description") { bodyField }
+            field("Description") {
+                bodyField
+                // Which model wrote the title and description, when Write description used a routed model.
+                if let writer = controller.descriptionWriter {
+                    Text(writer)
+                        .font(theme.font(size: 11.5))
+                        .foregroundStyle(theme.textTertiary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             HStack(spacing: theme.z(10)) {
                 Button {
                     Task { await controller.writeDescription() }

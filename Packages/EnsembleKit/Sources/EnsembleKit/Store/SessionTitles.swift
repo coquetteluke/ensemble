@@ -157,3 +157,13 @@ extension SessionStore {
         taskRouting.trace(for: .sessionTitles, subject: sessionID)
     }
 }
+
+public extension RoutedJobTrace {
+    /// The title's tooltip in the title bar: "Rename. Title written by Qwen 2.5 Coder" when a routed model wrote the
+    /// title, else "Rename". The model's name keeps its own capitals.
+    static func renameHelp(_ trace: RoutedJobTrace?) -> String {
+        guard let trace else { return "Rename" }
+        let label = trace.label
+        return "Rename. Title " + label.prefix(1).lowercased() + label.dropFirst()
+    }
+}

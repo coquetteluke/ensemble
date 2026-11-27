@@ -194,7 +194,8 @@ struct EnsembleApp: App {
                     MainView(store: store, window: window, rooms: app.rooms, search: search, remote: app.remote)
                 } else {
                     EngineStatusView(status: app.status, installedVersion: app.manager.installedVersion,
-                                     retry: app.retry, restart: app.restartService)
+                                     retry: app.retry, restart: app.restartService,
+                                     checkAgain: { _ = await app.manager.checkNow() })
                 }
             }
             .frame(minWidth: 980, minHeight: 620)
@@ -234,7 +235,8 @@ struct EnsembleApp: App {
                     }
                 } else {
                     EngineStatusView(status: app.status, installedVersion: app.manager.installedVersion,
-                                     retry: app.retry, restart: app.restartService)
+                                     retry: app.retry, restart: app.restartService,
+                                     checkAgain: { _ = await app.manager.checkNow() })
                 }
             }
             .frame(minWidth: 520, minHeight: 580)

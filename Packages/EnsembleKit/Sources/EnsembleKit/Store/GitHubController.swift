@@ -36,17 +36,22 @@ public struct GitHubSessionHooks {
     public var archive: @MainActor () async -> Void
     /// Asks a hidden copy of the session for a pull request title and description.
     public var draftDescription: @MainActor (GitHubPullRequestContext) async throws -> GitHubPullRequestText
+    /// Which model wrote the newest title and description ("Written by Qwen 2.5 Coder"), when a routed model was
+    /// asked (Settings, Models, Task routing); nil otherwise.
+    public var descriptionTrace: @MainActor () -> String?
 
     public init(directory: @escaping @MainActor () -> String, sessionTitle: @escaping @MainActor () -> String,
                 send: @escaping @MainActor (String) async -> Void, isAgentWorking: @escaping @MainActor () -> Bool,
                 archive: @escaping @MainActor () async -> Void,
-                draftDescription: @escaping @MainActor (GitHubPullRequestContext) async throws -> GitHubPullRequestText) {
+                draftDescription: @escaping @MainActor (GitHubPullRequestContext) async throws -> GitHubPullRequestText,
+                descriptionTrace: @escaping @MainActor () -> String? = { nil }) {
         self.directory = directory
         self.sessionTitle = sessionTitle
         self.send = send
         self.isAgentWorking = isAgentWorking
         self.archive = archive
         self.draftDescription = draftDescription
+        self.descriptionTrace = descriptionTrace
     }
 
     /// Does nothing; for snapshots.
@@ -116,6 +121,9 @@ public final class GitHubPullRequestController {
     public var form: GitHubPullRequestForm?
     /// Why Write description or opening the pull request failed, shown in the form.
     public var formError: String?
+    /// Which model wrote the form's title and description ("Written by Qwen 2.5 Coder"), set by Write description
+    /// when a routed model wrote them; nil before, and when the form closes.
+    public private(set) var descriptionWriter: String?
     /// The Create branch name, while that field is open.
     public var branchName: String?
     /// The person closed the note (gh missing, signed out, an error) for this session.
@@ -150,7 +158,8 @@ public final class GitHubPullRequestController {
     public static func preview(state: GitHubBarState, local: GitHubLocalRepo? = nil, cli: GitHubCLIStatus? = nil,
                                repoInfo: GitHubRepoInfo? = nil, autoArchive: Bool = false, busy: Set<GitHubBusy> = [],
                                notice: String? = nil, actionError: String? = nil, form: GitHubPullRequestForm? = nil,
-                               branchName: String? = nil, hooks: GitHubSessionHooks = .inert()) -> GitHubPullRequestController {
+                               branchName: String? = nil, descriptionWriter: String? = nil,
+                               hooks: GitHubSessionHooks = .inert()) -> GitHubPullRequestController {
         let setting = GitHubAutoArchiveSetting(defaults: UserDefaults(suiteName: "ensemble-github-preview") ?? .standard)
         let controller = GitHubPullRequestController(sessionID: "preview", hooks: hooks, service: nil, setting: setting)
         controller.state = state
@@ -163,6 +172,7 @@ public final class GitHubPullRequestController {
         controller.actionError = actionError
         controller.form = form
         controller.branchName = branchName
+        controller.descriptionWriter = descriptionWriter
         return controller
     }
 
@@ -441,6 +451,7 @@ public final class GitHubPullRequestController {
         form = GitHubPullRequestForm(title: title, base: target, head: branch, remote: remote,
                                      headRemote: head.isSameRepository(as: remote) ? nil : head)
         formError = nil
+        descriptionWriter = nil
         guard let service else { return }
         let context = await service.pullRequestContext(local, base: target)
         if context.commits.count == 1, form?.title == title { form?.title = context.commits[0] }
@@ -449,6 +460,7 @@ public final class GitHubPullRequestController {
     public func cancelPullRequest() {
         form = nil
         formError = nil
+        descriptionWriter = nil
     }
 
     /// Asks a hidden copy of the session for the title and description and puts them in the form.
@@ -463,6 +475,7 @@ public final class GitHubPullRequestController {
             self.form?.title = text.title
             self.form?.body = text.body
             formError = nil
+            descriptionWriter = hooks.descriptionTrace()
         } catch {
             formError = "Could not write a description: \(error.localizedDescription)"
         }
@@ -558,6 +571,7 @@ public final class GitHubPullRequestController {
                 let created = try await service.createPullRequest(request)
                 form = nil
                 formError = nil
+                descriptionWriter = nil
                 actionError = nil
                 notice = "Opened #\(created.number)"
             } catch {

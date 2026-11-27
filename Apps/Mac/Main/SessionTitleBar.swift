@@ -81,7 +81,7 @@ struct SessionTitleControl: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveringTitle = $0 }
-        .help("Rename")
+        .help(RoutedJobTrace.renameHelp(store.titleTrace(for: session.id)))
         .accessibilityLabel("\(session.title), rename session")
         // The hover fill's padding should not push the title right of where plain text sat.
         .padding(.leading, -theme.z(6))
