@@ -183,6 +183,12 @@ final class AgentToolsCenter {
                 self.secondOpinions.markFailed(id: opinion.id, sessionID: opinion.sessionID, itemID: opinion.itemID, error: refusal)
                 return
             }
+            // A second opinion is a turn on its model's provider like any other, so the provider's daily cap holds.
+            if let refusal = store.spendingCapRefusal(model: opinion.model) {
+                self.secondOpinions.markFailed(id: opinion.id, sessionID: opinion.sessionID, itemID: opinion.itemID,
+                                               error: "No second opinion: " + refusal.message)
+                return
+            }
 
             let diff = await GitDiffSummaryLoader.diffSummary(
                 in: directory,
@@ -533,6 +539,10 @@ final class AgentToolsCenter {
             providersNeedingTrust: providersNeedingTrust(store: store)
         ) {
             return .refused(refusal)
+        }
+        // The helper run is a turn on the asked model's provider, so the provider's daily cap holds.
+        if let refusal = store.spendingCapRefusal(model: request.model) {
+            return .refused("\(request.modelName) was not asked: " + refusal.message)
         }
 
         let folder = AgentDirectoryEntry.folderBasename(request.directory)
