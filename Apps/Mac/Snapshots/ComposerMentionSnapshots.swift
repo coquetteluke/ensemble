@@ -38,7 +38,8 @@ enum ComposerMentionSnapshots {
                 }
                 .padding(24)
             }
-            let theme: Theme = scheme == .dark ? .dark.zoomed(zoom) : .light.zoomed(zoom)
+            var theme: Theme = scheme == .dark ? .dark : .light
+            theme.scale = zoom
             let content = FileViewerContent.make(sampleFile, language: "swift", theme: theme)
             written += save("file-viewer-attach-\(tone)", to: directory, width: FileViewerPane.width, height: 240, zoom: zoom,
                             scheme: scheme) {

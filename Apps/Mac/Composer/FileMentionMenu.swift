@@ -25,7 +25,8 @@ struct FileMentionMenu: View {
                         .font(theme.font(size: 11, weight: .semibold))
                         .foregroundStyle(theme.textTertiary)
                         .padding(.horizontal, theme.z(12))
-                        .frame(height: theme.z(26), alignment: .bottom)
+                        .frame(height: theme.z(14))
+                        .padding(.top, theme.z(8))
                         .padding(.bottom, theme.z(4))
                     if files.isEmpty, searching {
                         searchingRow
@@ -40,8 +41,8 @@ struct FileMentionMenu: View {
                 }
                 .padding(.bottom, theme.z(6))
             }
-            // The title, eight 30 pt rows and the bottom padding, so the list never ends through the middle of a row.
-            .frame(maxHeight: theme.z(30 + CGFloat(Self.visibleRows) * 30 + 6))
+            // The 26 pt title, eight 30 pt rows and the bottom padding, so the list never ends through the middle of a row.
+            .frame(maxHeight: theme.z(26 + CGFloat(Self.visibleRows) * 30 + 6))
             .fixedSize(horizontal: false, vertical: true)
             .clipped()
             .onChange(of: selection) {
