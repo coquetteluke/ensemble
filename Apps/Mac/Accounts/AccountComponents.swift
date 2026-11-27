@@ -253,8 +253,9 @@ struct AccountChoiceChip: View {
             .padding(.horizontal, theme.z(10))
             .frame(height: theme.z(28))
             .frame(maxWidth: theme.z(320))
+            // The same fill as the text fields beside it.
             .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
-                .fill(hovering || open ? theme.raisedHover : theme.raisedFill))
+                .fill(hovering || open ? theme.raisedHover : (theme.isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.035))))
             .overlay(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).strokeBorder(theme.border, lineWidth: 1))
             .contentShape(Rectangle())
         }

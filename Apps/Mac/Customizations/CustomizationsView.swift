@@ -70,7 +70,7 @@ struct CustomizationsView: View {
             showFolderMenu.toggle()
         } label: {
             folderLabel
-                .padding(.horizontal, theme.z(8))
+                .padding(.horizontal, theme.z(6))
                 .frame(height: theme.z(26))
                 .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
                     .fill(folderHovering || showFolderMenu ? theme.hover : .clear))
@@ -79,7 +79,8 @@ struct CustomizationsView: View {
         .buttonStyle(.plain)
         .fixedSize()
         .onHover { folderHovering = $0 }
-        .padding(.leading, -theme.z(8))
+        // The hover fill's padding should not move the folder or push the trust badge away.
+        .padding(.horizontal, -theme.z(6))
         .help(model.folder ?? "Choose the folder to show")
         .accessibilityLabel("Folder")
         .accessibilityValue(model.folder.map(Format.abbreviatedPath) ?? "None chosen")
