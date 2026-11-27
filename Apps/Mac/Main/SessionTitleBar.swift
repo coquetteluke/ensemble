@@ -20,6 +20,7 @@ struct SessionTitleControl: View {
     @State private var showMenu = false
     @State private var confirmDelete = false
     @State private var hoveringTitle = false
+    @State private var hoveringMenu = false
     @FocusState private var fieldFocused: Bool
 
     private var attention: AttentionCenter { injectedAttention ?? .shared }
@@ -147,12 +148,14 @@ struct SessionTitleControl: View {
         } label: {
             Image(systemName: "chevron.down")
                 .font(theme.font(size: 9.5, weight: .semibold))
-                .foregroundStyle(showMenu ? theme.textPrimary : theme.textTertiary)
+                .foregroundStyle(showMenu || hoveringMenu ? theme.textPrimary : theme.textTertiary)
                 .frame(width: theme.z(20), height: theme.z(24))
-                .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(showMenu ? theme.hover : .clear))
+                .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                    .fill(showMenu || hoveringMenu ? theme.hover : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hoveringMenu = $0 }
         .help("Session menu")
         .accessibilityLabel("Session menu")
         .popover(isPresented: $showMenu, arrowEdge: .bottom) {

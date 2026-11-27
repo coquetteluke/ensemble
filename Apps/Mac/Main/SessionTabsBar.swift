@@ -169,6 +169,7 @@ private struct WorkspaceTabPill: View {
                 }
                 .buttonStyle(.plain)
                 .help("Close tab (Command-W)")
+                .accessibilityLabel("Close tab \(title)")
             }
         }
         .padding(.leading, theme.z(9))

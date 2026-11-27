@@ -171,7 +171,7 @@ private struct TerminalTabsView: View {
             .frame(height: theme.z(26))
             .background(Capsule().fill(theme.accent))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FilledHoverButtonStyle(fill: .accent))
         .disabled(sent)
         .help("Send the selected output to the agent as a quoted message")
     }
@@ -335,6 +335,7 @@ private struct TerminalTabButton: View {
             .buttonStyle(.plain)
             .opacity(selected || hovering ? 1 : 0)
             .help("Close tab (Command-W)")
+            .accessibilityLabel("Close terminal tab")
         }
         .padding(.leading, theme.z(10))
         .padding(.trailing, theme.z(5))

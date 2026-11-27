@@ -110,9 +110,10 @@ struct NewSessionPage: View {
                     .frame(width: theme.z(28), height: theme.z(28))
                     .background(Circle().fill(canSend ? theme.accent : theme.hover))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FilledHoverButtonStyle(fill: .accent))
             .disabled(!canSend)
             .help("Start the session and send (Return)")
+            .accessibilityLabel("Start the session and send")
         }
         .padding(.leading, theme.z(16))
         .padding(.trailing, theme.z(10))

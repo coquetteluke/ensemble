@@ -459,7 +459,7 @@ struct HubReplyBox: View {
                     .frame(width: theme.z(26), height: theme.z(26))
                     .background(Circle().fill(canSend ? theme.accent : theme.hover))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FilledHoverButtonStyle(fill: .accent))
             .disabled(!canSend)
             .help(working ? "Queue" : "Send")
             .accessibilityLabel(working ? "Queue" : "Send")

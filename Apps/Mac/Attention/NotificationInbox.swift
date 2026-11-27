@@ -144,8 +144,10 @@ struct NotificationBellButton: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowButtonStyle(cornerRadius: theme.z(6)))
         .help(inbox.unreadCount > 0 ? "Notifications (\(inbox.unreadCount) unread)" : "Notifications")
+        .accessibilityLabel("Notifications")
+        .accessibilityValue(inbox.unreadCount > 0 ? "\(inbox.unreadCount) unread" : "None unread")
         .popover(isPresented: $open, arrowEdge: .bottom) {
             NotificationInboxPopover(store: store, window: window, rooms: rooms) {
                 open = false
@@ -174,16 +176,11 @@ struct NotificationInboxPopover: View {
                     .foregroundStyle(theme.textPrimary)
                 Spacer(minLength: 0)
                 if inbox.unreadCount > 0 {
-                    Button("Mark all read") { inbox.markAllRead() }
-                        .buttonStyle(.plain)
-                        .font(theme.font(size: 11.5, weight: .medium))
-                        .foregroundStyle(theme.accent)
+                    headerButton("Mark all read", color: theme.accent, weight: .medium) { inbox.markAllRead() }
                 }
                 if !inbox.items.isEmpty {
-                    Button("Clear") { inbox.clear() }
-                        .buttonStyle(.plain)
-                        .font(theme.font(size: 11.5))
-                        .foregroundStyle(theme.textTertiary)
+                    headerButton("Clear", color: theme.textTertiary, weight: .regular) { inbox.clear() }
+                        .help("Remove every notification from this list")
                 }
             }
             .padding(.horizontal, theme.z(14))
@@ -203,7 +200,9 @@ struct NotificationInboxPopover: View {
                             .background(Capsule().fill(filter == option ? theme.selection : .clear))
                             .overlay(Capsule().strokeBorder(filter == option ? theme.border : .clear))
                     }
-                    .buttonStyle(.plain)
+                    // The popover's hover fill, behind a filter that is not the chosen one.
+                    .buttonStyle(RowButtonStyle(cornerRadius: theme.z(11), raised: true))
+                    .accessibilityAddTraits(filter == option ? .isSelected : [])
                 }
                 Spacer(minLength: 0)
             }
@@ -271,6 +270,21 @@ struct NotificationInboxPopover: View {
         }
         .frame(width: theme.z(330))
         .background(theme.popover)
+    }
+
+    /// A text button in the popover's title row, with the popover's hover fill behind it.
+    private func headerButton(_ title: String, color: Color, weight: Font.Weight, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(theme.font(size: 11.5, weight: weight))
+                .foregroundStyle(color)
+                .padding(.horizontal, theme.z(6))
+                .frame(height: theme.z(20))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle(cornerRadius: theme.z(5), raised: true))
+        // The fill reaches past the text; the text stays where it was.
+        .padding(.horizontal, -theme.z(6))
     }
 
     private var emptyMessage: String {

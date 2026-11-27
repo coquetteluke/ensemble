@@ -263,11 +263,17 @@ struct HubView: View {
                         .frame(width: theme.z(10))
                     HubSectionHeader(title: HubBucket.old.label, count: count)
                 }
+                .padding(.horizontal, theme.z(6))
+                .padding(.vertical, theme.z(3))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            // The hover fill reaches a little past the text; the text stays where it was.
+            .buttonStyle(RowButtonStyle(cornerRadius: theme.z(6)))
+            .padding(.horizontal, -theme.z(6))
+            .padding(.vertical, -theme.z(3))
             .foregroundStyle(theme.textSecondary)
             .help(oldExpanded ? "Hide old sessions" : "Show old sessions")
+            .accessibilityValue(oldExpanded ? "Shown" : "Hidden")
             Spacer(minLength: theme.z(8))
             if oldExpanded {
                 Toggle("Show archived", isOn: Binding(get: { showArchived }, set: { showArchivedStored = $0 }))
@@ -505,6 +511,7 @@ private struct HubTriageBar: View {
                         }
                         .buttonStyle(.plain)
                         .help("Clear search text")
+                        .accessibilityLabel("Clear search text")
                     }
                 }
                 .padding(.horizontal, theme.z(10))
@@ -529,7 +536,7 @@ private struct HubTriageBar: View {
                             .overlay(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).strokeBorder(theme.accent.opacity(0.3)))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FilledHoverButtonStyle())
                     .fixedSize()
                     .help("Clear all filters")
                 }

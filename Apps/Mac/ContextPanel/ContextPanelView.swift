@@ -276,9 +276,13 @@ struct ContextPanelView: View {
                 .font(theme.font(size: 13))
                 .monospacedDigit()
                 .frame(height: theme.z(23))
+                .padding(.horizontal, theme.z(6))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            // The hover fill reaches a little past the text on both sides; the text stays where it was.
+            .buttonStyle(RowButtonStyle(cornerRadius: theme.z(5)))
+            .padding(.horizontal, -theme.z(6))
+            .accessibilityValue(open ? "Shown" : "Hidden")
 
             if open {
                 ForEach(group.items) { item in
@@ -328,15 +332,26 @@ struct ContextPanelView: View {
                 }
             }
             if files.count > 5 {
-                Button(showAllOutputs ? "Show fewer" : "Show all \(files.count)") { showAllOutputs.toggle() }
-                    .buttonStyle(.plain)
-                    .font(theme.font(size: 12))
-                    .foregroundStyle(theme.textSecondary)
-                    .frame(height: theme.z(28))
+                showAllButton(showAllOutputs ? "Show fewer" : "Show all \(files.count)") { showAllOutputs.toggle() }
             }
         }
         .padding(.top, theme.z(8))
         .padding(.bottom, theme.z(8))
+    }
+
+    /// "Show all 12" and "Show fewer" under a list cut short: text with the panel's hover fill behind it.
+    private func showAllButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(theme.font(size: 12))
+                .foregroundStyle(theme.textSecondary)
+                .padding(.horizontal, theme.z(6))
+                .frame(height: theme.z(22))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle(cornerRadius: theme.z(5)))
+        .padding(.horizontal, -theme.z(6))
+        .frame(height: theme.z(28))
     }
 
     private func diffBinding(for file: FileChange) -> Binding<FileChange?> {
@@ -379,9 +394,12 @@ struct ContextPanelView: View {
                 }
                 .font(theme.font(size: 13))
                 .frame(height: theme.z(30))
+                .padding(.horizontal, theme.z(6))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RowButtonStyle(cornerRadius: theme.z(5)))
+            .padding(.horizontal, -theme.z(6))
+            .accessibilityValue(isConnectorsExpanded ? "Shown" : "Hidden")
 
             if isConnectorsExpanded {
                 if connectors.isEmpty {
@@ -394,11 +412,7 @@ struct ContextPanelView: View {
                     connectorRow(connector)
                 }
                 if connectors.count > 3 {
-                    Button(showAllConnectors ? "Show fewer" : "Show all \(connectors.count)") { showAllConnectors.toggle() }
-                        .buttonStyle(.plain)
-                        .font(theme.font(size: 12))
-                        .foregroundStyle(theme.textSecondary)
-                        .frame(height: theme.z(28))
+                    showAllButton(showAllConnectors ? "Show fewer" : "Show all \(connectors.count)") { showAllConnectors.toggle() }
                 }
             }
         }

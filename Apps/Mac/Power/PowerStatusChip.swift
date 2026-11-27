@@ -38,9 +38,14 @@ struct PowerStatusChip: View {
                         .foregroundStyle(warn ? theme.warning : theme.textTertiary)
                     Text(level == .off ? PowerLevel.lidLock.label : level.label)
                 }
+                .padding(.horizontal, theme.z(5))
+                .padding(.vertical, theme.z(2))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            // The hover fill reaches a little past the text; the text stays where it was.
+            .buttonStyle(RowButtonStyle(cornerRadius: theme.z(5)))
+            .padding(.horizontal, -theme.z(5))
+            .padding(.vertical, -theme.z(2))
             .font(theme.font(size: 11.5))
             .foregroundStyle(theme.textTertiary)
             .help(help(level))
@@ -127,7 +132,8 @@ struct PowerStatusPopover: View {
                             .foregroundStyle(theme.textTertiary)
                     }
                     .buttonStyle(.plain)
-                    .help("Dismiss")
+                    .help("Hide this notice")
+                    .accessibilityLabel("Hide this notice")
                 }
             }
 
