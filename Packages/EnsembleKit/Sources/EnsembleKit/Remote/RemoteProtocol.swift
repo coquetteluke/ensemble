@@ -504,8 +504,9 @@ public struct RemoteTranscript: Codable, Hashable, Sendable {
     public var pendingModelName: String?
     /// Inline second opinions on replies in this transcript (added after protocol 4 shipped).
     public var secondOpinions: [RemoteSecondOpinion]
-    /// Pictures and files attached to the user's messages, by message row id (added after protocol 4 shipped). Names
-    /// and kinds only: the bytes stay on the Mac, so a chat with many pictures costs the relay nothing extra.
+    /// Pictures and files attached to the user's messages, by message row id (added after protocol 4 shipped), and
+    /// pictures made with Ensemble's image tool, by the id of the tool row that asked for them. Names and kinds only:
+    /// the bytes stay on the Mac, so a chat with many pictures costs the relay nothing extra.
     public var attachments: [String: [MessageAttachment]]
 
     public init(sessionID: String, title: String, items: [TranscriptItem], activity: SessionActivity = .idle,
@@ -566,7 +567,8 @@ public struct RemoteTranscript: Codable, Hashable, Sendable {
         return (mapped, table)
     }
 
-    /// False when a user row's text is only the stand-in for its attachments, which the phone draws as chips.
+    /// False when a user row's text is only the stand-in for its attachments, which the phone draws as chips. Only
+    /// user rows get a stand-in.
     public func showsText(of itemID: String, text: String) -> Bool {
         guard let attached = attachments[itemID], !attached.isEmpty else { return true }
         return text != MessageAttachments.summary(attached)

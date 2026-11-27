@@ -82,8 +82,9 @@ final class AgentToolsCenter {
         self.coordinator = coordinator
     }
 
-    /// Takes a picture card away; a waiting one is rejected first. The picture's file stays.
+    /// Takes a picture card away; a waiting one is rejected first. The picture's file stays, and it leaves the phone too.
     func dismissImage(_ cardID: String) {
+        store?.detachGeneratedPicture(cardID)
         if let coordinator {
             coordinator.dismissImage(cardID)
         } else {

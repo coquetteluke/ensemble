@@ -181,7 +181,7 @@ private struct TaskRouteRow: View {
     /// What the task does while its saved model is missing.
     private var fallbackWords: String {
         switch task {
-        case .imageGeneration: "the image tool tells the agent no model is set"
+        case .imageGeneration: "agents use their own image tools"
         case .secondOpinion: "Second opinion asks which model each time"
         case .sessionTitles: "titles stay the first line of the message"
         case .commitAndPullRequestText: "the session's own model writes them"

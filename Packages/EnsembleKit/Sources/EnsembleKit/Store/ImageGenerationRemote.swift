@@ -90,6 +90,17 @@ extension SessionStore {
         return true
     }
 
+    /// Takes a picture off its tool row, before its card is taken away, so the phone stops showing it as the Mac does.
+    /// The file stays. Returns true when the session's table changed.
+    @discardableResult
+    public func detachGeneratedPicture(_ cardID: String) -> Bool {
+        guard let card = generatedImages.image(cardID), let row = card.toolItemID, let session = session(card.sessionID),
+              var list = session.attachments[row], list.contains(where: { $0.id == card.attachmentID }) else { return false }
+        list.removeAll { $0.id == card.attachmentID }
+        session.attachments[row] = list.isEmpty ? nil : list
+        return true
+    }
+
     /// Hangs every saved picture of an open session on its row, for example after a relaunch. Returns the sessions
     /// whose table changed.
     @discardableResult

@@ -140,6 +140,27 @@ import Testing
         #expect(rows.items[1] == session.items[1])
     }
 
+    /// Taking a saved card away takes its picture off the row, so the phone stops showing it; other pictures stay.
+    @Test func aPictureLeavesItsRowWhenItsCardIsTakenAway() throws {
+        let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
+        store.seed(StoreSeed(sessions: [EngineSession(id: "s1", title: "Pictures", directory: "/tmp/p")],
+                             transcripts: ["s1": [Self.tool("t1", "ensemble_generate_image")]]))
+        store.generatedImages.add(Self.saved(id: "c1", anchor: nil, tool: "t1"))
+        store.generatedImages.add(Self.saved(id: "c2", anchor: nil, tool: "t1"))
+        #expect(store.attachGeneratedPictures() == ["s1"])
+        #expect(store.session("s1")?.attachments["t1"]?.count == 2)
+
+        #expect(store.detachGeneratedPicture("c1"))
+        #expect(store.session("s1")?.attachments["t1"]?.map(\.id) == ["generated-c2"])
+        #expect(!store.detachGeneratedPicture("c1"))
+        #expect(store.detachGeneratedPicture("c2"))
+        #expect(store.session("s1")?.attachments["t1"] == nil)
+        #expect(store.generatedPictureAttachments().isEmpty)
+        // A card that never hung on a row changes nothing.
+        store.generatedImages.add(Self.saved(id: "c3", anchor: nil))
+        #expect(!store.detachGeneratedPicture("c3"))
+    }
+
     @Test func cardsThatAreNotSavedOrHaveNoRowAddNothing() {
         let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
         store.seed(StoreSeed(sessions: [EngineSession(id: "s1", title: "Pictures", directory: "/tmp/p")],
