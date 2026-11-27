@@ -2,19 +2,28 @@ import SwiftUI
 import EnsembleKit
 
 /// Settings: whether the GitHub CLI is installed and which accounts it is signed in to. Ensemble never signs
-/// in itself and never sees the token; this only reads `gh auth status` through `GitHubService`.
+/// in itself and never sees the token; this only reads `gh auth status` through `GitHubService`. Snapshots never run
+/// gh: without a status passed in they draw `snapshotSample`, so no real account reaches a picture.
 struct GitHubSettingsSection: View {
     /// Snapshots pass a status instead of running gh.
     var statusOverride: GitHubCLIStatus?
     /// Snapshots pass whether git has a credential helper.
     var helperOverride: Bool?
     @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
     @State private var status: GitHubCLIStatus?
     @State private var helper: Bool?
     @State private var checking = false
 
-    private var shown: GitHubCLIStatus? { statusOverride ?? status }
-    private var hasHelper: Bool? { helperOverride ?? helper }
+    /// What a snapshot shows when it passes no status: a made-up account, the same in every run.
+    static let snapshotSample = GitHubCLIStatus.installed(GitHubCLIInfo(path: "/opt/homebrew/bin/gh", version: "2.103.3", accounts: [
+        GitHubAccount(host: "github.com", login: "octocat", active: true, state: .valid),
+    ]))
+    /// Times gh was asked, for the snapshot check that no snapshot runs it.
+    @MainActor static var checksRun = 0
+
+    private var shown: GitHubCLIStatus? { statusOverride ?? (isSnapshot ? Self.snapshotSample : status) }
+    private var hasHelper: Bool? { helperOverride ?? (isSnapshot ? true : helper) }
 
     var body: some View {
         Section {
@@ -71,7 +80,7 @@ struct GitHubSettingsSection: View {
             HStack {
                 Spacer()
                 Button(checking ? "Checking\u{2026}" : "Check again") { Task { await check() } }
-                    .disabled(checking || statusOverride != nil)
+                    .disabled(checking || statusOverride != nil || isSnapshot)
             }
         } header: {
             Text("GitHub")
@@ -81,7 +90,7 @@ struct GitHubSettingsSection: View {
                 .foregroundStyle(theme.textTertiary)
         }
         .task {
-            guard statusOverride == nil, status == nil else { return }
+            guard statusOverride == nil, status == nil, !isSnapshot else { return }
             await check()
         }
     }
@@ -125,6 +134,8 @@ struct GitHubSettingsSection: View {
     }
 
     private func check() async {
+        guard !isSnapshot else { return }
+        Self.checksRun += 1
         checking = true
         defer { checking = false }
         let service = GitHubService()
