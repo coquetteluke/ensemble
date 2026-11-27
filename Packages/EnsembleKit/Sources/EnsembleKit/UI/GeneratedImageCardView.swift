@@ -344,6 +344,8 @@ public struct GeneratedImageCardView: View {
                 }
                 .ensembleTheme()
             }
+            // The agent may still be working: Escape closes the list and leaves the agent alone.
+            .escapeClosesPopover($choosingModel)
     }
 
     /// A rejected or unanswered request: one line, like an answered permission.

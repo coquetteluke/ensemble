@@ -890,6 +890,9 @@ public struct AgentTextRow: View {
         .opacity(actionBarOpacity)
         .allowsHitTesting(hovering || showModelPicker || copied || isLatestReply)
         .animation(.easeOut(duration: 0.15), value: actionBarOpacity)
+        // The bar shows under replies while the agent is still working: Escape closes the model list and leaves the
+        // agent alone.
+        .escapeClosesPopover($showModelPicker)
     }
 
     @ViewBuilder

@@ -63,3 +63,21 @@ import Testing
         #expect(placed.trailing.map(\.id) == [unknown.id, none.id])
     }
 }
+
+#if os(macOS)
+import AppKit
+
+/// Escape closes a conversation's popovers (the picture card's model list, the reply's Second opinion list) and goes
+/// no further, so Session > Stop, which is a bare Escape too, never sees it. Only a bare Escape.
+@Suite struct PopoverEscapeTests {
+    @Test func onlyABareEscapeClosesThePopover() {
+        #expect(PopoverEscapeMonitor.closes(keyCode: 53, modifiers: []))
+        #expect(PopoverEscapeMonitor.closes(keyCode: 53, modifiers: [.capsLock, .numericPad]))
+        for modifier: NSEvent.ModifierFlags in [.command, .option, .control, .shift] {
+            #expect(!PopoverEscapeMonitor.closes(keyCode: 53, modifiers: modifier), "\(modifier)")
+        }
+        #expect(!PopoverEscapeMonitor.closes(keyCode: 36, modifiers: []), "Return")
+        #expect(!PopoverEscapeMonitor.closes(keyCode: 0, modifiers: []), "a")
+    }
+}
+#endif

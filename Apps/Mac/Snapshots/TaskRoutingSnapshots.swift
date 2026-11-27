@@ -104,7 +104,61 @@ enum TaskRoutingSnapshots {
         }
         print("Rendered \(written.count) task routing snapshots:")
         for path in written { print(path) }
+        if zoom == 1 { checkPopoverEscape() }
         return written
+    }
+
+    // MARK: Escape in a conversation's popovers
+
+    /// The open state of a popover in the check below.
+    @Observable @MainActor
+    final class PopoverFlag {
+        var open = true
+    }
+
+    /// A popover trigger with `escapeClosesPopover`, as the picture card and the reply's Second opinion use it.
+    private struct EscapeProbe: View {
+        @Bindable var flag: PopoverFlag
+
+        var body: some View {
+            Button("Choose a model") { flag.open.toggle() }
+                .escapeClosesPopover($flag.open)
+        }
+    }
+
+    /// Sends real key events through the app to a view whose popover is open: Escape closes it (and goes no further,
+    /// so Session > Stop never sees it), another key leaves it open, and opened again it closes again.
+    private static func checkPopoverEscape() {
+        let flag = PopoverFlag()
+        let hosting = NSHostingView(rootView: EscapeProbe(flag: flag).ensembleTheme())
+        hosting.frame = CGRect(x: 0, y: 0, width: 240, height: 60)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        func spin(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+        func press(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags = []) {
+            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                            context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                            isARepeat: false, keyCode: code) {
+                NSApp.sendEvent(event)
+            }
+            spin(0.2)
+        }
+        spin(0.4)
+        press(0, "a")
+        let otherKeyLeavesItOpen = flag.open
+        press(53, "\u{1B}", .command)
+        let commandEscapeLeavesItOpen = flag.open
+        press(53, "\u{1B}")
+        let escapeClosesIt = !flag.open
+        flag.open = true
+        spin(0.2)
+        press(53, "\u{1B}")
+        let reopenedClosesAgain = !flag.open
+        window.close()
+        print("Popover escape check: Escape closes the open list \(escapeClosesIt), another key leaves it open "
+            + "\(otherKeyLeavesItOpen && commandEscapeLeavesItOpen), opened again it closes again \(reopenedClosesAgain)")
     }
 
     /// Runs main-actor work that hops to the preview engine, and waits for it.
