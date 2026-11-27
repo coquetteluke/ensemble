@@ -87,6 +87,49 @@ enum StatusScreenSnapshots {
             store.lastError = nil
         }
 
+        // Pages that draw their own title row (Settings, a room): the message sits under that row, clear of the
+        // window's buttons on the right and, with the sidebar hidden, of the traffic lights on the left.
+        let settingsWindow = WindowState()
+        settingsWindow.showSidebar = true
+        settingsWindow.showContextPanel = true
+        settingsWindow.openSettings()
+        let roomSeed = RoomSeed()
+        let roomWindow = WindowState()
+        roomWindow.showSidebar = false
+        roomWindow.showContextPanel = false
+        roomWindow.openRoom(roomSeed.team.state.id, rooms: roomSeed.controller)
+        for scheme in [ColorScheme.dark, .light] {
+            let tone = scheme == .dark ? "dark" : "light"
+            store.lastError = short
+            save("main-window-error-settings-\(tone)", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: settingsWindow, rooms: roomSeed.controller, remoteControlOverride: true,
+                         zoomOverride: zoom)
+            }
+            store.lastError = nil
+            roomSeed.controller.lastError = "Could not answer the prompt: The request timed out."
+            save("main-window-error-room-\(tone)", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: roomWindow, rooms: roomSeed.controller, remoteControlOverride: true,
+                         zoomOverride: zoom)
+            }
+            roomSeed.controller.lastError = nil
+        }
+
+        // A side panel that fills the window covers the centre column: the message is drawn over the panel.
+        let paneWindow = WindowState()
+        paneWindow.showSidebar = true
+        paneWindow.showContextPanel = true
+        paneWindow.openSidePane(.file(path: (store.selected?.directory ?? "") + "/Apps/Mac/ContextPanel/ContextBar.swift", line: 14))
+        paneWindow.sidePaneMaximized = true
+        var fileTheme = Theme.dark
+        fileTheme.scale = zoom
+        let fileContent = FileViewerContent.make(SearchSnapshots.sampleFile, language: "swift", theme: fileTheme)
+        store.lastError = short
+        save("main-window-error-full-pane-dark", width: 1440, height: 900, scheme: .dark) {
+            MainView(store: store, window: paneWindow, remoteControlOverride: true, zoomOverride: zoom,
+                     snapshotFileContent: fileContent)
+        }
+        store.lastError = nil
+
         print("Rendered \(written.count) status screen snapshots:")
         for path in written { print(path) }
         return written

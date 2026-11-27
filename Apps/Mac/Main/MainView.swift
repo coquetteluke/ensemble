@@ -516,51 +516,70 @@ struct CenterColumn: View {
                 trailingInset: (window.route == .room || !window.showContextPanel) ? MainView.toolbarButtonsWidth : 0
             )
             // A room draws its own header (title, mode, phase, Pause, Stop, Take over); split panes draw one each.
-            if window.route != .room && window.route != .settings && !showsSplit {
+            if !pageDrawsTitleRow {
                 CenterHeader(store: store, window: window, rooms: rooms)
             }
             if !isSnapshot {
                 AttentionStripView(store: store, window: window, rooms: rooms)
             }
-            // What went wrong, in the window instead of in an alert.
-            WindowErrorBanners(store: store, rooms: rooms)
-            switch window.route {
-            case .session:
-                if showsSplit {
-                    SplitSessionsView(store: store, window: window)
-                        .modifier(SessionDropTarget(store: store, window: window))
-                } else if let session = store.selected {
-                    ConversationView(store: store, session: session, window: window)
-                        .modifier(SessionDropTarget(store: store, window: window))
-                } else {
-                    EmptySessionView(store: store, window: window, rooms: rooms)
-                }
-            case .hub:
-                HubView(store: store, window: window, rooms: rooms)
-            case .scheduled:
-                ScheduledView(store: store, window: window)
-            case .usage:
-                UsageScreen(store: store)
-            case .newSession:
-                NewSessionPage(store: store, window: window)
-            case .settings:
-                SettingsPage(store: store, remote: remote, onClose: { window.closeSettings() },
-                             leadingInset: window.showSidebar ? 0 : 110)
-            case .room:
-                if let rooms, let engine = rooms.selectedEngine {
-                    RoomView(controller: rooms, engine: engine,
-                             leadingInset: window.showSidebar ? 0 : 110,
-                             trailingInset: window.showContextPanel ? 0 : MainView.toolbarButtonsWidth,
-                             showsSidePanel: window.contextPanelVisible,
-                             openSession: { id in window.open(id, store: store) })
-                        .environment(\.interactionStore, store)
-                        .id(engine.state.id)
-                } else {
-                    NoRoomView(rooms: rooms)
-                }
+            // What went wrong, in the window instead of in an alert: under the title row, above the page.
+            if !pageDrawsTitleRow {
+                WindowErrorBanners(store: store, rooms: rooms)
             }
+            page
+                .overlay(alignment: .top) {
+                    // A page that draws the title row itself has it at its very top, in the strip the window's
+                    // buttons and the traffic lights share. A message placed above the page would land in that
+                    // strip, its hide button under those buttons, so here it is drawn over the page, under the row.
+                    if pageDrawsTitleRow {
+                        WindowErrorBanners(store: store, rooms: rooms)
+                            .frame(maxWidth: theme.z(720))
+                            .padding(.top, window.route == .room ? 52 : 46)
+                    }
+                }
         }
         .background(theme.background)
+    }
+
+    /// A room, Settings and split panes draw their own title row at the top of the page, so no `CenterHeader`.
+    private var pageDrawsTitleRow: Bool { window.route == .room || window.route == .settings || showsSplit }
+
+    @ViewBuilder private var page: some View {
+        switch window.route {
+        case .session:
+            if showsSplit {
+                SplitSessionsView(store: store, window: window)
+                    .modifier(SessionDropTarget(store: store, window: window))
+            } else if let session = store.selected {
+                ConversationView(store: store, session: session, window: window)
+                    .modifier(SessionDropTarget(store: store, window: window))
+            } else {
+                EmptySessionView(store: store, window: window, rooms: rooms)
+            }
+        case .hub:
+            HubView(store: store, window: window, rooms: rooms)
+        case .scheduled:
+            ScheduledView(store: store, window: window)
+        case .usage:
+            UsageScreen(store: store)
+        case .newSession:
+            NewSessionPage(store: store, window: window)
+        case .settings:
+            SettingsPage(store: store, remote: remote, onClose: { window.closeSettings() },
+                         leadingInset: window.showSidebar ? 0 : 110)
+        case .room:
+            if let rooms, let engine = rooms.selectedEngine {
+                RoomView(controller: rooms, engine: engine,
+                         leadingInset: window.showSidebar ? 0 : 110,
+                         trailingInset: window.showContextPanel ? 0 : MainView.toolbarButtonsWidth,
+                         showsSidePanel: window.contextPanelVisible,
+                         openSession: { id in window.open(id, store: store) })
+                    .environment(\.interactionStore, store)
+                    .id(engine.state.id)
+            } else {
+                NoRoomView(rooms: rooms)
+            }
+        }
     }
 
     private var showsSplit: Bool { window.route == .session && window.split.isActive }
