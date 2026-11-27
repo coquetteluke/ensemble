@@ -268,7 +268,7 @@ struct ComposerMoreMenu: View {
         .help("More: \(items.summary)" + (fastOn ? ". Fast mode is on" : ""))
         .accessibilityLabel("More")
         .accessibilityValue(items.summary)
-        .appMenu(isPresented: $open, width: 250) { sections }
+        .appMenu(isPresented: $open, width: 320) { sections }
     }
 
     /// What the menu holds now, read again whenever a switch inside it flips.
@@ -314,8 +314,9 @@ struct ComposerMoreMenu: View {
             })
         }
         if items.workInCopy {
-            switches.append(AppMenuItem(id: "copy", title: "Work in a copy", symbol: "square.on.square",
-                                        mark: .toggle(workInCopy), enabled: workInCopyBlocked == nil) {
+            switches.append(AppMenuItem(id: "copy", title: "Work in a copy (Git worktree)", symbol: "square.on.square",
+                                        mark: .toggle(workInCopy), enabled: workInCopyBlocked == nil,
+                                        help: workInCopyBlocked) {
                 actions.setWorkInCopy(!workInCopy)
             })
         }
@@ -329,7 +330,8 @@ struct ComposerMoreMenu: View {
                 actions.setKeepAwake(!keepAwake)
             })
             if let lidLock {
-                more.append(AppMenuItem(id: "lid", title: "Run with lid closed", symbol: "laptopcomputer", mark: .toggle(lidLock)) {
+                more.append(AppMenuItem(id: "lid", title: "Keep running with the lid closed", symbol: "laptopcomputer",
+                                        mark: .toggle(lidLock)) {
                     actions.setLidLock(!lidLock)
                 })
             }

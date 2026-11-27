@@ -184,8 +184,7 @@ struct CustomizationFileActions: View {
             ])]
         }
         return [AppMenuSection(id: "editors", title: "Open in", items: editors.enumerated().map { index, editor in
-            AppMenuItem(id: "editor.\(index)", title: editor.title, symbol: "chevron.left.forwardslash.chevron.right",
-                        action: editor.open)
+            AppMenuItem(id: "editor.\(index)", title: editor.title, action: editor.open)
         })]
     }
 }

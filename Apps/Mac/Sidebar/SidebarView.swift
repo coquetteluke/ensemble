@@ -23,9 +23,8 @@ struct SidebarView: View {
     @AppStorage(AttentionSettings.Key.sidebarGrouping) private var groupingRaw = SidebarGrouping.project.rawValue
     @AppStorage(AttentionSettings.Key.sidebarSort) private var sortRaw = SidebarSort.recent.rawValue
 
-    @State private var renaming: SessionModel?
-    @State private var renameText = ""
-    @State private var deleting: SessionModel?
+    /// The session whose row is a title field right now (Rename in the row's menu).
+    @State private var renamingID: String?
     /// The user's own folder order (`AttentionSettings.sidebarFolderOrder`), kept in step with UserDefaults.
     @State private var savedFolderOrder = AttentionSettings.sidebarFolderOrder
     /// The folder header being dragged, and the folder it would land next to.
@@ -158,6 +157,9 @@ struct SidebarView: View {
             footer
         }
         .background(theme.canvas)
+        // The search overlay and the command palette dim the whole window: a secondary click on the dimmed sidebar
+        // must not open the menu of the row underneath.
+        .environment(\.rowMenusSuspended, search?.overlay != nil)
         .background {
             if !isSnapshot { AttentionWindowReader { attention.registerMainWindow($0) } }
         }
@@ -169,26 +171,6 @@ struct SidebarView: View {
             guard !isSnapshot else { return }
             attention.registerOpenWindow { openWindow(id: "main") }
             attention.attach(store: store, window: window)
-        }
-        .alert("Rename session", isPresented: renameShown) {
-            TextField("Title", text: $renameText)
-            Button("Rename") {
-                if let session = renaming { Task { await store.rename(session.id, to: renameText) } }
-                renaming = nil
-            }
-            Button("Cancel", role: .cancel) { renaming = nil }
-        }
-        .confirmationDialog("Delete this session?", isPresented: deleteShown, presenting: deleting) { session in
-            Button("Delete \"\(session.title)\"", role: .destructive) {
-                let id = session.id
-                Task {
-                    await store.delete(id)
-                    if store.session(id) == nil { attention.forget(id) }
-                }
-                deleting = nil
-            }
-        } message: { _ in
-            Text("The transcript is removed from the engine. This cannot be undone.")
         }
     }
 
@@ -347,7 +329,22 @@ struct SidebarView: View {
     private func sessionRow(_ row: SidebarTreeRow, prompts: Int, showsFolder: Bool) -> some View {
         let entry = row.entry
         let foldKey = Self.linksKeyPrefix + entry.id
-        if let session = store.session(entry.id) {
+        if let session = store.session(entry.id), renamingID == session.id {
+            SessionRenameRow(title: session.title, depth: row.depth,
+                             onCommit: { text, returnKeyboard in
+                                 renamingID = nil
+                                 if let title = SessionMenu.cleanedTitle(text, current: session.title) {
+                                     let id = session.id
+                                     Task { await store.rename(id, to: title) }
+                                 }
+                                 // Return ends the rename, so typing goes on in the message box.
+                                 if returnKeyboard { window.composerFocusToken &+= 1 }
+                             },
+                             onCancel: {
+                                 renamingID = nil
+                                 window.composerFocusToken &+= 1
+                             })
+        } else if let session = store.session(entry.id) {
             let selectedID = store.selected.map { $0.info.parentID ?? $0.id }
             let colors = (store.sessionAgentIDs[session.id] ?? []).compactMap { store.agents[$0] }.map { Color(hexString: $0.colorHex) }
             SessionRow(session: session,
@@ -369,10 +366,10 @@ struct SidebarView: View {
             .modifier(SessionRowMenu(store: store, window: window, session: session, pinned: entry.pinned,
                                      attention: attention,
                                      onRename: {
-                                         renameText = session.title
-                                         renaming = session
-                                     },
-                                     onDelete: { deleting = session }))
+                                         let id = session.id
+                                         // After the menu has closed, or its closing takes the keyboard back from the field.
+                                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { renamingID = id }
+                                     }))
             // Drag onto the conversation to open it beside what is on screen (split view).
             .onDrag { SessionDrag.provider(for: session.id) }
         }
@@ -448,14 +445,6 @@ struct SidebarView: View {
     private var engineColor: Color {
         if store.isPreview { return theme.warning }
         return store.engineVersion == nil ? theme.danger : theme.success
-    }
-
-    private var renameShown: Binding<Bool> {
-        Binding(get: { renaming != nil && !isSnapshot }, set: { if !$0 { renaming = nil } })
-    }
-
-    private var deleteShown: Binding<Bool> {
-        Binding(get: { deleting != nil && !isSnapshot }, set: { if !$0 { deleting = nil } })
     }
 }
 
@@ -700,6 +689,66 @@ struct SessionRow: View {
         case .idle: break
         }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// A session's row while it is renamed: the title is a field in place, like the title bar's. Return saves, Escape
+/// cancels (and goes no further: a bare Escape is also Session > Stop), and a click anywhere else saves.
+struct SessionRenameRow: View {
+    let title: String
+    var depth = 0
+    /// The text, and whether the keyboard should go back to the message box (Return) or stay where a click put it.
+    let onCommit: (_ text: String, _ returnKeyboard: Bool) -> Void
+    let onCancel: () -> Void
+    @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var draft = ""
+    @State private var finished = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let indent = theme.z(35 + SessionRow.indentStep * CGFloat(min(depth, SessionRow.maxIndentLevels)))
+        Group {
+            if isSnapshot {
+                Text(title)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TextField("", text: $draft, prompt: Text("Title").foregroundStyle(theme.textTertiary))
+                    .textFieldStyle(.plain)
+                    .focused($focused)
+                    .onSubmit { finish(returnKeyboard: true) }
+                    .accessibilityLabel("Session title")
+            }
+        }
+        .font(theme.font(size: 13))
+        .foregroundStyle(theme.textPrimary)
+        .lineLimit(1)
+        .padding(.horizontal, theme.z(6))
+        .frame(height: theme.z(24))
+        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(theme.elevated))
+        .overlay(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).strokeBorder(theme.accent.opacity(0.7), lineWidth: 1))
+        // The field's text starts where the row's title was.
+        .padding(.leading, indent - theme.z(6))
+        .padding(.trailing, theme.z(6))
+        .frame(height: theme.z(30))
+        .onAppear {
+            draft = title
+            focused = true
+        }
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused { finish(returnKeyboard: false) }
+        }
+        .background(EscapeKeyMonitor(isActive: !finished, onEscape: {
+            guard !finished else { return }
+            finished = true
+            onCancel()
+        }))
+    }
+
+    private func finish(returnKeyboard: Bool) {
+        guard !finished else { return }
+        finished = true
+        onCommit(draft, returnKeyboard)
     }
 }
 

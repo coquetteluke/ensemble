@@ -4,7 +4,7 @@ import EnsembleKit
 
 /// A sidebar session row's menu, on a secondary click: the same rows as the title bar's session menu (`SessionMenu`:
 /// split, pin, marks, rename, fork, copy, reveal, archive, delete), then the two Keep awake switches. Each row shows
-/// the key that picks it while the menu is open.
+/// the key that picks it while the menu is open. Delete asks first, in the same popover.
 struct SessionRowMenu: ViewModifier {
     let store: SessionStore
     let window: WindowState
@@ -12,22 +12,50 @@ struct SessionRowMenu: ViewModifier {
     let pinned: Bool
     let attention: AttentionCenter
     let onRename: () -> Void
-    let onDelete: () -> Void
     @Environment(PowerController.self) private var power: PowerController?
+    /// The menu has been swapped for "Delete this session?".
+    @State private var confirmingDelete = false
 
     func body(content: Content) -> some View {
         content.secondaryClickMenu("Session menu", onKey: { key, dismiss in
+            if confirmingDelete {
+                // Return deletes and Escape (taken by the popover) backs out. No other key does anything here, and
+                // none is typed into the message box behind the question.
+                if Self.confirmsDelete(key) { delete(dismiss) }
+                return true
+            }
             guard let item = SessionMenu.item(forKey: key, in: state) else { return false }
             pick(item, dismiss)
             return true
         }) { dismiss in
-            SessionRowMenuContent(state: state, holder: .session(session.id), power: power) { pick($0, dismiss) }
+            Group {
+                if confirmingDelete {
+                    SessionDeleteConfirmation(title: session.title, onCancel: { dismiss() }, onDelete: { delete(dismiss) })
+                } else {
+                    SessionRowMenuContent(state: state, holder: .session(session.id), power: power) { pick($0, dismiss) }
+                }
+            }
+            // The next time the menu opens it starts with its rows again.
+            .onDisappear { confirmingDelete = false }
         }
     }
 
     private func pick(_ item: SessionMenuItem, _ dismiss: MenuDismiss) {
+        if item.action == .delete {
+            confirmingDelete = true
+            return
+        }
         dismiss(returningFocus: !Self.movesKeyboard(item.action))
         run(item.action)
+    }
+
+    private func delete(_ dismiss: MenuDismiss) {
+        dismiss()
+        let id = session.id
+        Task {
+            await store.delete(id)
+            if store.session(id) == nil { attention.forget(id) }
+        }
     }
 
     /// The menu's state for this row. Open in Split puts this session beside the one on screen.
@@ -43,6 +71,11 @@ struct SessionRowMenu: ViewModifier {
             shownInSplit: window.split.contains(sessionID: id),
             isSubagent: session.isSubagent
         )
+    }
+
+    /// Return or Enter answers "Delete this session?" with Delete. Space does not: it is too easy to hit.
+    static func confirmsDelete(_ key: Character) -> Bool {
+        key != " " && MenuNavigation.move(for: key) == .activate
     }
 
     /// Rows that put the keyboard somewhere themselves: the rename field, or the message box of the session they open.
@@ -77,7 +110,7 @@ struct SessionRowMenu: ViewModifier {
         case .archive:
             Task { await store.archive(id, archived: !state.archived) }
         case .delete:
-            onDelete()
+            confirmingDelete = true
         }
     }
 
@@ -137,5 +170,39 @@ struct SessionRowMenuContent: View {
             }
         }
         .frame(width: theme.z(236))
+    }
+}
+
+/// "Delete this session?" in the row menu's popover: what goes, that it cannot be undone, Cancel and Delete.
+struct SessionDeleteConfirmation: View {
+    let title: String
+    let onCancel: () -> Void
+    let onDelete: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.z(6)) {
+            Text("Delete this session?")
+                .font(theme.font(size: 13, weight: .semibold))
+                .foregroundStyle(theme.textPrimary)
+            Text("\u{201C}\(title)\u{201D} and its transcript are removed from the engine. This cannot be undone.")
+                .font(theme.font(size: 12))
+                .foregroundStyle(theme.textSecondary)
+                .lineLimit(5)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: theme.z(8)) {
+                Spacer(minLength: 0)
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(SecondaryButtonStyle())
+                    .help("Keep the session (Escape)")
+                Button("Delete", action: onDelete)
+                    .buttonStyle(PrimaryButtonStyle(tint: theme.danger))
+                    .help("Delete the session (Return)")
+            }
+            .padding(.top, theme.z(6))
+        }
+        .padding(theme.z(14))
+        .frame(width: theme.z(236), alignment: .leading)
+        .background(theme.popover)
     }
 }

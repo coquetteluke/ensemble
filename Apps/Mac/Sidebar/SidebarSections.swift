@@ -197,7 +197,7 @@ struct GroupAndSortMenu: View {
         .onHover { hovering = $0 }
         .help("Group and sort")
         .accessibilityLabel("Group and sort")
-        .appMenu(isPresented: $open, width: 220) {
+        .appMenu(isPresented: $open, width: 230) {
             Self.sections(grouping: $grouping, sort: $sort, hasManualFolderOrder: hasManualFolderOrder,
                           onClearFolderOrder: onClearFolderOrder)
         }
@@ -222,8 +222,7 @@ struct GroupAndSortMenu: View {
         ]
         if hasManualFolderOrder, grouping.wrappedValue == SidebarGrouping.project.rawValue {
             sections.append(AppMenuSection(id: "order", items: [
-                AppMenuItem(id: "order.clear", title: "Clear manual folder order", symbol: "arrow.uturn.backward",
-                            action: onClearFolderOrder),
+                AppMenuItem(id: "order.clear", title: "Clear manual folder order", action: onClearFolderOrder),
             ]))
         }
         return sections

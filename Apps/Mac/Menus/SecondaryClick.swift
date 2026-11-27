@@ -4,6 +4,12 @@ import EnsembleKit
 
 // A row's own menu on a secondary click (right button, or Control-click), in place of the stock context menu.
 
+extension EnvironmentValues {
+    /// True while something drawn over the window covers its rows (the search overlay and the command palette), so a
+    /// secondary click on the dimmed window does not open the menu of a row underneath.
+    @Entry var rowMenusSuspended = false
+}
+
 extension View {
     /// Opens the app's own menu at the pointer on a secondary click. `label` names the menu for VoiceOver, which
     /// opens it through the row's actions.
@@ -12,13 +18,17 @@ extension View {
                                                @ViewBuilder content: @escaping (MenuDismiss) -> MenuContent) -> some View {
         modifier(SecondaryClickMenuModifier(label: label, onKey: onKey, menu: content))
     }
+
+    /// Calls `action` with the pointer's place in this view (top-left coordinates) on a secondary click.
+    func onSecondaryClick(_ action: @escaping (CGPoint) -> Void) -> some View {
+        modifier(SecondaryClickModifier(action: action))
+    }
 }
 
 private struct SecondaryClickMenuModifier<MenuContent: View>: ViewModifier {
     let label: String
     let onKey: ((Character, MenuDismiss) -> Bool)?
     @ViewBuilder let menu: (MenuDismiss) -> MenuContent
-    @Environment(\.isSnapshot) private var isSnapshot
     @State private var open = false
     /// Where the click landed, in the row's own coordinates. Kept while the menu closes so it does not jump.
     @State private var point = CGPoint.zero
@@ -26,14 +36,9 @@ private struct SecondaryClickMenuModifier<MenuContent: View>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .overlay {
-                if !isSnapshot {
-                    SecondaryClickCatcher { location in
-                        point = location
-                        open = true
-                    }
-                    .accessibilityHidden(true)
-                }
+            .onSecondaryClick { location in
+                point = location
+                open = true
             }
             .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { size = $0 })
             .menuPopover(isPresented: $open,
@@ -46,8 +51,24 @@ private struct SecondaryClickMenuModifier<MenuContent: View>: ViewModifier {
     }
 }
 
-/// Reports secondary clicks on the view it covers, in that view's top-left coordinates. It never takes a click
-/// itself, so the row under it keeps its own clicks, hover and drags.
+private struct SecondaryClickModifier: ViewModifier {
+    let action: (CGPoint) -> Void
+    @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.rowMenusSuspended) private var suspended
+
+    func body(content: Content) -> some View {
+        // Behind the row, never over it: the row keeps every click, hover and drag of its own.
+        content.background {
+            if !isSnapshot && !suspended {
+                SecondaryClickCatcher(onClick: action)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+/// Reports secondary clicks inside the frame it fills, in top-left coordinates. It sits behind the row and never
+/// takes a click itself; `SecondaryClickCenter` watches the clicks and tells it.
 struct SecondaryClickCatcher: NSViewRepresentable {
     let onClick: (CGPoint) -> Void
 
@@ -67,29 +88,31 @@ struct SecondaryClickCatcher: NSViewRepresentable {
 
     final class CatcherView: NSView {
         var onClick: ((CGPoint) -> Void)?
-        /// True only while `isFrontmost` asks the window what is under the pointer.
-        private var probing = false
 
         override var isFlipped: Bool { true }
 
-        // Never takes clicks itself; it only answers when it asks the question (`isFrontmost`).
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            probing ? super.hitTest(point) : nil
-        }
+        // Never takes clicks itself.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window == nil { SecondaryClickCenter.shared.remove(self) } else { SecondaryClickCenter.shared.add(self) }
         }
 
-        /// Whether this view is what the window shows at `windowPoint`: false under an overlay such as the command
-        /// palette, or where another row's menu catcher lies on top.
-        func isFrontmost(at windowPoint: NSPoint) -> Bool {
-            guard let content = window?.contentView else { return false }
-            probing = true
-            defer { probing = false }
-            let point = content.superview?.convert(windowPoint, from: nil) ?? windowPoint
-            return content.hitTest(point) === self
+        /// The click's place in this view when the click is on the part of the row that shows (a row scrolled out of
+        /// sight keeps its frame), and no AppKit view of another part of the window lies there (a text field being
+        /// edited inside the row keeps its own text menu).
+        func visiblePoint(for event: NSEvent) -> CGPoint? {
+            guard let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return nil }
+            let point = convert(event.locationInWindow, from: nil)
+            // Inside the row, and on the part of it a scroll view has not cut off (views no longer clip to their
+            // bounds, so the visible rectangle alone can be larger than the row).
+            guard bounds.contains(point), visibleRect.contains(point) else { return nil }
+            if let content = window.contentView {
+                let inSuperview = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+                if let hit = content.hitTest(inSuperview), !isDescendant(of: hit) { return nil }
+            }
+            return point
         }
     }
 }
@@ -118,16 +141,21 @@ final class SecondaryClickCenter {
         self.monitor = nil
     }
 
-    /// True when a catcher took the click.
+    /// True when a catcher took the click. Of several catchers under the pointer the smallest wins: a row inside a
+    /// section that has a menu of its own.
     func handle(_ event: NSEvent) -> Bool {
-        guard Self.isSecondaryClick(type: event.type, modifiers: event.modifierFlags), let window = event.window else { return false }
-        for view in views.allObjects where view.window === window && !view.isHiddenOrHasHiddenAncestor {
-            let point = view.convert(event.locationInWindow, from: nil)
-            guard view.bounds.contains(point), view.isFrontmost(at: event.locationInWindow) else { continue }
-            view.onClick?(point)
-            return true
+        guard Self.isSecondaryClick(type: event.type, modifiers: event.modifierFlags) else { return false }
+        var best: (view: SecondaryClickCatcher.CatcherView, point: CGPoint)?
+        for view in views.allObjects {
+            guard let point = view.visiblePoint(for: event) else { continue }
+            if let current = best, current.view.bounds.width * current.view.bounds.height <= view.bounds.width * view.bounds.height {
+                continue
+            }
+            best = (view, point)
         }
-        return false
+        guard let best else { return false }
+        best.view.onClick?(best.point)
+        return true
     }
 
     /// The right button, or the left button with Control held.

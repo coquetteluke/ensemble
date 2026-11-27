@@ -27,6 +27,10 @@ struct AppMenuItem: Identifiable {
     var destructive = false
     /// The action puts the keyboard somewhere itself, so the menu does not hand it back.
     var movesKeyboard = false
+    /// Tooltip, for a greyed-out row's reason.
+    var help: String?
+    /// The title is a path: when it does not fit, the middle is cut so the folder's own name stays.
+    var isPath = false
     let action: () -> Void
 }
 
@@ -46,6 +50,9 @@ struct AppMenuList: View {
     let onPick: (AppMenuItem) -> Void
     @Environment(\.theme) private var theme
 
+    /// When any row has a symbol, rows without one leave its place empty, so every title starts on one line.
+    private var keepsSymbolPlace: Bool { sections.contains { $0.items.contains { $0.symbol != nil } } }
+
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(2)) {
             ForEach(Array(sections.filter { !$0.items.isEmpty }.enumerated()), id: \.element.id) { index, section in
@@ -63,7 +70,8 @@ struct AppMenuList: View {
 
     @ViewBuilder private func row(_ item: AppMenuItem) -> some View {
         if case .toggle(let isOn) = item.mark {
-            MenuSwitchRow(symbol: item.symbol, title: item.title, isOn: isOn, highlighted: item.id == highlighted) { onPick(item) }
+            MenuSwitchRow(symbol: item.symbol, keepsSymbolPlace: keepsSymbolPlace, title: item.title, help: item.help,
+                          isOn: isOn, highlighted: item.id == highlighted) { onPick(item) }
                 .disabled(!item.enabled)
         } else {
             Button { onPick(item) } label: {
@@ -73,13 +81,15 @@ struct AppMenuList: View {
                             .font(theme.font(size: 12.5))
                             .foregroundStyle(item.destructive ? theme.danger : theme.textSecondary)
                             .frame(width: theme.z(18), height: theme.z(18))
+                    } else if keepsSymbolPlace {
+                        Color.clear.frame(width: theme.z(18), height: theme.z(18))
                     }
                     VStack(alignment: .leading, spacing: theme.z(2)) {
                         Text(item.title)
                             .font(theme.font(size: 13, weight: item.detail == nil ? .regular : .medium))
                             .foregroundStyle(item.destructive ? theme.danger : theme.textPrimary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .truncationMode(item.isPath ? .middle : .tail)
                         if let detail = item.detail {
                             Text(detail)
                                 .font(theme.font(size: 11.5))
@@ -102,6 +112,7 @@ struct AppMenuList: View {
             .buttonStyle(RowButtonStyle(selected: item.id == highlighted, cornerRadius: theme.z(7), raised: true))
             .disabled(!item.enabled)
             .opacity(item.enabled ? 1 : 0.45)
+            .help(item.help ?? "")
             .accessibilityAddTraits(item.mark == .check ? .isSelected : [])
         }
     }

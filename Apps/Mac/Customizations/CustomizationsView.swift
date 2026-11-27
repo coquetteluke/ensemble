@@ -108,7 +108,7 @@ struct CustomizationsView: View {
                                browse: @escaping () -> Void) -> [AppMenuSection] {
         [AppMenuSection(id: "recent", items: recent.map { folder in
             AppMenuItem(id: folder, title: Format.abbreviatedPath(folder), symbol: "folder",
-                        mark: folder == current ? .check : .none) { choose(folder) }
+                        mark: folder == current ? .check : .none, isPath: true) { choose(folder) }
         }),
          AppMenuSection(id: "browse", items: [
             AppMenuItem(id: "browse", title: "Choose folder\u{2026}", symbol: "folder.badge.plus", action: browse),

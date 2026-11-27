@@ -14,6 +14,9 @@ struct MenuDismiss {
 
     /// For snapshots and previews, where there is nothing to close.
     static var none: MenuDismiss { MenuDismiss { _ in } }
+
+    /// Calls `onClose` in place of closing a popover, for checks that count closes.
+    static func counting(_ onClose: @escaping () -> Void) -> MenuDismiss { MenuDismiss { _ in onClose() } }
 }
 
 extension View {
@@ -147,9 +150,13 @@ struct MenuSectionTitle: View {
 /// A row with a switch: a click anywhere on the row flips it, and the menu stays open.
 struct MenuSwitchRow: View {
     let symbol: String?
+    /// Leaves the symbol's place empty when there is none, in a menu where other rows have one.
+    var keepsSymbolPlace = false
     let title: String
     /// What VoiceOver and the tooltip say when the title is shortened to fit.
     var fullTitle: String?
+    /// Tooltip in place of the full title: why a greyed-out switch cannot be used now.
+    var help: String?
     let isOn: Bool
     var highlighted = false
     let toggle: () -> Void
@@ -164,6 +171,8 @@ struct MenuSwitchRow: View {
                         .font(theme.font(size: 12.5))
                         .foregroundStyle(theme.textSecondary)
                         .frame(width: theme.z(18))
+                } else if keepsSymbolPlace {
+                    Color.clear.frame(width: theme.z(18), height: theme.z(18))
                 }
                 Text(title)
                     .font(theme.font(size: 13))
@@ -177,7 +186,7 @@ struct MenuSwitchRow: View {
         }
         .buttonStyle(RowButtonStyle(selected: highlighted, cornerRadius: theme.z(7), raised: true))
         .opacity(isEnabled ? 1 : 0.45)
-        .help(fullTitle ?? "")
+        .help(help ?? fullTitle ?? "")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(fullTitle ?? title)
         .accessibilityValue(isOn ? "On" : "Off")

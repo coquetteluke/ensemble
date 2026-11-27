@@ -6,8 +6,8 @@ import EnsembleKit
 
 /// Snapshots of the app's own menus (the popovers that replaced stock macOS menus), dark and light, with sample data,
 /// and checks of what a snapshot cannot show: secondary clicks reach a row's menu while plain clicks still reach the
-/// row, and the keyboard goes back where it was when a menu closes. Call from the `--render-snapshots` flow:
-/// `MenuSnapshots.render(to: outputDirectory, zoom: zoom)`.
+/// row, the arrow keys move through a menu, and the keyboard goes back where it was when a menu closes. Call from
+/// the `--render-snapshots` flow: `MenuSnapshots.render(to: outputDirectory, zoom: zoom)`.
 @MainActor
 enum MenuSnapshots {
     @discardableResult
@@ -42,16 +42,18 @@ enum MenuSnapshots {
             if CGImageDestinationFinalize(destination) { written.append(url.path) }
         }
 
+        let accounts = sampleAccounts()
         for scheme in [ColorScheme.dark, .light] {
             let tone = scheme == .dark ? "dark" : "light"
-            // A sidebar row's menu: a plain session, and one that is pinned, unread and already in the split.
+            // A sidebar row's menu: a plain session, and one that is pinned, unread and already in the split on an
+            // engine that cannot fork.
             save("menu-sidebar-row-\(tone)\(suffix)", width: 560, scheme: scheme) {
                 HStack(alignment: .top, spacing: 24) {
-                    SnapshotPopoverCard {
+                    MenuSnapshotCard {
                         SessionRowMenuContent(state: SessionMenuState(), holder: .session("ses_menu_plain"),
                                               power: SnapshotRenderer.power) { _ in }
                     }
-                    SnapshotPopoverCard {
+                    MenuSnapshotCard {
                         SessionRowMenuContent(state: SessionMenuState(pinned: true, unread: true, completed: false, archived: false,
                                                                       canFork: false, canOpenBeside: true, shownInSplit: true),
                                               holder: .session("ses_menu_marked"), power: SnapshotRenderer.power) { _ in }
@@ -59,9 +61,113 @@ enum MenuSnapshots {
                 }
                 .padding(24)
             }
+            // Delete asks in the same popover; Rename turns the row into a field (here between two plain rows).
+            save("menu-sidebar-delete-rename-\(tone)\(suffix)", width: 560, scheme: scheme) {
+                HStack(alignment: .top, spacing: 24) {
+                    MenuSnapshotCard {
+                        SessionDeleteConfirmation(title: "Fix the flaky relay test", onCancel: {}, onDelete: {})
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        SidebarNavRow(symbol: "clock", title: "Scheduled") {}
+                        SessionRenameRow(title: "Fix the flaky relay test", onCommit: { _, _ in }, onCancel: {})
+                        SidebarNavRow(symbol: "chart.bar", title: "Usage") {}
+                    }
+                    .frame(width: 240)
+                }
+                .padding(24)
+            }
+            // Sidebar: Group and sort (with a manual folder order to clear, and the arrow keys on "State"), and a
+            // folder header's menu at the top of the list.
+            save("menu-sidebar-sort-\(tone)\(suffix)", width: 520, scheme: scheme) {
+                HStack(alignment: .top, spacing: 24) {
+                    MenuSnapshotCard {
+                        AppMenuList(sections: GroupAndSortMenu.sections(grouping: .constant(SidebarGrouping.project.rawValue),
+                                                                        sort: .constant(SidebarSort.recent.rawValue),
+                                                                        hasManualFolderOrder: true, onClearFolderOrder: {}),
+                                    width: 230, highlighted: "group." + SidebarGrouping.state.rawValue) { _ in }
+                    }
+                    MenuSnapshotCard {
+                        AppMenuList(sections: [AppMenuSection(id: "move", items: [
+                            AppMenuItem(id: "up", title: "Move up", symbol: "arrow.up", enabled: false) {},
+                            AppMenuItem(id: "down", title: "Move down", symbol: "arrow.down") {},
+                        ])], width: 180) { _ in }
+                    }
+                }
+                .padding(24)
+            }
+            // The side pane's "+" with two panes left to open, and the composer's More with everything moved into it.
+            save("menu-pane-and-more-\(tone)\(suffix)", width: 620, scheme: scheme) {
+                HStack(alignment: .top, spacing: 24) {
+                    MenuSnapshotCard {
+                        AppMenuList(sections: SidePaneTabStrip.addSections(closed: [.file, .browser, .terminal]) { _ in },
+                                    width: 190) { _ in }
+                    }
+                    MenuSnapshotCard {
+                        AppMenuList(sections: ComposerMoreMenu.sections(
+                            items: ComposerMoreItems(effort: true, fast: true, workInCopy: true, attach: true, keepAwake: true),
+                            effortLevels: [.low, .medium, .high], effort: .medium, fastMode: true,
+                            workInCopy: false, workInCopyBlocked: "This folder is not a Git repository",
+                            keepAwake: true, lidLock: false, actions: ComposerMoreActions()), width: 320) { _ in }
+                    }
+                }
+                .padding(24)
+            }
+            // Settings > Accounts: the Google AI row in each state it can be in.
+            save("accounts-google-ai-\(tone)\(suffix)", width: 720, scheme: scheme) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(geminiStates.enumerated()), id: \.offset) { _, sample in
+                        AntigravityAccountRow(install: sample.install, state: sample.state, loading: false)
+                    }
+                }
+                .padding(24)
+            }
+            // A sign-in form with a list of values, a field with suggested values, and a sign-in row with other ways
+            // to sign in; under them the two menus those controls open.
+            save("accounts-form-menus-\(tone)\(suffix)", width: 720, scheme: scheme) {
+                VStack(alignment: .leading, spacing: 16) {
+                    BrowserSignInRow(model: accounts, integration: accounts.integrations[0])
+                    AccountCard {
+                        AccountHeader(title: "Google Vertex AI", subtitle: "Google Cloud credentials (gcloud)", status: .off("Not connected"))
+                        AccountFormFields(fields: sampleFields, values: .constant(["location": "europe-west4"]))
+                    }
+                    HStack(alignment: .top, spacing: 24) {
+                        MenuSnapshotCard {
+                            AppMenuList(sections: AccountChoices.sections(sampleFields[0].options, selection: .constant("europe-west4")),
+                                        width: 320) { _ in }
+                        }
+                        MenuSnapshotCard {
+                            AppMenuList(sections: [AppMenuSection(id: "methods", title: "Other ways to sign in", items: [
+                                AppMenuItem(id: "device", title: "Sign in with a device code") {},
+                                AppMenuItem(id: "enterprise", title: "GitHub Enterprise") {},
+                            ])], width: 260) { _ in }
+                        }
+                    }
+                }
+                .padding(24)
+            }
+            // Customizations: the folder menu and a file's Open in, with editors and with none installed.
+            save("menu-customizations-\(tone)\(suffix)", width: 880, scheme: scheme) {
+                HStack(alignment: .top, spacing: 24) {
+                    MenuSnapshotCard {
+                        AppMenuList(sections: CustomizationsView.folderSections(
+                            recent: ["/Users/me/Projects/ensemble", "/Users/me/Projects/relay", "/Users/me/Documents/notes"],
+                            current: "/Users/me/Projects/ensemble", choose: { _ in }, browse: {}), width: 340) { _ in }
+                    }
+                    MenuSnapshotCard {
+                        AppMenuList(sections: CustomizationFileActions.openInSections(editors: [
+                            (title: "Xcode", open: {}), (title: "Visual Studio Code", open: {}), (title: "Zed", open: {}),
+                        ]), width: 220) { _ in }
+                    }
+                    MenuSnapshotCard {
+                        AppMenuList(sections: CustomizationFileActions.openInSections(editors: []), width: 220) { _ in }
+                    }
+                }
+                .padding(24)
+            }
         }
 
         checkSecondaryClicks()
+        checkMenuKeys()
         checkKeyboardReturn()
 
         print("Rendered \(written.count) menu snapshots:")
@@ -69,49 +175,126 @@ enum MenuSnapshots {
         return written
     }
 
+    // MARK: Sample data
+
+    private static let geminiStates: [(install: AntigravityInstall, state: AntigravityAccountState)] = {
+        let installed = AntigravityInstall(path: "/opt/homebrew/bin/agy", version: "1.4.2")
+        return [
+            (installed, AntigravityAccountState(installed: true, engineRunning: true, signedIn: true, modelCount: 5)),
+            (installed, AntigravityAccountState(installed: true, engineRunning: true, signedIn: false, modelCount: 5)),
+            (installed, AntigravityAccountState(installed: true, engineRunning: false, modelCount: 0)),
+            (installed, AntigravityAccountState(installed: true, engineRunning: true, problem: "The agent did not start.", modelCount: 0)),
+            (AntigravityInstall(), AntigravityAccountState(installed: false, engineRunning: false, modelCount: 0)),
+        ]
+    }()
+
+    private static let sampleFields: [OpenCodeIntegration.FormField] = [
+        OpenCodeIntegration.FormField(key: "location", kind: .string, title: "Location",
+                                      summary: "Where your Vertex AI requests run.", defaultValue: "us-central1",
+                                      options: [
+                                          .init("us-central1", label: "us-central1", summary: "Iowa"),
+                                          .init("europe-west4", label: "europe-west4", summary: "Netherlands"),
+                                          .init("asia-northeast1", label: "asia-northeast1", summary: "Tokyo"),
+                                      ]),
+        OpenCodeIntegration.FormField(key: "project", kind: .string, title: "Project", placeholder: "my-project",
+                                      options: [.init("sample-project", label: "sample-project")],
+                                      allowsCustom: true),
+    ]
+
+    private static func sampleAccounts() -> AccountsModel {
+        let copilot = OpenCodeIntegration(id: "github-copilot", name: "GitHub Copilot", methods: [
+            .init(kind: .oauth, methodID: "browser", label: "Sign in with GitHub"),
+            .init(kind: .oauth, methodID: "device", label: "Sign in with a device code"),
+            .init(kind: .oauth, methodID: "enterprise", label: "GitHub Enterprise"),
+        ], connections: [])
+        return AccountsModel(integrations: [copilot], claudeState: nil, claudeLimits: nil, antigravity: nil)
+    }
+
     // MARK: Checks
 
-    /// A secondary click on a row reaches its menu, a plain click still reaches the row, and a row under something
-    /// else stays quiet.
+    /// A secondary click on a row reaches its menu and a plain click is never taken. Rows that must stay quiet do:
+    /// under the search overlay (menus suspended), and where an AppKit view of its own lies on the row.
     private static func checkSecondaryClicks() {
         let probe = ClickProbe()
         let size = CGSize(width: 320, height: 120)
         let hosting = NSHostingView(rootView: ClickProbeView(probe: probe).ensembleTheme())
         hosting.sizingOptions = []
         let frame = NSRect(origin: .zero, size: size)
-        let window = NSWindow(contentRect: frame, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        // No title bar, so the rows start at the very top of the window.
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
         hosting.frame = frame
         spin(0.5)
         defer { window.close() }
 
-        // Window coordinates start at the bottom left: the open row is the top 40 points, the covered one the next 40.
-        let openRow = NSPoint(x: 100, y: size.height - 20)
-        let coveredRow = NSPoint(x: 100, y: size.height - 60)
+        // Window coordinates start at the bottom left: three 40 point rows from the top.
+        let menuRow = NSPoint(x: 100, y: size.height - 20)
+        let suspendedRow = NSPoint(x: 100, y: size.height - 60)
+        let fieldRow = NSPoint(x: 100, y: size.height - 100)
+        let center = SecondaryClickCenter.shared
 
-        send(.rightMouseDown, at: openRow, in: window)
-        send(.rightMouseUp, at: openRow, in: window)
-        spin(0.2)
-        let rightReaches = probe.menus == 1 && abs(probe.lastPoint.x - 100) < 1 && abs(probe.lastPoint.y - 20) < 1
+        let rightTaken = event(.rightMouseDown, at: menuRow, in: window).map(center.handle) ?? false
+        let rightReaches = rightTaken && probe.menus == 1 && abs(probe.lastPoint.x - 100) < 1 && abs(probe.lastPoint.y - 20) < 1
 
-        send(.leftMouseDown, at: openRow, in: window, modifiers: .control)
-        send(.leftMouseUp, at: openRow, in: window, modifiers: .control)
-        spin(0.2)
-        let controlCounts = probe.menus == 2 && probe.rowClicks == 0
+        let controlTaken = event(.leftMouseDown, at: menuRow, in: window, modifiers: .control).map(center.handle) ?? false
+        let controlCounts = controlTaken && probe.menus == 2
 
-        send(.leftMouseDown, at: openRow, in: window)
-        send(.leftMouseUp, at: openRow, in: window)
-        spin(0.3)
-        let plainReachesRow = probe.rowClicks == 1 && probe.menus == 2
+        // A plain click is not taken, and the catcher is never what the window finds under the pointer.
+        let plainTaken = event(.leftMouseDown, at: menuRow, in: window).map(center.handle) ?? true
+        let plainNotTaken = !plainTaken && probe.menus == 2 && !(hosting.hitTest(menuRow) is SecondaryClickCatcher.CatcherView)
 
-        send(.rightMouseDown, at: coveredRow, in: window)
-        send(.rightMouseUp, at: coveredRow, in: window)
-        spin(0.2)
-        let coveredQuiet = probe.menus == 2 && probe.coveredMenus == 0
+        let suspendedTaken = event(.rightMouseDown, at: suspendedRow, in: window).map(center.handle) ?? true
+        let suspendedQuiet = !suspendedTaken && probe.suspendedMenus == 0
+
+        let fieldTaken = event(.rightMouseDown, at: fieldRow, in: window).map(center.handle) ?? true
+        let fieldKeepsItsMenu = !fieldTaken && probe.fieldMenus == 0
+        // Beside the field, the same row's menu still opens.
+        let besideField = NSPoint(x: 300, y: size.height - 100)
+        let besideTaken = event(.rightMouseDown, at: besideField, in: window).map(center.handle) ?? false
+        let rowBesideField = besideTaken && probe.fieldMenus == 1
 
         print("Menu click check: secondary click reaches the row's menu \(rightReaches), Control-click counts \(controlCounts), "
-              + "a plain click still reaches the row \(plainReachesRow), a covered row stays quiet \(coveredQuiet)")
+              + "a plain click is not taken \(plainNotTaken), a row under the search overlay stays quiet \(suspendedQuiet), "
+              + "a text field in a row keeps its own menu \(fieldKeepsItsMenu), the row beside the field still has its menu \(rowBesideField)")
+    }
+
+    /// Down, Up and Return in an open app menu: the highlight skips greyed-out rows, wraps, a switch stays open and
+    /// any other row closes the menu before it acts.
+    private static func checkMenuKeys() {
+        var log: [String] = []
+        var closes = 0
+        let dismiss = MenuDismiss.counting { closes += 1 }
+        let sections = [
+            AppMenuSection(id: "a", items: [
+                AppMenuItem(id: "one", title: "One") { log.append("one") },
+                AppMenuItem(id: "off", title: "Greyed out", enabled: false) { log.append("off") },
+                AppMenuItem(id: "switch", title: "Switch", mark: .toggle(false)) { log.append("switch") },
+            ]),
+            AppMenuSection(id: "b", items: [AppMenuItem(id: "last", title: "Last") { log.append("last") }]),
+        ]
+        let keys = AppMenuKeys()
+        let down: Character = "\u{F701}", up: Character = "\u{F700}"
+
+        let returnWithoutHighlight = !keys.handle("\r", sections: sections, dismiss: dismiss) && log.isEmpty
+        _ = keys.handle(down, sections: sections, dismiss: dismiss)
+        let first = keys.highlighted == "one"
+        _ = keys.handle(down, sections: sections, dismiss: dismiss)
+        let skipsGreyedOut = keys.highlighted == "switch"
+        _ = keys.handle("\r", sections: sections, dismiss: dismiss)
+        let switchStaysOpen = log == ["switch"] && closes == 0
+        _ = keys.handle(down, sections: sections, dismiss: dismiss)
+        _ = keys.handle(down, sections: sections, dismiss: dismiss)
+        let wraps = keys.highlighted == "one"
+        _ = keys.handle(up, sections: sections, dismiss: dismiss)
+        let upWraps = keys.highlighted == "last"
+        _ = keys.handle("\r", sections: sections, dismiss: dismiss)
+        let rowCloses = log == ["switch", "last"] && closes == 1
+        let lettersPass = !keys.handle("x", sections: sections, dismiss: dismiss)
+
+        print("Menu keys check: Return with no row picked passes on \(returnWithoutHighlight), Down starts at the top \(first), "
+              + "greyed-out rows are skipped \(skipsGreyedOut), a switch stays open \(switchStaysOpen), Down wraps \(wraps), "
+              + "Up wraps \(upWraps), a row closes the menu then acts \(rowCloses), letters pass on \(lettersPass)")
     }
 
     /// Closing a menu by Escape or by a row gives the keyboard back to the field that had it; a click outside the
@@ -152,11 +335,11 @@ enum MenuSnapshots {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
-    private static func send(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow, modifiers: NSEvent.ModifierFlags = []) {
-        guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers,
-                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
-        NSApp.sendEvent(event)
+    private static func event(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow,
+                              modifiers: NSEvent.ModifierFlags = []) -> NSEvent? {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers,
+                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                           context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
     }
 }
 
@@ -164,43 +347,66 @@ enum MenuSnapshots {
 @MainActor
 @Observable
 private final class ClickProbe {
-    var rowClicks = 0
     var menus = 0
-    var coveredMenus = 0
+    var suspendedMenus = 0
+    var fieldMenus = 0
     var lastPoint = CGPoint.zero
 }
 
-/// Two 40 point rows with a menu catcher each; the second lies under a view that takes clicks.
+/// Three 40 point rows with a menu each: a button, a row whose menus are suspended, and a row with an AppKit text
+/// field over its left 280 points.
 private struct ClickProbeView: View {
     let probe: ClickProbe
 
     var body: some View {
         VStack(spacing: 0) {
-            Button { probe.rowClicks += 1 } label: {
+            Button {} label: {
                 Text("Row")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(height: 40)
-            .overlay {
-                SecondaryClickCatcher { point in
-                    probe.menus += 1
-                    probe.lastPoint = point
-                }
+            .onSecondaryClick { point in
+                probe.menus += 1
+                probe.lastPoint = point
             }
-            ZStack {
-                Text("Covered")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay { SecondaryClickCatcher { _ in probe.coveredMenus += 1 } }
-                Color.black.opacity(0.4)
-                    .contentShape(Rectangle())
-                    .onTapGesture {}
+            Text("Under the search overlay")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(height: 40)
+                .onSecondaryClick { _ in probe.suspendedMenus += 1 }
+                .environment(\.rowMenusSuspended, true)
+            HStack(spacing: 0) {
+                ProbeTextField()
+                    .frame(width: 280)
+                Spacer(minLength: 0)
             }
             .frame(height: 40)
-            Spacer(minLength: 0)
+            .onSecondaryClick { _ in probe.fieldMenus += 1 }
         }
         .frame(width: 320, height: 120)
+        .ignoresSafeArea()
+    }
+}
+
+/// A real AppKit text field, as a row has while it is renamed.
+private struct ProbeTextField: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSTextField { NSTextField(string: "Title") }
+    func updateNSView(_ view: NSTextField, context: Context) {}
+}
+
+/// A menu's rows on a card with the popover's corners, border and shadow. The card is flattened before the shadow
+/// is drawn, so the shadow falls around the card and not around every row inside it.
+private struct MenuSnapshotCard<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        content
+            .clipShape(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous).strokeBorder(theme.border))
+            .compositingGroup()
+            .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.14), radius: theme.z(14), y: theme.z(6))
     }
 }
 
