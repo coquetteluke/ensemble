@@ -64,39 +64,48 @@ enum PowerFormat {
     static let externalLidLock = "Lid lock was already on outside Ensemble. Ensemble leaves it on."
 }
 
-/// Explains the one-time lid lock setup, then installs the sudo rule if the user agrees.
+/// The one-time lid lock setup, asked in a popover on the Set up button in place of a system alert: what it needs, the
+/// sudo rule it installs, and Install rule. A user name that cannot go in a sudo rule gets the reason and Close.
 @MainActor
 enum PowerSetupPrompt {
-    static func present(_ power: PowerController) {
-        let user = NSUserName()
-        let alert = NSAlert()
-        alert.messageText = "Set up lid lock"
-        alert.informativeText = """
-        Keeping the Mac running with the lid closed uses pmset disablesleep, which needs administrator rights. \
-        Setup adds the sudo rule below, which lets your account run only that command without a password. \
-        It is checked with visudo, then installed as \(PowerSudoers.displayPath) with owner root and mode 0440.
-
-        macOS asks for your administrator password. Ensemble never sees it.
-        """
-        let rule = NSTextField(labelWithString: PowerSudoers.ruleLine(user: user))
-        rule.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        rule.isSelectable = true
-        rule.lineBreakMode = .byCharWrapping
-        rule.maximumNumberOfLines = 3
-        rule.preferredMaxLayoutWidth = 300
-        rule.frame = NSRect(x: 0, y: 0, width: 300, height: 34)
-        alert.accessoryView = rule
-        alert.addButton(withTitle: "Install Rule")
-        alert.addButton(withTitle: "Cancel")
+    static func question(_ power: PowerController, user: String = NSUserName()) -> AppQuestion {
         guard PowerSudoers.isValidUserName(user) else {
-            let failure = NSAlert()
-            failure.messageText = "Lid lock setup is not available"
-            failure.informativeText = "The user name \(user) cannot be used in a sudo rule."
-            failure.runModal()
-            return
+            return AppQuestion(title: "Lid lock setup is not available",
+                               message: "The user name \(user) cannot be used in a sudo rule.", cancelTitle: "Close")
         }
-        if alert.runModal() == .alertFirstButtonReturn {
-            Task { await power.runSetup() }
+        return AppQuestion(title: "Set up lid lock",
+                           message: "Keeping the Mac running with the lid closed uses pmset disablesleep, which needs administrator "
+                               + "rights. Setup adds the sudo rule below, which lets your account run only that command without a "
+                               + "password. It is checked with visudo, then installed as \(PowerSudoers.displayPath) with owner root "
+                               + "and mode 0440. macOS asks for your administrator password. Ensemble never sees it.",
+                           confirmTitle: "Install rule",
+                           onConfirm: { Task { await power.runSetup() } })
+    }
+
+    /// The rule the setup installs, under the question's text. Nothing for a question that only explains.
+    @ViewBuilder static func rule(for question: AppQuestion, user: String = NSUserName()) -> some View {
+        if question.confirmTitle != nil {
+            PowerSudoRule(line: PowerSudoers.ruleLine(user: user))
         }
+    }
+}
+
+/// The sudo rule in a small code box, selectable so it can be checked or copied.
+struct PowerSudoRule: View {
+    let line: String
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Text(line)
+            .font(theme.font(size: 11.5, design: .monospaced))
+            .foregroundStyle(theme.inlineCodeText)
+            .fixedSize(horizontal: false, vertical: true)
+            .selectableText()
+            .padding(.horizontal, theme.z(8))
+            .padding(.vertical, theme.z(6))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(theme.inlineCodeBackground))
+            .padding(.top, theme.z(4))
+            .accessibilityLabel("Sudo rule: \(line)")
     }
 }

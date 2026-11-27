@@ -102,6 +102,7 @@ struct PowerStatusLineView: View {
     let line: PowerStatusLine
     let power: PowerController
     @Environment(\.theme) private var theme
+    @State private var setupQuestion: AppQuestion?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.z(7)) {
@@ -122,10 +123,11 @@ struct PowerStatusLineView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if line.offersSetup {
                     Button(power.setupRunning ? "Waiting for setup" : "Set up") {
-                        PowerSetupPrompt.present(power)
+                        setupQuestion = PowerSetupPrompt.question(power)
                     }
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(power.setupRunning)
+                    .questionPopover($setupQuestion, width: 340) { PowerSetupPrompt.rule(for: $0) }
                 }
             }
         }

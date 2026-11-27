@@ -11,11 +11,13 @@ struct ScheduleTaskCard: View {
     let trustLine: NewSessionTrustLine?
     @Binding var expanded: Bool
     let onEdit: () -> Void
+    /// Called once the delete is confirmed: the trash button asks first, in a popover on itself.
     let onDelete: () -> Void
     let onOpenSession: (String) -> Void
 
     @Environment(\.theme) private var theme
     @State private var showAll = false
+    @State private var deleteQuestion: AppQuestion?
 
     /// History rows shown before "Show all".
     static let historyPreview = 6
@@ -94,8 +96,16 @@ struct ScheduleTaskCard: View {
                 scheduler.setPaused(!task.paused, taskID: task.id)
             }
             IconButton("pencil", help: "Edit", size: 28, action: onEdit)
-            IconButton("trash", help: "Delete", size: 28, action: onDelete)
+            IconButton("trash", help: "Delete", size: 28) { deleteQuestion = Self.deleteQuestion(task, onDelete: onDelete) }
+                .questionPopover($deleteQuestion)
         }
+    }
+
+    /// "Delete \u{201C}Morning triage\u{201D}?": the history goes too, the sessions it started stay.
+    static func deleteQuestion(_ task: ScheduledTask, onDelete: @escaping () -> Void) -> AppQuestion {
+        let name = task.name.isEmpty ? "this task" : "\u{201C}\(task.name)\u{201D}"
+        return AppQuestion(title: "Delete \(name)?", message: "Its history is deleted too. Sessions it started stay.",
+                           confirmTitle: "Delete", destructive: true, onConfirm: onDelete)
     }
 
     /// When, where, which model and which mode.

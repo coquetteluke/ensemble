@@ -134,11 +134,11 @@ struct MainView: View {
             if let id, window.route == .session { window.registerTab(.session(id)) }
         }
         .navigationTitle(windowTitle)
-        // The centre column shows what went wrong. A side panel that fills the window covers it, so the same
-        // message is drawn over the panel, under the title row.
+        // The centre column shows questions and what went wrong. A side panel that fills the window covers it, so
+        // the same cards are drawn over the panel, under the title row.
         .overlay(alignment: .top) {
             if sidePaneFillsWindow {
-                WindowErrorBanners(store: store, rooms: rooms)
+                WindowNotices(store: store, window: window, rooms: rooms)
                     .frame(maxWidth: theme.z(720))
                     .padding(.top, 46)
             }
@@ -192,14 +192,6 @@ struct MainView: View {
             search.jump(to: itemID, in: sessionID)
         }
         .claudeImport(store: store)
-        .alert(trustTitle, isPresented: trustShown, presenting: store.pendingFolderTrust) { pending in
-            Button("Trust and Start") {
-                Task { await ModelSwitcher.trustAndRetry(pending, store: store, window: window) }
-            }
-            Button("Cancel", role: .cancel) { store.pendingFolderTrust = nil }
-        } message: { pending in
-            Text(Self.trustMessage(pending))
-        }
     }
 
     private var activeRooms: RoomsController? {
@@ -281,12 +273,8 @@ struct MainView: View {
         NSPasteboard.general.setString(markdown, forType: .string)
     }
 
-    private var trustShown: Binding<Bool> {
-        Binding(get: { store.pendingFolderTrust != nil && !isSnapshot }, set: { if !$0 { store.pendingFolderTrust = nil } })
-    }
-
-    private var trustTitle: String {
-        store.pendingFolderTrust?.onlyThisFolder == true ? "Trust your home folder?" : "Trust this folder?"
+    static func trustTitle(_ pending: PendingFolderTrust) -> String {
+        pending.onlyThisFolder ? "Trust your home folder?" : "Trust this folder?"
     }
 
     static func trustMessage(_ pending: PendingFolderTrust) -> String {
@@ -524,17 +512,17 @@ struct CenterColumn: View {
             if !isSnapshot {
                 AttentionStripView(store: store, window: window, rooms: rooms)
             }
-            // What went wrong, in the window instead of in an alert: under the title row, above the page.
+            // Questions and what went wrong, in the window instead of in alerts: under the title row, above the page.
             if !pageDrawsTitleRow {
-                WindowErrorBanners(store: store, rooms: rooms)
+                WindowNotices(store: store, window: window, rooms: rooms)
             }
             page
                 .overlay(alignment: .top) {
                     // A page that draws the title row itself has it at its very top, in the strip the window's
-                    // buttons and the traffic lights share. A message placed above the page would land in that
-                    // strip, its hide button under those buttons, so here it is drawn over the page, under the row.
+                    // buttons and the traffic lights share. A card placed above the page would land in that strip,
+                    // its buttons under those buttons, so here it is drawn over the page, under the row.
                     if pageDrawsTitleRow {
-                        WindowErrorBanners(store: store, rooms: rooms)
+                        WindowNotices(store: store, window: window, rooms: rooms)
                             .frame(maxWidth: theme.z(720))
                             .padding(.top, window.route == .room ? 52 : 46)
                     }
@@ -585,6 +573,36 @@ struct CenterColumn: View {
     }
 
     private var showsSplit: Bool { window.route == .session && window.split.isActive }
+}
+
+/// The cards the window shows over its pages, in place of system alerts: a question about the whole window (trust a
+/// folder before an agent starts there), then what went wrong (`WindowErrorBanners`). Draws nothing when there is none.
+struct WindowNotices: View {
+    let store: SessionStore
+    let window: WindowState
+    var rooms: RoomsController?
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let pending = store.pendingFolderTrust {
+                WindowQuestionBanner(question: Self.trustQuestion(pending, store: store, window: window), symbol: "lock.shield")
+                    // A new question gets a card of its own, which takes the keyboard again.
+                    .id(pending.folder + "|" + pending.modelName)
+                    .padding(.horizontal, theme.z(16))
+                    .padding(.top, theme.z(8))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            WindowErrorBanners(store: store, rooms: rooms)
+        }
+    }
+
+    /// "Trust this folder?": what trusting loads, what it covers, Cancel and Trust and start.
+    static func trustQuestion(_ pending: PendingFolderTrust, store: SessionStore, window: WindowState) -> AppQuestion {
+        AppQuestion(title: MainView.trustTitle(pending), message: MainView.trustMessage(pending), confirmTitle: "Trust and start",
+                    onConfirm: { Task { await ModelSwitcher.trustAndRetry(pending, store: store, window: window) } },
+                    onCancel: { store.pendingFolderTrust = nil })
+    }
 }
 
 /// Shown for the room route when no room is open (it was deleted, or rooms are still loading).

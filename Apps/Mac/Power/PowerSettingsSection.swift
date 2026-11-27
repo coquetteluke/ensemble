@@ -5,6 +5,7 @@ import EnsembleKit
 struct PowerSettingsSection: View {
     @Environment(PowerController.self) private var power: PowerController?
     @Environment(\.theme) private var theme
+    @State private var setupQuestion: AppQuestion?
 
     var body: some View {
         if let power {
@@ -27,9 +28,10 @@ struct PowerSettingsSection: View {
                         Text(setupText(power))
                         if power.sudoStatus == .missing {
                             Button(power.setupRunning ? "Waiting for setup" : "Run setup") {
-                                PowerSetupPrompt.present(power)
+                                setupQuestion = PowerSetupPrompt.question(power)
                             }
                             .disabled(power.setupRunning)
+                            .questionPopover($setupQuestion, width: 340) { PowerSetupPrompt.rule(for: $0) }
                         }
                     }
                 }

@@ -21,7 +21,6 @@ struct ScheduledView: View {
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var editor: ScheduleEditorRequest?
     @State private var expanded: Set<UUID>?
-    @State private var deleting: ScheduledTask?
     @State private var typedQuery: String?
     @AppStorage("scheduleSort") private var sortRaw = ScheduleListing.Sort.created.rawValue
 
@@ -38,12 +37,6 @@ struct ScheduledView: View {
                     if request.isNew { scheduler.add(task) } else { scheduler.update(task) }
                 }
                 .ensembleTheme()
-            }
-            .alert(deleteTitle, isPresented: deleteShown, presenting: deleting) { task in
-                Button("Delete", role: .destructive) { scheduler.delete(task.id) }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("Its history is deleted too. Sessions it started stay.")
             }
         } else {
             VStack(spacing: theme.z(10)) {
@@ -84,7 +77,7 @@ struct ScheduledView: View {
                         ScheduleTaskCard(store: store, scheduler: scheduler, task: task, now: now,
                                          trustLine: trustLine(for: task), expanded: expandedBinding(task.id),
                                          onEdit: { editor = ScheduleEditorRequest(task: task, isNew: false) },
-                                         onDelete: { deleting = task },
+                                         onDelete: { scheduler.delete(task.id) },
                                          onOpenSession: { window.open($0, store: store) })
                     }
                 }
@@ -226,16 +219,6 @@ struct ScheduledView: View {
                     if open { set.insert(id) } else { set.remove(id) }
                     expanded = set
                 })
-    }
-
-    private var deleteTitle: String {
-        guard let deleting else { return "Delete this task?" }
-        let name = deleting.name.isEmpty ? "this task" : "\u{201C}\(deleting.name)\u{201D}"
-        return "Delete \(name)?"
-    }
-
-    private var deleteShown: Binding<Bool> {
-        Binding(get: { deleting != nil && !isSnapshot }, set: { if !$0 { deleting = nil } })
     }
 }
 

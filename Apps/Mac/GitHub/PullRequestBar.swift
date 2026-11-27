@@ -9,6 +9,8 @@ struct PullRequestBar: View {
     @Bindable var controller: GitHubPullRequestController
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
+    /// Push or Merge when ready, asked in a popover over the bar.
+    @State private var question: AppQuestion?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -33,21 +35,28 @@ struct PullRequestBar: View {
         .overlay(RoundedRectangle(cornerRadius: theme.z(12), style: .continuous).strokeBorder(theme.border, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pull request")
-        .alert(controller.confirmation?.title ?? "", isPresented: confirmationShown, presenting: controller.confirmation) { confirmation in
-            Button(confirmation.confirmTitle) { Task { await controller.confirm() } }
-            Button("Cancel", role: .cancel) { controller.cancelConfirmation() }
-        } message: { confirmation in
-            Text(confirmation.message)
-        }
+        .questionPopover($question, arrowEdge: .top, width: 340)
+        .onChange(of: controller.confirmation?.id, initial: true) { syncQuestion() }
+        .onChange(of: controller.form == nil) { syncQuestion() }
         .sheet(isPresented: formShown) {
             PullRequestFormSheet(controller: controller)
         }
     }
 
-    /// The bar's own alert; while the form is open the form shows the confirmation instead.
-    private var confirmationShown: Binding<Bool> {
-        Binding(get: { controller.confirmation != nil && controller.form == nil },
-                set: { if !$0, controller.form == nil { controller.cancelConfirmation() } })
+    /// The bar asks its own questions; while the form is open the form asks in its place.
+    private func syncQuestion() {
+        guard let confirmation = controller.confirmation, controller.form == nil else {
+            question = nil
+            return
+        }
+        question = Self.question(confirmation, controller: controller)
+    }
+
+    /// The question for an outward step: what is sent where, Cancel and the step.
+    static func question(_ confirmation: GitHubConfirmation, controller: GitHubPullRequestController) -> AppQuestion {
+        AppQuestion(title: confirmation.title, message: confirmation.message, confirmTitle: confirmation.confirmTitle,
+                    onConfirm: { Task { await controller.confirm() } },
+                    onCancel: { controller.cancelConfirmation() })
     }
 
     private var formShown: Binding<Bool> {

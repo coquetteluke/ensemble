@@ -146,16 +146,26 @@ struct RemotePairingView: View {
             Spacer(minLength: theme.z(8))
             Button("Cancel") { confirmRegenerate = false }
                 .buttonStyle(SecondaryButtonStyle())
-                .keyboardShortcut(.cancelAction)
-            Button("Regenerate") {
-                confirmRegenerate = false
-                Task { await controller.regenerateCode() }
-            }
-            .buttonStyle(SecondaryButtonStyle(foreground: theme.danger))
+                .help("Keep the code (Escape)")
+            Button("Regenerate", action: regenerate)
+                .buttonStyle(SecondaryButtonStyle(foreground: theme.danger))
+                .help("Make a new code (Return)")
         }
         .padding(.horizontal, theme.z(12))
         .padding(.vertical, theme.z(8))
         .background(theme.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: theme.z(8), style: .continuous))
+        // Escape backs out of the question only, never out of the page or into Session > Stop; Return regenerates
+        // unless a text field has the keyboard.
+        .background(EscapeKeyMonitor(isActive: !isSnapshot, onEscape: { confirmRegenerate = false }, onKey: { key in
+            guard QuestionKeys.answer(for: key, typing: WindowQuestionBanner.isTyping) == .confirm else { return false }
+            regenerate()
+            return true
+        }))
+    }
+
+    private func regenerate() {
+        confirmRegenerate = false
+        Task { await controller.regenerateCode() }
     }
 
     private var qrPanel: some View {
