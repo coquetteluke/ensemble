@@ -59,7 +59,7 @@ public enum RoutedTask: String, Codable, CaseIterable, Sendable, Identifiable {
         case .commitAndPullRequestText:
             "Write message and Write description ask this model instead of the session's own."
         case .describePictures:
-            "When a session's model cannot read pictures, this model describes each attached picture and the description is sent with the message."
+            "When a session's model cannot read pictures, this model describes the attached pictures and the description is sent in their place."
         case .reviewEachTurn:
             "After each turn that changed files, this model reviews the changes and its notes appear under the reply."
         }
@@ -69,8 +69,8 @@ public enum RoutedTask: String, Codable, CaseIterable, Sendable, Identifiable {
     /// tasks in `offered`, so no row promises something that does not happen.
     public var isImplemented: Bool {
         switch self {
-        case .imageGeneration, .secondOpinion, .sessionTitles, .commitAndPullRequestText: true
-        case .describePictures, .reviewEachTurn: false
+        case .imageGeneration, .secondOpinion, .sessionTitles, .commitAndPullRequestText, .describePictures: true
+        case .reviewEachTurn: false
         }
     }
 

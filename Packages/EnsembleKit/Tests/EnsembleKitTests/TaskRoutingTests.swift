@@ -32,7 +32,8 @@ import Testing
         #expect(RoutedTask.reviewEachTurn.defaultLabel == "Off")
         #expect(store.imagesPerDay == 40)
         // Only the tasks Ensemble runs are offered as rows.
-        #expect(RoutedTask.offered == [.imageGeneration, .secondOpinion, .sessionTitles, .commitAndPullRequestText])
+        #expect(RoutedTask.offered == [.imageGeneration, .secondOpinion, .sessionTitles, .commitAndPullRequestText, .describePictures])
+        #expect(!RoutedTask.reviewEachTurn.isImplemented)
         #expect(RoutedTask.imageGeneration.modelKind == .image)
         #expect(RoutedTask.describePictures.modelKind == .chatReadingPictures)
     }

@@ -1074,6 +1074,7 @@ public enum OneShotPromptRunner {
         directory: String,
         model: ModelRef,
         prompt: String,
+        files: [URL] = [],
         timeout: Duration = .seconds(180),
         onSessionCreated: (@Sendable (String) async -> Void)? = nil,
         onSessionFinished: (@Sendable (String) async -> Void)? = nil
@@ -1133,7 +1134,7 @@ public enum OneShotPromptRunner {
         }
 
         do {
-            try await api.prompt(sessionID, text: prompt, files: [])
+            try await api.prompt(sessionID, text: prompt, files: files)
         } catch {
             await collector.complete(outcome: "failed", error: error.localizedDescription)
         }

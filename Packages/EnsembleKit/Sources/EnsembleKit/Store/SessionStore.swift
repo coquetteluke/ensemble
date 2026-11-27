@@ -782,8 +782,14 @@ public final class SessionStore {
         session.touch()
         queueRuntime[primaryID]?.held = false
         noteUserMessageSent(primaryID, text: trimmed)
+        // Pictures the session's model cannot read are described by the routed model first (`DescribePictures.swift`).
+        var sentFiles = files
+        if let described = await describedPictures(in: files, for: session) {
+            promptText += described.addition
+            sentFiles = described.files
+        }
         do {
-            try await engine.prompt(targetBackingID, text: promptText, files: files)
+            try await engine.prompt(targetBackingID, text: promptText, files: sentFiles)
         } catch {
             if let preparedSwitch {
                 await rollbackCrossEngineSwitch(preparedSwitch, for: session)

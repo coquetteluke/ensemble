@@ -100,12 +100,13 @@ extension SessionStore {
     /// One hidden read-only helper turn on `model` (`OneShotPromptRunner`): the helper never shows in the sidebar, the
     /// Hub or on the phone, and is deleted afterwards. Refused when the model's provider reached its daily spending cap,
     /// so second opinions, `ask_agent` and routed tasks stop at the cap like any other turn.
-    public func runHiddenHelper(model: ModelRef, directory: String, prompt: String, timeout: Duration = .seconds(180),
+    public func runHiddenHelper(model: ModelRef, directory: String, prompt: String, files: [URL] = [],
+                                timeout: Duration = .seconds(180),
                                 onSessionCreated: (@MainActor @Sendable (String) -> Void)? = nil,
                                 onSessionFinished: (@MainActor @Sendable (String) -> Void)? = nil) async -> OneShotPromptResult {
         if let refusal = spendingCapRefusal(model: model) { return .failed(refusal.message) }
         return await OneShotPromptRunner.run(
-            api: engine, directory: directory, model: model, prompt: prompt, timeout: timeout,
+            api: engine, directory: directory, model: model, prompt: prompt, files: files, timeout: timeout,
             onSessionCreated: { [weak self] helperID in
                 await MainActor.run {
                     self?.registerHiddenHelperSession(helperID)
