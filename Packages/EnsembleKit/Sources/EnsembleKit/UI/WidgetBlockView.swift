@@ -269,14 +269,22 @@ public struct SVGBlockView: View {
             .frame(minHeight: theme.z(22))
         } else {
             image
-                .contextMenu {
-                    Button("Copy SVG") { copyToPasteboard(source) }
-                    #if os(macOS)
-                    Button("Open in a Window") { WidgetWindows.show(source: source, kind: .svg, theme: theme) }
-                    #endif
-                }
+                .rowMenu("Image actions") { menu }
                 .accessibilityLabel("Image")
         }
+    }
+
+    /// The picture's secondary-click menu (a long press on the iPhone).
+    private var menu: [RowMenuEntry] {
+        let source = source
+        var entries = [RowMenuEntry(id: "copy", title: "Copy SVG", symbol: "doc.on.doc") { copyToPasteboard(source) }]
+        #if os(macOS)
+        let theme = theme
+        entries.append(RowMenuEntry(id: "window", title: "Open in a window", symbol: "arrow.up.left.and.arrow.down.right") {
+            WidgetWindows.show(source: source, kind: .svg, theme: theme)
+        })
+        #endif
+        return entries
     }
 
     @ViewBuilder private var image: some View {

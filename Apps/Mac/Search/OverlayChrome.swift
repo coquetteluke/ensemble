@@ -14,6 +14,8 @@ struct SearchLayer: ViewModifier {
         content
             .environment(\.transcriptFocus, search.transcriptFocus)
             .environment(\.fileLinkActions, search.fileLinkActions)
+            // File links and pictures in agents' text open the app's own menu, not the stock one.
+            .environment(\.rowMenuPresenter, .appMenu)
             .overlay { SearchOverlayHost(search: search, store: store, window: window) }
             .task { if !isSnapshot { search.attach(store) } }
     }

@@ -332,14 +332,7 @@ private struct FileLinkHitAreas: View {
                         guard !base.isEmpty, FileLinkCache.diskCheck(area.link.path, base: base) else { return }
                         actions.open(area.link)
                     }
-                    .contextMenu {
-                        if !base.isEmpty, FileLinkCache.diskCheck(area.link.path, base: base) {
-                            FileLinkMenuContent(
-                                items: actions.menu(area.link),
-                                canRun: { !base.isEmpty && FileLinkCache.diskCheck(area.link.path, base: base) }
-                            )
-                        }
-                    }
+                    .rowMenu("File actions") { menu(area.link) }
                     .help("Open \(area.link.display(base: base))")
                     .accessibilityElement()
                     .accessibilityLabel("Open \(area.link.display(base: base))")
@@ -347,6 +340,13 @@ private struct FileLinkHitAreas: View {
                     .linkPointer()
             }
         }
+    }
+
+    /// The link's menu, read as it opens: nothing once the file is gone, and each entry looks again before it acts.
+    private func menu(_ link: FileLink) -> [RowMenuEntry] {
+        let base = base
+        guard !base.isEmpty, FileLinkCache.diskCheck(link.path, base: base) else { return [] }
+        return actions.menu(link).map { RowMenuEntry($0) { FileLinkCache.diskCheck(link.path, base: base) } }
     }
 
     private func areas(_ proxy: GeometryProxy) -> [Area] {
@@ -365,29 +365,18 @@ private struct FileLinkHitAreas: View {
     }
 }
 
-/// The right-click menu of a file link.
-struct FileLinkMenuContent: View {
-    let items: [FileLinkMenuItem]
-    var canRun: (@MainActor () -> Bool)? = nil
-
-    var body: some View {
-        ForEach(items) { item in
-            if item.children.isEmpty {
-                Button {
-                    guard canRun?() ?? true else { return }
-                    item.action?()
-                } label: {
-                    if let symbol = item.symbol { Label(item.title, systemImage: symbol) } else { Text(item.title) }
-                }
-                .disabled(item.action == nil)
-            } else {
-                Menu {
-                    FileLinkMenuContent(items: item.children, canRun: canRun)
-                } label: {
-                    if let symbol = item.symbol { Label(item.title, systemImage: symbol) } else { Text(item.title) }
-                }
+extension RowMenuEntry {
+    /// A file link's menu entry, whose action runs only while `canRun` says the file is still there.
+    init(_ item: FileLinkMenuItem, canRun: @escaping @MainActor () -> Bool) {
+        var guarded: (@MainActor () -> Void)?
+        if let action = item.action {
+            guarded = {
+                if canRun() { action() }
             }
         }
+        self.init(id: item.id, title: item.title, symbol: item.symbol,
+                  children: item.children.map { RowMenuEntry($0, canRun: canRun) },
+                  action: guarded)
     }
 }
 
