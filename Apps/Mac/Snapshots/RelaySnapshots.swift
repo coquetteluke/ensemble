@@ -101,8 +101,6 @@ enum RelaySnapshots {
         checkController()
         print("Rendered \(written.count) relay snapshots:")
         for path in written { print(path) }
-        // The launch screens and the error banner have no line of their own in `SnapshotRenderer.run` yet.
-        written += StatusScreenSnapshots.render(to: directory, zoom: zoom)
         return written
     }
 

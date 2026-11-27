@@ -132,12 +132,9 @@ enum SnapshotRenderer {
             ComposerMenuSnapshot(store: store, session: main, window: window)
         }
 
-        // Settings, Accounts tab.
+        // Settings, the Accounts section's column as the Settings page draws it: its title over the accounts list.
         save("settings-accounts", width: 640, height: 780) {
-            VStack(spacing: 0) {
-                SettingsTabStrip(selected: "Accounts")
-                AccountsSettingsView(store: store)
-            }
+            SettingsAccountsColumn(store: store)
         }
 
         // First launch without the engine: ready to install (with and without Homebrew), downloading, and a failure.
@@ -353,7 +350,7 @@ enum SnapshotRenderer {
                            "transcript-thinking", "transcript-verbose", "conversation-scrolled-to-match"]) {
                 SearchSnapshots.render(to: $0, zoom: $1)
             },
-            SnapshotGroup(["new-room-sheet", "room-", "rooms-sidebar-section"]) { RoomSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["new-room-sheet", "new-room-cost-lines", "room-", "rooms-sidebar-section"]) { RoomSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["review-"]) { ReviewSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["import-"]) { ImportSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["trust-"]) { TrustSnapshots.render(to: $0, zoom: $1) },
@@ -375,10 +372,11 @@ enum SnapshotRenderer {
             SnapshotGroup(["agent-"]) { AgentToolsSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["model-picker", "model-change-offer"]) { ModelPickerSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["constellation-"]) { ConstellationSnapshots.render(to: $0, zoom: $1) },
-            SnapshotGroup(["usage-popover-gemini", "usage-popover-claude", "status-line-plans", "usage-screen-plans"]) {
+            SnapshotGroup(["usage-popover-gemini", "usage-popover-claude", "status-line-plans", "usage-screen-plans", "plan-pace-hint"]) {
                 PlanUsageSnapshots.render(to: $0, zoom: $1)
             },
             SnapshotGroup(["relay-"]) { RelaySnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["engine-status", "error-banner", "main-window-error"]) { StatusScreenSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["next-step", "scheduled-templates", "side-tabs", "schedule-monthly", "about", "files-tab", "outline", "search-start",
                            "background-finished", "context-compact", "title-menu"]) {
                 ParitySnapshots.render(to: $0, zoom: $1)
@@ -389,6 +387,7 @@ enum SnapshotRenderer {
             SnapshotGroup(["sidebar-linked-sessions"]) { LinkedSessionsSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["task-list-running", "message-pictures", "composer-pictures"]) { TranscriptParitySnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["settings-page"]) { SettingsSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["menu-", "accounts-google-ai", "accounts-form-menus"]) { MenuSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["model-fit"]) { ModelFitSnapshots.render(to: $0, zoom: $1) },
         ]
         // Files a group wrote under a name its list above does not cover: `--only` would not find them.
@@ -507,8 +506,9 @@ private struct SnapshotGroup {
     func lists(_ fileName: String) -> Bool { names.contains { fileName.hasPrefix($0) } }
 }
 
-/// The context panel, the file viewer and the review pane share the window's one side pane: opening one replaces the
-/// other, and closing a file or the review brings the context panel back only if it was open.
+/// The context panel and the side panel's tabs (files, changes, browser, terminal) share the window's one side pane. A
+/// tab opened later comes in front and the earlier one stays open behind it; closing the tab in front brings the
+/// next open tab forward; closing the last tab brings the context panel back only if it was open before.
 @MainActor
 private func checkSidePane() {
     // Option-Command-I saves the panel's state. `run` gave windows a store kept in memory (`WindowState.panelDefaults`),
@@ -520,20 +520,25 @@ private func checkSidePane() {
     let link = FileLink(path: "/tmp/a.swift", line: 3, column: 2)
     search.openFile(link)
     let fileOpens = window.sidePane == .file(path: "/tmp/a.swift", line: 3) && window.showContextPanel && search.filePreview == link
+        && window.paneTabs.tabs == [.file]
     window.toggleReview()
-    let reviewReplacesFile = window.reviewOpen && search.filePreview == nil
+    let reviewInFront = window.reviewOpen && search.filePreview == nil && window.paneTabs.tabs == [.file, .review]
     window.toggleReview()
-    let contextBack = window.contextPanelVisible
+    let fileComesBack = window.sidePane == .file(path: "/tmp/a.swift", line: 3) && search.filePreview == link
+        && window.paneTabs.tabs == [.file]
+    search.closeFile()
+    let contextBack = window.contextPanelVisible && window.paneTabs.isEmpty
     window.toggleContextPanel()
     search.openFile(link)
     search.closeFile()
-    let staysClosed = !window.showContextPanel && window.sidePane == .context
+    let staysClosed = !window.showContextPanel && window.sidePane == .context && window.paneTabs.isEmpty
     window.openSidePane(.review)
     window.toggleContextPanel()
-    let shortcutShowsContext = window.contextPanelVisible
+    let shortcutShowsContext = window.contextPanelVisible && window.paneTabs.contains(.review)
     window.toggleContextPanel()
-    print("Side pane check: file opens \(fileOpens), review replaces it \(reviewReplacesFile), context panel returns \(contextBack), "
-          + "closed pane stays closed \(staysClosed), Option-Command-I shows the context panel \(shortcutShowsContext)")
+    print("Side pane check: file opens \(fileOpens), changes come in front and the file stays a tab \(reviewInFront), "
+          + "closing the changes brings the file back \(fileComesBack), closing the last tab brings the context panel back \(contextBack), "
+          + "closed pane stays closed \(staysClosed), Option-Command-I shows the context panel and keeps the tabs \(shortcutShowsContext)")
 }
 
 /// Types into the real composer text view and presses Return, then checks the message reached the session.
@@ -659,27 +664,19 @@ private struct ComposerMenuSnapshot: View {
     }
 }
 
-/// Tab strip resembling the Settings window toolbar.
-private struct SettingsTabStrip: View {
-    let selected: String
+/// The Accounts section's column as the Settings page draws it (`SettingsPage.content`), without the section list.
+private struct SettingsAccountsColumn: View {
+    let store: SessionStore
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach([("General", "gearshape"), ("Accounts", "person.crop.circle"), ("Alerts", "bell.badge"), ("Models", "cpu"), ("Engine", "server.rack"), ("Power", "cup.and.saucer")], id: \.0) { title, symbol in
-                VStack(spacing: 3) {
-                    Image(systemName: symbol).font(.system(size: 16))
-                    Text(title).font(.system(size: 11))
-                }
-                .foregroundStyle(title == selected ? theme.accent : theme.textSecondary)
-                .frame(width: 72, height: 46)
-                .background(RoundedRectangle(cornerRadius: 7).fill(title == selected ? theme.selection : .clear))
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSectionTitle(section: .accounts)
+            AccountsSettingsView(store: store)
+                .padding(.horizontal, theme.z(SettingsPage.contentInset - 20))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(theme.sidebar)
-        .overlay(alignment: .bottom) { HLine() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(theme.background)
     }
 }
 
