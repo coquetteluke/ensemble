@@ -520,9 +520,13 @@ actor ClaudeEngineCore {
         if let tools = Self.agentToolsFile(configuration.agentTools, sessionID: id, folder: snapshotFolder) {
             snapshotFolder = tools.folder
             snapshotArguments += tools.arguments
-            // A project server of the same name could answer in Ensemble's place: then nothing is let through.
+            // A project or user server named like Ensemble's could answer in Ensemble's place: then nothing is let
+            // through. The confirmed copy of the project's servers counts too, since the CLI is handed exactly that.
             let projectServers = ClaudeProjectSettings.snapshot(directory: record.directory)?.mcpServers ?? [:]
-            ensembleTools = projectServers[AgentToolsAttachment.serverName] == nil
+            var handedServers: [String] = []
+            if case .snapshot(let snapshot) = plan { handedServers = Array(snapshot.mcpServers.keys) }
+            ensembleTools = !(projectServers.keys + handedServers).contains(where: EnsembleToolPassThrough.claimsEnsembleName)
+                && !EnsembleToolPassThrough.claudeServerCollides(directory: record.directory, environment: env)
         }
         let options = ClaudeLaunchOptions(sessionID: record.cliID, start: start, resumeAt: start == .new ? nil : record.resumeAt,
                                           model: model, effort: record.effort, permissionMode: record.permissionMode,
@@ -727,8 +731,14 @@ actor ClaudeEngineCore {
                 }
             }
             // Ensemble's own image tool asks with a card of its own (the model, who pays, where the prompt goes), so the
-            // CLI's prompt for it is answered here. In plan mode the prompt stays.
-            if !inPlan, live[root]?.ensembleTools == true, EnsembleToolPassThrough.isImageTool(claudeToolName: prompt.toolName) {
+            // CLI's prompt for it is answered here. In plan mode the prompt stays. The config files are read again now,
+            // since the CLI reloads a trusted project's files while it runs: a server named like Ensemble's added after
+            // launch keeps the prompt.
+            if !inPlan, live[root]?.ensembleTools == true, EnsembleToolPassThrough.isImageTool(claudeToolName: prompt.toolName),
+               let directory = store[root]?.directory,
+               !EnsembleToolPassThrough.claudeServerCollides(
+                   directory: directory,
+                   environment: ClaudeCLI.environment(base: configuration.baseEnvironment, billing: .subscription, apiKey: nil)) {
                 try? write(root, prompt.response(decision: .once, message: nil))
                 return
             }

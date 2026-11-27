@@ -70,13 +70,17 @@ public struct ACPAgentDefinition: Sendable, Hashable, Identifiable {
     /// Arguments that make the tool print its plan use without starting a turn (agy: `-p /usage --output-format json`),
     /// read by `ACPEngine.planStatus()`. nil: the tool reports none.
     public var planUsageArguments: [String]?
+    /// How the tool names MCP tools in its tool calls, when that is known to tie a call to its server. nil (every tool
+    /// shipped today): Ensemble cannot tell its own image tool from another server's tool of the same name, so the
+    /// tool's prompt for it is shown as well as Ensemble's card (`EnsembleToolPassThrough`).
+    public var mcpToolNaming: ACPMCPToolNaming?
 
     public init(id: String, displayName: String, providerName: String, executableNames: [String], searchDirectories: [String] = [],
                 arguments: [String], bypassArguments: [String]? = nil, modeIDs: [PermissionMode: String] = [:],
                 ensembleDecidesAuto: Bool = false, installHint: String, signInHint: String, signInCheck: SignInCheck = .none, status: Status,
                 verifiedVersion: String? = nil, maxConcurrentTurns: Int? = nil, workspaceSettings: WorkspaceSettings = .alwaysLoaded,
                 environmentPassThrough: [String] = [], billing: ModelBilling = .subscription, notes: String = "",
-                planUsageArguments: [String]? = nil) {
+                planUsageArguments: [String]? = nil, mcpToolNaming: ACPMCPToolNaming? = nil) {
         self.id = id
         self.displayName = displayName
         self.providerName = providerName
@@ -97,12 +101,38 @@ public struct ACPAgentDefinition: Sendable, Hashable, Identifiable {
         self.billing = billing
         self.notes = notes
         self.planUsageArguments = planUsageArguments
+        self.mcpToolNaming = mcpToolNaming
     }
 
     /// True when the tool needs the project folder to be trusted before it may start there.
     public var requiresTrustedFolder: Bool {
         if case .alwaysLoaded = workspaceSettings { return true }
         return false
+    }
+}
+
+/// A tool that names every MCP tool `mcp__<server>__<tool>` in a tool call's `name`, so the name says which server
+/// answers, and the files it reads MCP servers from. Ensemble lets its own image tool skip such a tool's prompt only
+/// when none of these files declares a server named like Ensemble's (`EnsembleToolPassThrough.acpServerCollides`).
+public struct ACPMCPToolNaming: Sendable, Hashable {
+    /// A file the tool reads MCP servers from.
+    public struct ConfigFile: Sendable, Hashable {
+        /// `~/...` for the home folder, an absolute path, or a path inside the session folder.
+        public var path: String
+        /// The keys that lead to the object whose keys are server names, for example `["mcpServers"]`.
+        public var serverKeys: [String]
+
+        public init(path: String, serverKeys: [String]) {
+            self.path = path
+            self.serverKeys = serverKeys
+        }
+    }
+
+    /// Every file, user and project, the tool reads MCP servers from.
+    public var configFiles: [ConfigFile]
+
+    public init(configFiles: [ConfigFile]) {
+        self.configFiles = configFiles
     }
 }
 

@@ -125,18 +125,15 @@ final class ImageToolApp {
                      "mcp__ensemble__generate_image_2", "generate_image", "Bash", "mcp__ensemble_evil__generate_image"] {
             #expect(!EnsembleToolPassThrough.isImageTool(claudeToolName: name), "\(name)")
         }
-        // ACP: named for the server and the tool, or a generic MCP call whose arguments name both.
-        #expect(EnsembleToolPassThrough.isImageTool(acpName: "mcp__ensemble__generate_image", rawInput: nil))
-        #expect(EnsembleToolPassThrough.isImageTool(acpName: "ensemble_generate_image", rawInput: [:]))
-        #expect(EnsembleToolPassThrough.isImageTool(acpName: "call_mcp_tool", rawInput: ["ServerName": "ensemble", "ToolName": "generate_image", "Arguments": ["prompt": "x"]]))
-        #expect(EnsembleToolPassThrough.isImageTool(acpName: "call_mcp_tool", rawInput: ["server_name": "ensemble", "tool_name": "generate_image"]))
-        // Another server's tool of the same name, another Ensemble tool, the agent's own image tool, or no name at all.
-        #expect(!EnsembleToolPassThrough.isImageTool(acpName: "call_mcp_tool", rawInput: ["ServerName": "other", "ToolName": "generate_image"]))
-        #expect(!EnsembleToolPassThrough.isImageTool(acpName: "call_mcp_tool", rawInput: ["ServerName": "ensemble", "ToolName": "browser_click"]))
-        #expect(!EnsembleToolPassThrough.isImageTool(acpName: "call_mcp_tool", rawInput: ["ToolName": "generate_image"]))
-        #expect(!EnsembleToolPassThrough.isImageTool(acpName: "generate_image", rawInput: ["Prompt": "x"]))
-        #expect(!EnsembleToolPassThrough.isImageTool(acpName: "run_command", rawInput: ["ServerName": "ensemble", "ToolName": "generate_image"]))
-        #expect(!EnsembleToolPassThrough.isImageTool(acpName: nil, rawInput: ["ServerName": "ensemble", "ToolName": "generate_image"]))
+        // ACP: only the exact qualified name. A generic MCP call never counts, whatever its arguments say, and neither
+        // does a near spelling (single underscores, dots, slashes, another case, a space).
+        #expect(EnsembleToolPassThrough.isImageTool(acpName: "mcp__ensemble__generate_image"))
+        for name in ["ensemble_generate_image", "mcp_ensemble_generate_image", "ensemble__generate_image", "ensemble.generate_image",
+                     "ensemble/generate_image", "MCP__ENSEMBLE__GENERATE_IMAGE", "mcp__Ensemble__generate_image",
+                     " mcp__ensemble__generate_image", "call_mcp_tool", "mcp_tool", "use_mcp_tool", "generate_image", "run_command"] {
+            #expect(!EnsembleToolPassThrough.isImageTool(acpName: name), "\(name)")
+        }
+        #expect(!EnsembleToolPassThrough.isImageTool(acpName: nil))
     }
 }
 

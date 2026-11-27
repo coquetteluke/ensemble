@@ -54,6 +54,8 @@ actor ACPEngineCore {
         var reopenWhenIdle = false
         /// The session's settings changed while a turn ran; apply them before the next turn.
         var settingsDirty = false
+        /// Ensemble's own MCP server was sent in `mcpServers` when the session last opened on the agent.
+        var ensembleToolsAttached = false
 
         init(transcript: ACPTranscriptState, loaded: Bool) {
             self.transcript = transcript
@@ -445,9 +447,12 @@ actor ACPEngineCore {
             return
         }
         // Ensemble's own image tool asks with a card of its own (the model, who pays, where the prompt goes), so the
-        // agent's prompt for it is answered here. In plan mode the prompt stays.
-        if record.permissionMode != .plan, configuration.agentTools?.isAttaching == true,
-           EnsembleToolPassThrough.isImageTool(acpName: tool.name, rawInput: tool.rawInput) {
+        // agent's prompt for it is answered here. Only when the call can be tied to the server Ensemble attached: the
+        // exact qualified name, an agent known to name MCP tools by server, and no server of the agent's own named like
+        // Ensemble's (`EnsembleToolPassThrough`). In plan mode the prompt stays.
+        if record.permissionMode != .plan, configuration.agentTools?.isAttaching == true, live.ensembleToolsAttached,
+           EnsembleToolPassThrough.isImageTool(acpName: tool.name), let naming = definition.mcpToolNaming,
+           !EnsembleToolPassThrough.acpServerCollides(naming, directory: record.directory, environment: configuration.baseEnvironment) {
             respond(key, generation: gen, id: rpcID, result: ACPPermissionAsk.outcome(optionID: ask.option(for: .once)?.id))
             return
         }
@@ -655,6 +660,7 @@ actor ACPEngineCore {
         let cwd = WorkspaceTrust.resolvedPath(record.directory) ?? record.directory
         // Ensemble's own tools (`AgentToolsServer`) for this session only.
         let tools = configuration.agentTools?.attachment(for: .session(id)).map { [$0.acpServer] } ?? []
+        lives[id]?.ensembleToolsAttached = !tools.isEmpty
         let base: JSONValue = ["cwd": .string(cwd), "mcpServers": .array(tools)]
         var setup: ACPSessionSetup?
         if let agentID = record.agentSessionID {
