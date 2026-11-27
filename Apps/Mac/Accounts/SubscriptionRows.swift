@@ -80,27 +80,36 @@ struct ClaudeAccountRow: View {
 
 // MARK: Google AI (Antigravity)
 
-/// Placeholder until the ACP engine runs Gemini agents through Google's own `agy`.
+/// Gemini agents run through Google's own `agy`, signed in as the user. The row says what is true now
+/// (`AntigravityAccountState`): not installed, found after launch, not signed in, could not check, or ready with the
+/// number of Gemini models in the picker.
 struct AntigravityAccountRow: View {
     @Environment(\.theme) private var theme
     let install: AntigravityInstall?
+    /// Nil until `agy` has been looked for.
+    let state: AntigravityAccountState?
     let loading: Bool
 
     var body: some View {
         AccountCard {
             AccountHeader(title: "Google AI", subtitle: subtitle, status: status)
-            if let install, !install.installed {
-                SetupStepsView(steps: [
-                    .text("Install Google's Antigravity command line tool:"),
-                    .command("brew install --cask antigravity-cli"),
-                    .text("Then run agy once in Terminal to sign in with your Google account."),
-                ])
-            } else if install != nil {
-                SetupStepsView(steps: [
-                    .text("agy uses the Antigravity app's sign-in. If it is not signed in, run agy once in Terminal."),
-                    .text("Gemini agents are not available in this version yet."),
-                ])
+            if let state {
+                SetupStepsView(steps: Self.steps(for: state))
             }
+        }
+    }
+
+    /// Install steps when `agy` is missing, the command to run when nobody is signed in, otherwise the state's notes.
+    static func steps(for state: AntigravityAccountState) -> [SetupStep] {
+        switch state.availability {
+        case .notInstalled:
+            [.text("Install Google's Antigravity command line tool:"),
+             .command("brew install --cask antigravity-cli"),
+             .text("Run agy in Terminal to sign in with your Google account, then quit and reopen Ensemble.")]
+        case .notSignedIn:
+            state.notes.map { .text($0) } + [.command("agy")]
+        case .needsRestart, .problem, .noModels, .ready:
+            state.notes.map { .text($0) }
         }
     }
 
@@ -110,8 +119,12 @@ struct AntigravityAccountRow: View {
     }
 
     private var status: AccountStatus {
-        guard let install else { return loading ? .working("Checking") : .off("Unknown") }
-        return install.installed ? .good("Installed") : .off("Not installed")
+        guard let state else { return loading ? .working("Checking") : .off("Unknown") }
+        switch state.availability {
+        case .notInstalled: return .off(state.statusText)
+        case .needsRestart, .notSignedIn, .problem, .noModels: return .warning(state.statusText)
+        case .ready: return .good(state.statusText)
+        }
     }
 }
 
@@ -120,11 +133,11 @@ struct AntigravityAccountRow: View {
 /// A provider with an OAuth method (ChatGPT, SuperGrok, GitHub Copilot, GitLab Duo, Poe, OpenCode Console...).
 struct BrowserSignInRow: View {
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
     let model: AccountsModel
     let integration: OpenCodeIntegration
     @State private var values: [String: String] = [:]
     @State private var chosenMethodID: String?
+    @State private var showOtherMethods = false
     @State private var code = ""
 
     private var methods: [OpenCodeIntegration.Method] { integration.oauthMethods }
@@ -177,20 +190,14 @@ struct BrowserSignInRow: View {
             let others = methods.filter { $0.methodID != primary?.methodID }
             // Every row keeps this slot, with or without the menu, so the buttons line up down the list.
             Group {
-                if !others.isEmpty, !integration.isSignedIn, isSnapshot {
-                    Image(systemName: "ellipsis").foregroundStyle(theme.textSecondary)
-                } else if !others.isEmpty, !integration.isSignedIn {
-                    Menu {
-                        ForEach(others) { method in
-                            Button(method.label ?? method.methodID ?? "Sign in") { choose(method) }
+                if !others.isEmpty, !integration.isSignedIn {
+                    IconButton("ellipsis", help: "Other ways to sign in", size: 22) { showOtherMethods.toggle() }
+                        .appMenu(isPresented: $showOtherMethods, width: 260) {
+                            [AppMenuSection(id: "methods", title: "Other ways to sign in", items: others.map { method in
+                                AppMenuItem(id: method.methodID ?? method.label ?? "method",
+                                            title: method.label ?? method.methodID ?? "Sign in") { choose(method) }
+                            })]
                         }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Other ways to sign in")
                 } else {
                     Color.clear.frame(height: 1)
                 }
@@ -255,7 +262,7 @@ struct SignInFlowView: View {
                 }
                 HStack(spacing: theme.z(8)) {
                     if flow.attempt.mode == .auto {
-                        Spinner(size: theme.z(11))
+                        Spinner(size: 11)
                         Text("Waiting for the browser")
                             .font(theme.font(size: 12))
                             .foregroundStyle(theme.textSecondary)

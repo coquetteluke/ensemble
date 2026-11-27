@@ -234,9 +234,9 @@ struct ComposerMoreItems: Equatable {
     }
 }
 
-/// The "..." button in a narrow composer's row: a menu with the effort levels, fast mode, the "Work in a copy" switch,
-/// Attach Files and the Keep awake switches, whichever the row moved out. Its icon turns accent while fast mode is on
-/// inside it.
+/// The "..." button in a narrow composer's row: the app's own menu with the effort levels, fast mode, the "Work in a
+/// copy" switch, Attach files and the Keep awake switches, whichever the row moved out. Its icon turns accent while
+/// fast mode is on inside it.
 struct ComposerMoreMenu: View {
     let store: SessionStore
     let session: SessionModel
@@ -245,70 +245,108 @@ struct ComposerMoreMenu: View {
     let options: ModelOptions?
     let onAttach: () -> Void
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(PowerController.self) private var power: PowerController?
     @State private var hovering = false
+    @State private var open = false
 
     private var fastOn: Bool { items.fast && session.fastMode }
 
     var body: some View {
-        Group {
-            if isSnapshot {
-                label
-            } else {
-                Menu {
-                    menuItems
-                } label: {
-                    label
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-            }
+        Button {
+            open.toggle()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(theme.font(size: 13.5, weight: .medium))
+                .foregroundStyle(fastOn ? theme.accent : theme.textSecondary)
+                .frame(width: theme.z(30), height: theme.z(30))
+                .background(Circle().fill(fastOn ? theme.accent.opacity(0.14) : (hovering || open ? theme.hover : .clear)))
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .fixedSize()
         .onHover { hovering = $0 }
         .help("More: \(items.summary)" + (fastOn ? ". Fast mode is on" : ""))
         .accessibilityLabel("More")
         .accessibilityValue(items.summary)
+        .appMenu(isPresented: $open, width: 320) { sections }
     }
 
-    private var label: some View {
-        Image(systemName: "ellipsis")
-            .font(theme.font(size: 13.5, weight: .medium))
-            .foregroundStyle(fastOn ? theme.accent : theme.textSecondary)
-            .frame(width: theme.z(30), height: theme.z(30))
-            .background(Circle().fill(fastOn ? theme.accent.opacity(0.14) : (hovering ? theme.hover : .clear)))
-            .contentShape(Circle())
+    /// What the menu holds now, read again whenever a switch inside it flips.
+    private var sections: [AppMenuSection] {
+        let id = session.id
+        let copyBlocked = store.worktreeSwitchUnavailableReason(id)
+        let holder = PowerHolderID.session(id)
+        return ComposerMoreMenu.sections(
+            items: items,
+            effortLevels: options?.effortLevels ?? [],
+            effort: session.effort ?? options?.defaultEffort,
+            fastMode: session.fastMode,
+            workInCopy: store.isInWorktree(id),
+            workInCopyBlocked: copyBlocked ?? (store.worktrees.busy.contains(id) ? "Switching the copy" : nil),
+            keepAwake: power.map { $0.level(for: holder).keepAwake },
+            lidLock: power.flatMap { $0.hasLid ? $0.level(for: holder).lidLock : nil },
+            actions: ComposerMoreActions(
+                setEffort: { level in Task { await store.setEffort(level, for: id) } },
+                setFastMode: { on in Task { await store.setFastMode(on, for: id) } },
+                setWorkInCopy: { on in WorktreeStatusControls.setWorkInCopy(on, session: session, store: store, window: window) },
+                attach: onAttach,
+                setKeepAwake: { on in power?.setKeepAwake(on, for: holder) },
+                setLidLock: { on in power?.setLidLock(on, for: holder) }))
     }
 
-    @ViewBuilder private var menuItems: some View {
-        if items.effort, let options {
-            Picker("Effort", selection: Binding(
-                get: { session.effort ?? options.defaultEffort },
-                set: { level in if let level { Task { await store.setEffort(level, for: session.id) } } })) {
-                ForEach(options.effortLevels, id: \.self) { level in
-                    Text(level.label).tag(Optional(level))
+    /// The menu's rows: Effort with a check on the level in use, the switches, then Attach files and the Keep awake
+    /// switches. A switch that cannot be used now is greyed out and says why.
+    static func sections(items: ComposerMoreItems, effortLevels: [EffortLevel], effort: EffortLevel?, fastMode: Bool,
+                         workInCopy: Bool, workInCopyBlocked: String?, keepAwake: Bool?, lidLock: Bool?,
+                         actions: ComposerMoreActions) -> [AppMenuSection] {
+        var sections: [AppMenuSection] = []
+        if items.effort, !effortLevels.isEmpty {
+            sections.append(AppMenuSection(id: "effort", title: "Effort", items: effortLevels.map { level in
+                AppMenuItem(id: "effort." + level.rawValue, title: level.label, mark: level == effort ? .check : .none) {
+                    actions.setEffort(level)
                 }
-            }
+            }))
         }
+        var switches: [AppMenuItem] = []
         if items.fast {
-            Toggle("Fast Mode", isOn: Binding(get: { session.fastMode },
-                                              set: { on in Task { await store.setFastMode(on, for: session.id) } }))
+            switches.append(AppMenuItem(id: "fast", title: "Fast mode", symbol: "bolt", mark: .toggle(fastMode)) {
+                actions.setFastMode(!fastMode)
+            })
         }
         if items.workInCopy {
-            Toggle("Work in a Copy (Git Worktree)", isOn: Binding(
-                get: { store.isInWorktree(session.id) },
-                set: { on in WorktreeStatusControls.setWorkInCopy(on, session: session, store: store, window: window) }))
-                .disabled(store.worktreeSwitchUnavailableReason(session.id) != nil || store.worktrees.busy.contains(session.id))
+            switches.append(AppMenuItem(id: "copy", title: "Work in a copy (Git worktree)", symbol: "square.on.square",
+                                        mark: .toggle(workInCopy), enabled: workInCopyBlocked == nil,
+                                        help: workInCopyBlocked) {
+                actions.setWorkInCopy(!workInCopy)
+            })
         }
-        if (items.effort || items.fast || items.workInCopy) && (items.attach || items.keepAwake) {
-            Divider()
-        }
+        sections.append(AppMenuSection(id: "switches", items: switches))
+        var more: [AppMenuItem] = []
         if items.attach {
-            Button("Attach Files\u{2026}", action: onAttach)
+            more.append(AppMenuItem(id: "attach", title: "Attach files\u{2026}", symbol: "paperclip", action: actions.attach))
         }
-        if items.keepAwake {
-            PowerMenuItems(holder: .session(session.id))
+        if items.keepAwake, let keepAwake {
+            more.append(AppMenuItem(id: "awake", title: "Keep Mac awake", symbol: "cup.and.saucer", mark: .toggle(keepAwake)) {
+                actions.setKeepAwake(!keepAwake)
+            })
+            if let lidLock {
+                more.append(AppMenuItem(id: "lid", title: "Keep running with the lid closed", symbol: "laptopcomputer",
+                                        mark: .toggle(lidLock)) {
+                    actions.setLidLock(!lidLock)
+                })
+            }
         }
+        sections.append(AppMenuSection(id: "more", items: more))
+        return sections.filter { !$0.items.isEmpty }
     }
+}
+
+/// What the More menu's rows do.
+struct ComposerMoreActions {
+    var setEffort: (EffortLevel) -> Void = { _ in }
+    var setFastMode: (Bool) -> Void = { _ in }
+    var setWorkInCopy: (Bool) -> Void = { _ in }
+    var attach: () -> Void = {}
+    var setKeepAwake: (Bool) -> Void = { _ in }
+    var setLidLock: (Bool) -> Void = { _ in }
 }

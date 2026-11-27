@@ -32,7 +32,7 @@ struct AccountsSettingsView: View {
             HStack(spacing: theme.z(10)) {
                 AccountsSectionSwitcher(selection: $section)
                 Spacer()
-                if model.loading { Spinner(size: theme.z(11)) }
+                if model.loading { Spinner(size: 11) }
                 Button("Check again") { Task { await model.load(refresh: true) } }
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(model.loading || !model.hasEngine)
@@ -63,7 +63,7 @@ struct AccountsSettingsView: View {
             VStack(alignment: .leading, spacing: theme.z(10)) {
                 AccountsSectionHeader(title: "Official apps")
                 ClaudeAccountRow(model: model)
-                AntigravityAccountRow(install: model.antigravity, loading: model.loading)
+                AntigravityAccountRow(install: model.antigravity, state: model.geminiState, loading: model.loading)
 
                 if !model.browserSignIns.isEmpty {
                     AccountsSectionHeader(title: "Sign in through the browser")
@@ -127,23 +127,37 @@ struct AccountsSectionSwitcher: View {
     var body: some View {
         HStack(spacing: theme.z(2)) {
             ForEach(AccountsSettingsView.Section.allCases) { section in
-                let selected = section == selection
-                Button { selection = section } label: {
-                    Text(section.title)
-                        .font(theme.font(size: 12.5, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? theme.textPrimary : theme.textSecondary)
-                        .padding(.horizontal, theme.z(12))
-                        .frame(height: theme.z(26))
-                        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
-                            .fill(selected ? theme.elevatedHover : Color.clear))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                AccountsSegment(title: section.title, selected: section == selection) { selection = section }
             }
         }
         .padding(theme.z(2))
         .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(theme.elevated))
         .overlay(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).strokeBorder(theme.border))
         .fixedSize()
+    }
+}
+
+/// One segment of the switch: filled when chosen, lit under the pointer otherwise.
+private struct AccountsSegment: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(theme.font(size: 12.5, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected || hovering ? theme.textPrimary : theme.textSecondary)
+                .padding(.horizontal, theme.z(12))
+                .frame(height: theme.z(26))
+                .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                    .fill(selected ? theme.elevatedHover : (hovering ? theme.raisedHover : Color.clear)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

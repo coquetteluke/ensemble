@@ -49,7 +49,7 @@ struct SidebarSectionHeader<Accessory: View>: View {
 
 /// Title above a group of sessions: a project folder, a state or a date range. Collapses on click; a
 /// project header also offers "new session here" on hover, and can be dragged up or down (or moved with its
-/// context menu) when sessions are grouped by project.
+/// secondary-click menu) when sessions are grouped by project.
 struct SidebarGroupHeader: View {
     enum Icon {
         case symbol(String)
@@ -113,6 +113,7 @@ struct SidebarGroupHeader: View {
                 .buttonStyle(.plain)
                 .onHover { newHovering = $0 }
                 .help("New session in \(title)")
+                .accessibilityLabel("New session in \(title)")
             }
         }
         .padding(.leading, theme.z(10))
@@ -152,11 +153,11 @@ private struct FolderMoveModifier: ViewModifier {
                     move.onDragStart()
                     return NSItemProvider(object: dragText as NSString)
                 }
-                .contextMenu {
-                    Button("Move Up") { move.onMove(-1) }
-                        .disabled(!move.canMoveUp)
-                    Button("Move Down") { move.onMove(1) }
-                        .disabled(!move.canMoveDown)
+                .secondaryClickAppMenu("Folder menu", width: 180) {
+                    [AppMenuSection(id: "move", items: [
+                        AppMenuItem(id: "up", title: "Move up", symbol: "arrow.up", enabled: move.canMoveUp) { move.onMove(-1) },
+                        AppMenuItem(id: "down", title: "Move down", symbol: "arrow.down", enabled: move.canMoveDown) { move.onMove(1) },
+                    ])]
                 }
                 .accessibilityAction(named: Text("Move Up")) { if move.canMoveUp { move.onMove(-1) } }
                 .accessibilityAction(named: Text("Move Down")) { if move.canMoveDown { move.onMove(1) } }
@@ -168,6 +169,7 @@ private struct FolderMoveModifier: ViewModifier {
 
 /// The "Group and sort" button on the Sessions header: group by project, state or date; sort by recent
 /// activity, name or created; when grouping by project with folders dragged into an order, go back to the automatic one.
+/// Opens the app's own menu, with a check on the current choice of each group.
 struct GroupAndSortMenu: View {
     @Binding var grouping: String
     @Binding var sort: String
@@ -175,48 +177,55 @@ struct GroupAndSortMenu: View {
     var onClearFolderOrder: () -> Void = {}
     @Environment(\.theme) private var theme
     @State private var hovering = false
+    @State private var open = false
 
     var body: some View {
-        Menu {
-            Section("Group by") {
-                Picker("Group by", selection: $grouping) {
-                    ForEach(SidebarGrouping.allCases) { option in
-                        Text(option.label).tag(option.rawValue)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-            Section("Sort by") {
-                Picker("Sort by", selection: $sort) {
-                    ForEach(SidebarSort.allCases) { option in
-                        Text(option.label).tag(option.rawValue)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-            if hasManualFolderOrder, grouping == SidebarGrouping.project.rawValue {
-                Divider()
-                Button("Clear Manual Folder Order", action: onClearFolderOrder)
-            }
+        Button {
+            open.toggle()
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
                 .font(theme.font(size: 11, weight: .medium))
-                .foregroundStyle(hovering ? theme.textSecondary : theme.textTertiary)
+                .foregroundStyle(hovering || open ? theme.textSecondary : theme.textTertiary)
                 .frame(width: theme.z(20), height: theme.z(20))
                 .background(
                     RoundedRectangle(cornerRadius: theme.z(5), style: .continuous)
-                        .fill(hovering ? theme.hover : .clear)
+                        .fill(hovering || open ? theme.hover : .clear)
                 )
                 .contentShape(Rectangle())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .onHover { hovering = $0 }
         .help("Group and sort")
         .accessibilityLabel("Group and sort")
+        .appMenu(isPresented: $open, width: 230) {
+            Self.sections(grouping: $grouping, sort: $sort, hasManualFolderOrder: hasManualFolderOrder,
+                          onClearFolderOrder: onClearFolderOrder)
+        }
+    }
+
+    /// Group by, Sort by, and "Clear manual folder order" when there is one to clear.
+    static func sections(grouping: Binding<String>, sort: Binding<String>, hasManualFolderOrder: Bool,
+                         onClearFolderOrder: @escaping () -> Void) -> [AppMenuSection] {
+        var sections = [
+            AppMenuSection(id: "group", title: "Group by", items: SidebarGrouping.allCases.map { option in
+                AppMenuItem(id: "group." + option.rawValue, title: option.label,
+                            mark: option.rawValue == grouping.wrappedValue ? .check : .none) {
+                    grouping.wrappedValue = option.rawValue
+                }
+            }),
+            AppMenuSection(id: "sort", title: "Sort by", items: SidebarSort.allCases.map { option in
+                AppMenuItem(id: "sort." + option.rawValue, title: option.label,
+                            mark: option.rawValue == sort.wrappedValue ? .check : .none) {
+                    sort.wrappedValue = option.rawValue
+                }
+            }),
+        ]
+        if hasManualFolderOrder, grouping.wrappedValue == SidebarGrouping.project.rawValue {
+            sections.append(AppMenuSection(id: "order", items: [
+                AppMenuItem(id: "order.clear", title: "Clear manual folder order", action: onClearFolderOrder),
+            ]))
+        }
+        return sections
     }
 }

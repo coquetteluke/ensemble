@@ -83,7 +83,7 @@ struct AccountStatusLabel: View {
     var body: some View {
         HStack(spacing: theme.z(6)) {
             if status.tone == .working {
-                Spinner(size: theme.z(10), lineWidth: 1.4)
+                Spinner(size: 10, lineWidth: 1.4)
             } else {
                 StatusDot(color)
             }
@@ -208,28 +208,12 @@ struct AccountFormFields: View {
                 .labelsHidden()
                 .toggleStyle(CompactSwitchStyle())
         } else if !field.options.isEmpty && !field.allowsCustom {
-            Picker(field.title ?? field.key, selection: binding(for: field)) {
-                if field.defaultValue == nil { Text("Choose").tag("") }
-                ForEach(field.options, id: \.value) { option in
-                    Text(option.label).tag(option.value)
-                }
-            }
-            .labelsHidden()
-            .frame(maxWidth: theme.z(320), alignment: .leading)
+            AccountChoiceChip(title: field.title ?? field.key, options: field.options, selection: binding(for: field))
         } else {
             HStack(spacing: theme.z(6)) {
                 InputField(field.placeholder ?? field.defaultValue ?? "", text: binding(for: field))
                 if !field.options.isEmpty {
-                    Menu {
-                        ForEach(field.options, id: \.value) { option in
-                            Button(option.label) { values[field.key] = option.value }
-                        }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help("Pick a value")
+                    AccountValueMenuButton(title: field.title ?? field.key, options: field.options, selection: binding(for: field))
                 }
             }
         }
@@ -237,6 +221,75 @@ struct AccountFormFields: View {
 
     private func binding(for field: OpenCodeIntegration.FormField) -> Binding<String> {
         Binding(get: { values[field.key] ?? field.defaultValue ?? "" }, set: { values[field.key] = $0 })
+    }
+}
+
+/// A field with a fixed list of values: a chip showing the chosen one that opens the app's own menu.
+struct AccountChoiceChip: View {
+    let title: String
+    let options: [OpenCodeIntegration.FormField.Option]
+    @Binding var selection: String
+    @Environment(\.theme) private var theme
+    @State private var open = false
+    @State private var hovering = false
+
+    private var current: String { options.first { $0.value == selection }?.label ?? "Choose" }
+
+    var body: some View {
+        Button {
+            open.toggle()
+        } label: {
+            HStack(spacing: theme.z(6)) {
+                Text(current)
+                    .font(theme.font(size: 12.5))
+                    .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: theme.z(6))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(theme.font(size: 8.5, weight: .semibold))
+                    .foregroundStyle(theme.textTertiary)
+            }
+            .padding(.horizontal, theme.z(10))
+            .frame(height: theme.z(28))
+            .frame(maxWidth: theme.z(320))
+            // The same fill as the text fields beside it.
+            .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                .fill(hovering || open ? theme.raisedHover : (theme.isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.035))))
+            .overlay(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).strokeBorder(theme.border, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(title)
+        .accessibilityValue(current)
+        .appMenu(isPresented: $open, width: 320) { AccountChoices.sections(options, selection: $selection) }
+    }
+}
+
+/// Beside a field that also takes typed text: a button that opens the suggested values in the app's own menu.
+struct AccountValueMenuButton: View {
+    let title: String
+    let options: [OpenCodeIntegration.FormField.Option]
+    @Binding var selection: String
+    @State private var open = false
+
+    var body: some View {
+        IconButton("chevron.down", help: "Pick a value for \(title)", size: 28) { open.toggle() }
+            .appMenu(isPresented: $open, width: 320) { AccountChoices.sections(options, selection: $selection) }
+    }
+}
+
+enum AccountChoices {
+    /// One row per value, with its explanation when it has one and a check on the chosen value.
+    @MainActor
+    static func sections(_ options: [OpenCodeIntegration.FormField.Option], selection: Binding<String>) -> [AppMenuSection] {
+        [AppMenuSection(id: "values", items: options.map { option in
+            AppMenuItem(id: option.value, title: option.label, detail: option.summary,
+                        mark: option.value == selection.wrappedValue ? .check : .none) {
+                selection.wrappedValue = option.value
+            }
+        })]
     }
 }
 

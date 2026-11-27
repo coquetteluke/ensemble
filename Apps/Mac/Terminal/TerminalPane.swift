@@ -353,9 +353,14 @@ private struct TerminalTabButton: View {
         .onTapGesture(count: 2, perform: beginRename)
         .onTapGesture(perform: select)
         .help(Format.abbreviatedPath(tab.directory))
-        .contextMenu {
-            Button("Rename Tab", action: beginRename)
-            Button("Close Tab", action: close)
+        .secondaryClickAppMenu("Tab menu", width: 170) {
+            [AppMenuSection(id: "tab", items: [
+                AppMenuItem(id: "rename", title: "Rename tab", symbol: "pencil", movesKeyboard: true) {
+                    // After the menu has closed, or its closing takes the keyboard back from the field.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { beginRename() }
+                },
+                AppMenuItem(id: "close", title: "Close tab", symbol: "xmark", action: close),
+            ])]
         }
     }
 }
