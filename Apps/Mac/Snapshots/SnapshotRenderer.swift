@@ -390,6 +390,7 @@ enum SnapshotRenderer {
             SnapshotGroup(["menu-", "accounts-google-ai", "accounts-form-menus"]) { MenuSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["model-fit"]) { ModelFitSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["in-window-"]) { InWindowSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["refine-"]) { UIRefinementSnapshots.render(to: $0, zoom: $1) },
         ]
         // Files a group wrote under a name its list above does not cover: `--only` would not find them.
         var unlisted: [String] = []

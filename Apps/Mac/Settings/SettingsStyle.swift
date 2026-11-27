@@ -212,8 +212,9 @@ struct SettingsPicker<Value: Hashable>: View {
             .frame(height: theme.z(28))
             .frame(maxWidth: theme.z(340))
             .background(
+                // The chip sits on a settings card: the plain hover fill is the card's own shade in dark mode.
                 RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
-                    .fill(hovering || open ? theme.hover : (theme.isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.035)))
+                    .fill(hovering || open ? theme.raisedFill : (theme.isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.035)))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
@@ -229,6 +230,7 @@ struct SettingsPicker<Value: Hashable>: View {
                 selection = value
                 open = false
             }
+            .ensembleTheme()
         }
         .accessibilityLabel(title)
         .accessibilityValue(current?.title ?? "")

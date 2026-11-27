@@ -173,6 +173,37 @@ struct ComposerTextView: NSViewRepresentable {
                            cursor: (string as NSString).length)
         }
 
+        /// Replaces the whole text and the attached files as one step: Undo takes both back, Redo brings both again.
+        func setText(_ string: String, files: [URL], previousFiles: [URL], setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
+            guard let textView else { return false }
+            guard let undo = textView.undoManager else {
+                guard setText(string) else { return false }
+                setFiles(files)
+                return true
+            }
+            // Typing just before stays its own step.
+            textView.breakUndoCoalescing()
+            undo.beginUndoGrouping()
+            let changed = setText(string)
+            if changed {
+                registerFiles(undoing: previousFiles, redoing: files, setFiles: setFiles, in: undo)
+                setFiles(files)
+            }
+            undo.endUndoGrouping()
+            return changed
+        }
+
+        /// Undo puts `undoing` back and registers the opposite step, which is what Redo then runs.
+        private func registerFiles(undoing: [URL], redoing: [URL], setFiles: @escaping @MainActor ([URL]) -> Void,
+                                   in undo: UndoManager) {
+            undo.registerUndo(withTarget: self) { coordinator in
+                MainActor.assumeIsolated {
+                    setFiles(undoing)
+                    coordinator.registerFiles(undoing: redoing, redoing: undoing, setFiles: setFiles, in: undo)
+                }
+            }
+        }
+
         // MARK: Dictation
 
         func connect(_ dictation: DictationController?) {
@@ -366,6 +397,12 @@ final class ComposerTextEditor {
     /// Replaces the whole text and puts the cursor at its end.
     func setText(_ text: String) -> Bool {
         coordinator?.setText(text) ?? false
+    }
+
+    /// Replaces the whole text and puts `files` in place through `setFiles`, as one step: Undo puts the text and
+    /// `previousFiles` back together (a recalled message takes its files away again), Redo brings both again.
+    func setText(_ text: String, files: [URL], previousFiles: [URL], setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        coordinator?.setText(text, files: files, previousFiles: previousFiles, setFiles: setFiles) ?? false
     }
 
     /// True while the message field has the keyboard. `keyWindow` is the window a key was pressed in: a key pressed

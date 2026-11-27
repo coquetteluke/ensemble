@@ -55,13 +55,16 @@ private struct PlanPaceHintModifier: ViewModifier {
     @State private var outcome: PlanPaceAdvice.Outcome?
 
     func body(content: Content) -> some View {
+        let now = snapshot?.now ?? readAt
+        let warns = PlanPaceAdvice.paceWarns(windowsNow, now: now)
         VStack(alignment: .leading, spacing: theme.z(8)) {
             content
             if let session, PlanEngines.plan(of: session, store: store) == plan {
-                if let outcome {
-                    PlanPaceResult(outcome: outcome)
-                } else if let advice = store.paceAdvice(for: session, windows: windowsNow, now: snapshot?.now ?? readAt) {
-                    PlanPaceOffer(advice: advice, sessionTitle: namesSession ? session.title : nil) {
+                let display = PlanPaceDisplay.of(advice: store.paceAdvice(for: session, windows: windowsNow, now: now),
+                                                 outcome: outcome, limitWarns: warns,
+                                                 nextModelName: store.modelName(store.effectiveModel(for: session)))
+                if display != .nothing {
+                    PlanPaceHintContent(display: display, sessionTitle: namesSession ? session.title : nil) { advice in
                         outcome = await store.usePaceAdvice(advice, for: session.id)
                     }
                 }
@@ -71,6 +74,8 @@ private struct PlanPaceHintModifier: ViewModifier {
             outcome = nil
             await watch()
         }
+        // Once no limit warns, what the button did is over: a later warning starts from a fresh offer.
+        .onChange(of: warns) { if !warns { outcome = nil } }
     }
 
     /// The plan's limits now. Which of them count for the session's model is the kit's call (`PlanPaceAdvice.advice`).
@@ -108,14 +113,39 @@ struct PlanPaceSlot: View {
     @Binding var outcome: PlanPaceAdvice.Outcome?
 
     var body: some View {
-        if let session = context.session, PlanEngines.plan(of: session, store: context.store) == plan {
-            if let outcome {
-                PlanPaceResult(outcome: outcome)
-            } else if let advice = context.store.paceAdvice(for: session, windows: windows, now: now) {
-                PlanPaceOffer(advice: advice, sessionTitle: context.namesSession ? session.title : nil) {
-                    outcome = await context.store.usePaceAdvice(advice, for: session.id)
+        let warns = PlanPaceAdvice.paceWarns(windows, now: now)
+        Group {
+            if let session = context.session, PlanEngines.plan(of: session, store: context.store) == plan {
+                let store = context.store
+                let display = PlanPaceDisplay.of(advice: store.paceAdvice(for: session, windows: windows, now: now),
+                                                 outcome: outcome, limitWarns: warns,
+                                                 nextModelName: store.modelName(store.effectiveModel(for: session)))
+                if display != .nothing {
+                    PlanPaceHintContent(display: display, sessionTitle: context.namesSession ? session.title : nil) { advice in
+                        outcome = await store.usePaceAdvice(advice, for: session.id)
+                    }
                 }
             }
+        }
+        // Once no limit warns, what the button did is over: a later warning starts from a fresh offer.
+        .onChange(of: warns) { if !warns { outcome = nil } }
+    }
+}
+
+/// The offer (with its failure line after a press that could not change the model) or the result.
+struct PlanPaceHintContent: View {
+    let display: PlanPaceDisplay
+    var sessionTitle: String?
+    let onUse: (PlanPaceAdvice) async -> Void
+
+    var body: some View {
+        switch display {
+        case .nothing:
+            EmptyView()
+        case .offer(let advice, let afterFailure):
+            PlanPaceOffer(advice: advice, sessionTitle: sessionTitle, afterFailure: afterFailure) { await onUse(advice) }
+        case .result(let name):
+            PlanPaceResult(outcome: .nextMessageUses(name))
         }
     }
 }
@@ -127,21 +157,28 @@ struct PlanPaceOffer: View {
     let advice: PlanPaceAdvice
     /// The session's title when the button has to name it (the Usage screen).
     var sessionTitle: String?
+    /// The last press could not change the model: a line says so and the button tries again.
+    var afterFailure = false
     let onUse: () async -> Void
     @Environment(\.theme) private var theme
     @State private var hovering = false
     @State private var busy = false
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: theme.z(10)) {
-                line(wraps: false)
-                Spacer(minLength: 0)
-                button(shrinks: false)
+        VStack(alignment: .leading, spacing: theme.z(4)) {
+            if afterFailure, !busy {
+                PlanPaceResult(outcome: .failed)
             }
-            VStack(alignment: .leading, spacing: theme.z(6)) {
-                line(wraps: true)
-                button(shrinks: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: theme.z(10)) {
+                    line(wraps: false)
+                    Spacer(minLength: 0)
+                    button(shrinks: false)
+                }
+                VStack(alignment: .leading, spacing: theme.z(6)) {
+                    line(wraps: true)
+                    button(shrinks: true)
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -160,6 +197,7 @@ struct PlanPaceOffer: View {
     }
 
     private var title: String {
+        if afterFailure { return "Try again" }
         guard let sessionTitle, !sessionTitle.isEmpty else { return "Use for next message" }
         return "Use for next message in \(Self.shortened(sessionTitle))"
     }
@@ -194,14 +232,15 @@ struct PlanPaceOffer: View {
         .disabled(busy)
         .opacity(busy ? 0.55 : 1)
         .onHover { hovering = $0 }
-        .help("\(advice.name) uses the plan more slowly. This session's next message runs on it.")
-        .accessibilityLabel(title)
+        .help(afterFailure ? "Make this session's next message use \(advice.name)"
+                           : "\(advice.name) uses the plan more slowly. This session's next message runs on it.")
+        .accessibilityLabel(afterFailure ? "Try again to use \(advice.name) for the next message" : title)
         .accessibilityHint("\(advice.name) uses the plan more slowly.")
     }
 }
 
 /// Every state of the pace hint for snapshots: the offer with room (the Usage screen, naming the session), the offer in
-/// the usage popover's width, and what replaces it once the button was pressed.
+/// the usage popover's width, the result once the button worked, and the offer again after a press that failed.
 struct PlanPaceHintSamples: View {
     @Environment(\.theme) private var theme
     private let advice = PlanPaceAdvice(model: ModelRef(providerID: "claude-code", id: "sonnet"), name: "Sonnet 5.5")
@@ -229,8 +268,11 @@ struct PlanPaceHintSamples: View {
             sample("After the button") {
                 PlanPaceResult(outcome: .nextMessageUses("Sonnet 5.5"))
             }
-            sample("When the model could not be changed") {
-                PlanPaceResult(outcome: .failed)
+            sample("When the model could not be changed: the offer stays, to try again") {
+                PlanPaceOffer(advice: advice, afterFailure: true) {}
+            }
+            sample("The same in the usage popover") {
+                popoverWidth { PlanPaceOffer(advice: advice, afterFailure: true) {} }
             }
         }
         .padding(theme.z(16))

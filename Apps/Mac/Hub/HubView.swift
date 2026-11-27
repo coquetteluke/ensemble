@@ -273,7 +273,9 @@ struct HubView: View {
             .padding(.vertical, -theme.z(3))
             .foregroundStyle(theme.textSecondary)
             .help(oldExpanded ? "Hide old sessions" : "Show old sessions")
+            .accessibilityLabel("Old sessions, \(count)")
             .accessibilityValue(oldExpanded ? "Shown" : "Hidden")
+            .accessibilityHint(oldExpanded ? "Hides them" : "Shows them")
             Spacer(minLength: theme.z(8))
             if oldExpanded {
                 Toggle("Show archived", isOn: Binding(get: { showArchived }, set: { showArchivedStored = $0 }))
@@ -358,6 +360,26 @@ struct HubSnapshotOptions {
 
 extension EnvironmentValues {
     @Entry var hubSnapshotOptions: HubSnapshotOptions? = nil
+}
+
+/// The x at the end of the hub's filter field: empties the text. It darkens under the pointer.
+private struct HubClearTextButton: View {
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill")
+                .font(theme.font(size: 11.5))
+                .foregroundStyle(hovering ? theme.textSecondary : theme.textTertiary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Clear search text")
+        .accessibilityLabel("Clear search text")
+    }
 }
 
 /// Section title with its count.
@@ -502,16 +524,7 @@ private struct HubTriageBar: View {
                             }
                     }
                     if !filter.query.isEmpty {
-                        Button {
-                            filter.query = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(theme.font(size: 11.5))
-                                .foregroundStyle(theme.textTertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Clear search text")
-                        .accessibilityLabel("Clear search text")
+                        HubClearTextButton { filter.query = "" }
                     }
                 }
                 .padding(.horizontal, theme.z(10))
