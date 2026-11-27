@@ -616,7 +616,8 @@ final class WindowState {
     /// the focused pane, like Command-1 to 9.
     func openNeighbourSession(_ step: Int, store: SessionStore) {
         let center = AttentionCenter.shared
-        let visible = center.sidebarOrder(store: store).map(\.id)
+        // This window's own sidebar: its folds and its search.
+        let visible = center.sidebarOrder(store: store, window: self).map(\.id)
         let all = center.sessionOrder(store: store).map(\.id)
         guard let next = SessionCycling.neighbour(of: store.selectedSessionID, visible: visible, all: all, step: step) else { return }
         open(next, store: store)
