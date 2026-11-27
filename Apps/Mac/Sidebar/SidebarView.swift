@@ -366,60 +366,16 @@ struct SidebarView: View {
                     window.open(session.id, store: store)
                 }
             }
-            .contextMenu { rowMenu(session, entry: entry) }
+            .modifier(SessionRowMenu(store: store, window: window, session: session, pinned: entry.pinned,
+                                     attention: attention,
+                                     onRename: {
+                                         renameText = session.title
+                                         renaming = session
+                                     },
+                                     onDelete: { deleting = session }))
             // Drag onto the conversation to open it beside what is on screen (split view).
             .onDrag { SessionDrag.provider(for: session.id) }
         }
-    }
-
-    @ViewBuilder
-    private func rowMenu(_ session: SessionModel, entry: SidebarEntry) -> some View {
-        let id = session.id
-        Button(window.split.contains(sessionID: id) ? "Show in Split" : "Open in Split") { window.openBeside(id, store: store) }
-            .disabled(!window.canOpenBeside(id, store: store))
-        Divider()
-        Button(entry.pinned ? "Unpin" : "Pin") { attention.setPinned(id, !entry.pinned) }
-        Button("Rename") {
-            renameText = session.title
-            renaming = session
-        }
-        Divider()
-        if attention.marks.isUnread(id) {
-            Button("Mark as read") { attention.setUnread(id, false) }
-        } else {
-            Button("Mark as unread") { attention.setUnread(id, true) }
-        }
-        if attention.marks.isCompleted(id) {
-            Button("Mark as not completed") { attention.setCompleted(id, false) }
-        } else {
-            Button("Mark as completed") { attention.setCompleted(id, true) }
-        }
-        Divider()
-        Button("Copy as Markdown") {
-            let id = session.id
-            Task {
-                if !session.transcriptLoaded { await store.loadSession(id) }
-                guard let current = store.session(id) else { return }
-                let markdown = TranscriptExport.markdown(
-                    title: current.title,
-                    directory: current.directory,
-                    modelName: store.modelName(current.info.model),
-                    items: current.items,
-                    agents: store.agents,
-                    attachments: current.attachments
-                )
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(markdown, forType: .string)
-            }
-        }
-        Button("Reveal in Finder") {
-            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: session.directory)
-        }
-        Divider()
-        Button("Archive") { Task { await store.archive(id) } }
-        Button("Delete", role: .destructive) { deleting = session }
-        Divider()
-        PowerMenuItems(holder: .session(id))
     }
 
     // MARK: Footer
