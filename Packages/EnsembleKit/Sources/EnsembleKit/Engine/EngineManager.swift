@@ -10,7 +10,8 @@ import Darwin
 ///
 /// The service is shared with the user's other tools: the manager never stops it. It only runs
 /// `opencode service start` when the service is missing or its process is gone, and `opencode service restart`
-/// when the process is alive but stops answering.
+/// when the process is alive but stops answering, or when the person asks for it (`restartService()`) because the
+/// service is older than Ensemble can use.
 ///
 /// On iOS there is no local engine; `start()` reports `.failed`.
 @MainActor
@@ -118,7 +119,8 @@ public final class EngineManager {
 
     /// Restarts the background service so it runs the `opencode` that is on disk now, then checks it. For after an
     /// update: a service started by the old version keeps running the old version until it is restarted. Only ever
-    /// called because the person pressed a button, since a restart ends the turns running in the service.
+    /// called because the person pressed a button, since a restart ends the turns running in the service. A service
+    /// that already runs a version Ensemble can use is not restarted, so asking twice restarts once.
     @discardableResult
     public func restartService() async -> Bool {
         #if os(macOS)
@@ -164,11 +166,16 @@ public final class EngineManager {
             return false
         }
 
-        // Already running? (Not asked when a restart was requested: the running one is the one to replace.)
-        if !restart, let running = await connectToRunningService() {
-            unhealthyChecks = 0
-            publish(running)
-            return true
+        // Already running? A restart that was asked for replaces a service that is too old (or, below, one that does
+        // not answer). A service Ensemble can use is left running, so pressing the button twice, or a check that got
+        // there first, never takes a working service down.
+        if let running = await connectToRunningService() {
+            let serviceTooOld = if case .tooOld = running { true } else { false }
+            if !(restart && serviceTooOld) {
+                unhealthyChecks = 0
+                publish(running)
+                return true
+            }
         }
 
         if case .running = status { publish(.starting) }
