@@ -22,7 +22,13 @@ Real responses from the OpenCode 2.3.0 background service, captured on 2026-11-1
 - `local/ollama-tags-cloud.json`: **not a capture.** Two cloud entries written from Ollama's documentation (`remote_model`
   and `remote_host` are the field names OpenCode 2.3.0 decodes), next to one captured local entry.
 - `local/lmstudio-v1-models.json`, `local/lmstudio-v0-models.json`: **not captures.** `GET /api/v1/models` and
-  `GET /api/v0/models` in the shape of LM Studio's documentation and of the fields OpenCode 2.3.0 decodes. Replace them
-  with real answers the first time LM Studio's server runs.
+  `GET /api/v0/models` in the shape of LM Studio's documentation and of the fields OpenCode 2.3.0 decodes, with chat
+  models that can and cannot call tools. Kept next to the captures below, which have no chat model; every field the
+  captures have is spelled the same here.
+- `local/lmstudio-captured-v1-models.json`, `lmstudio-captured-v0-models.json`, `lmstudio-captured-openai-models.json`:
+  LM Studio's own answers to `GET /api/v1/models`, `/api/v0/models` and `/v1/models`, captured on 2026-11-27 from a Mac
+  whose LM Studio had only its bundled embedding model. `lmstudio-captured-unknown-endpoint.json` is what it answers
+  for a path it does not have (`GET /api/tags`): status 200 with an `error` object, not a 404. Its answers carry no
+  `Server` header (`X-Powered-By: Express`).
 - `events.sse`: the raw `GET /api/event` stream for the same runs (heartbeats included), plus the permission ask and
   reply from the Ask mode session and `filesystem.changed` / `mcp.status.changed` events

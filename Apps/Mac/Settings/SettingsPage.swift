@@ -17,6 +17,8 @@ struct SettingsPage: View {
     var customizationsModel: CustomizationsModel?
     /// The memory Local models compares model sizes with. Nil is this Mac's; snapshots pass a fixed amount.
     var localModelsMemory: UInt64?
+    /// What Local models' form that adds a server starts with, as address and name. Snapshots fill it in.
+    var localModelsAddForm: (address: String, name: String) = ("", "")
 
     @AppStorage(CustomizationsFocus.tabKey) private var tab = SettingsSection.general.rawValue
     @Environment(\.theme) private var theme
@@ -130,7 +132,8 @@ struct SettingsPage: View {
                                 .padding(.trailing, theme.z(SettingsPage.contentInset))
                         }
                     }
-                    LocalModelsSettingsView(store: store, physicalMemory: localModelsMemory ?? ProcessInfo.processInfo.physicalMemory)
+                    LocalModelsSettingsView(store: store, physicalMemory: localModelsMemory ?? ProcessInfo.processInfo.physicalMemory,
+                                            addAddress: localModelsAddForm.address, addName: localModelsAddForm.name)
                         .settingsControls()
                         .foregroundStyle(theme.textPrimary)
                         .padding(.horizontal, theme.z(SettingsPage.contentInset))

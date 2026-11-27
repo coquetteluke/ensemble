@@ -58,9 +58,9 @@ public final class LocalModelsCenter {
     public private(set) var configEntries: [String: Set<String>]?
 
     /// The key of the form that adds a server, in `notices` and `working`.
-    public static let addKey = "add-server"
+    nonisolated public static let addKey = "add-server"
     /// The context of the copy `makeLongerContextCopy` asks Ollama for.
-    public static let copyContext = 32768
+    nonisolated public static let copyContext = 32768
 
     /// The engine's model list, to notice when it and a runtime disagree. Set by `SessionStore.watchLocalModels`.
     @ObservationIgnored public var engineModels: @MainActor () -> [ModelInfo] = { [] }
@@ -129,13 +129,18 @@ public final class LocalModelsCenter {
     /// A center that shows `statuses` and touches nothing: looking again finds the same, starting starts nothing, and
     /// the buttons that would write or send something say that this copy does not. For previews and snapshots.
     public static func fixed(_ statuses: [LocalServerStatus], notices: [String: LocalNotice] = [:],
-                             configEntries: [String: Set<String>]? = nil) -> LocalModelsCenter {
+                             configEntries: [String: Set<String>]? = nil, toolTests: [SavedToolTest] = [],
+                             working: Set<String> = []) -> LocalModelsCenter {
         let runtimes = FixedLocalRuntimes(statuses)
-        let center = LocalModelsCenter(servers: statuses.map(\.server), probe: runtimes, launcher: runtimes, requests: runtimes)
+        let store = LocalServerStore()
+        for test in toolTests { store.setToolTest(test) }
+        let center = LocalModelsCenter(servers: statuses.map(\.server), probe: runtimes, launcher: runtimes, requests: runtimes,
+                                       serverStore: store)
         center.statuses = statuses
         center.lastChecked = Date()
         center.notices = notices
         center.configEntries = configEntries
+        center.working = working
         return center
     }
 
@@ -518,6 +523,14 @@ public final class LocalModelsCenter {
         return LocalRuntime.isRegisteredByEnsemble(providerID: serverID)
     }
 
+    /// True when OpenCode's config has an entry for the server `serverID` that Ensemble wrote (read from the file, else
+    /// from the engine's list, which only has such a provider from the config).
+    public func hasEngineEntry(_ serverID: String, engineModels: [ModelInfo]) -> Bool {
+        guard let status = status(for: serverID) else { return false }
+        if case .listed = registration(of: status, engineModels: engineModels.filter { $0.ref.providerID == serverID }) { return true }
+        return false
+    }
+
     /// True when the server `serverID` was added by the user, and the models in its entry in OpenCode's config are not
     /// the chat models it serves now. Only known while the server runs.
     public func entryIsOutOfDate(_ serverID: String, engineModels: [ModelInfo]) -> Bool {
@@ -590,7 +603,7 @@ public final class LocalModelsCenter {
         let count = status(for: id)?.models.filter(\.isChatModel).count ?? 0
         let models = count == 1 ? "1 model" : "\(count) models"
         notices[key] = written ? .done("Added \(server.name) (\(runtime.name), \(models)) to OpenCode's config.")
-            : .done("Added \(server.name) (\(runtime.name), \(models)) to this page. OpenCode's config was not changed: see below.")
+            : .done("Added \(server.name) (\(runtime.name), \(models)) to this page. OpenCode's config was not changed: the entry to paste is under \(server.name).")
         return id
     }
 
@@ -626,12 +639,16 @@ public final class LocalModelsCenter {
     public func removeServer(_ serverID: String) {
         guard let server = servers.first(where: { $0.id == serverID }), server.origin == .added else { return }
         var leftInFile: String?
+        var removedEntry = false
         if let providerConfig {
             do {
-                try providerConfig.remove(id: serverID)
+                removedEntry = try providerConfig.remove(id: serverID)
                 configEntries?[serverID] = nil
             } catch let problem as OpenCodeProviderConfig.Problem {
-                leftInFile = "Ensemble forgot \(server.name), and could not change OpenCode's config: \(problem.sentence) Remove the \"\(serverID)\" entry under \"providers\" in \(OpenCodeProviderConfig.shownPath(providerConfig.fileURL)) yourself."
+                // The file to edit by hand is the one OpenCode reads with comments, when that is the reason.
+                var file = providerConfig.fileURL
+                if case .commentedFileInUse(let commented) = problem { file = commented }
+                leftInFile = "Ensemble forgot \(server.name) and could not change OpenCode's config. If it has an entry, remove \"\(serverID)\" under \"providers\" in \(OpenCodeProviderConfig.shownPath(file)) yourself."
             } catch {
                 leftInFile = error.localizedDescription
             }
@@ -640,7 +657,8 @@ public final class LocalModelsCenter {
         takeAddedServers()
         statuses.removeAll { $0.id == serverID }
         notices[serverID] = nil
-        notices[Self.addKey] = leftInFile.map { LocalNotice.problem($0) } ?? .done("Removed \(server.name) and its entry in OpenCode's config.")
+        notices[Self.addKey] = leftInFile.map { LocalNotice.problem($0) }
+            ?? .done(removedEntry ? "Removed \(server.name) and its entry in OpenCode's config." : "Removed \(server.name) from this page.")
         onChange()
         scheduleEngineReload()
     }
@@ -715,7 +733,7 @@ public final class LocalModelsCenter {
 
     /// The name of the copy `makeLongerContextCopy` makes of an Ollama model: `qwen2.5-coder:7b` gives
     /// `qwen2.5-coder:7b-32k`, `llama3.1:latest` gives `llama3.1:32k`.
-    public static func copyName(for modelID: String, context: Int = copyContext) -> String {
+    nonisolated public static func copyName(for modelID: String, context: Int = copyContext) -> String {
         let label = LocalModelText.tokens(context)
         guard let colon = modelID.lastIndex(of: ":") else { return "\(modelID):\(label)" }
         let tag = modelID[modelID.index(after: colon)...]

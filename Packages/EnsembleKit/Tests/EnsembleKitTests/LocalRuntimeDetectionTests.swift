@@ -323,6 +323,73 @@ final class FailingURLProtocol: URLProtocol, @unchecked Sendable {
         #expect(await web.probe.identify(root: publicRoot, id: "ensemble-public").answer == .addressNotAllowed)
     }
 
+    // MARK: LM Studio as it really answers
+
+    /// LM Studio 2026-11-27, captured with only its bundled embedding model (`Fixtures/local/lmstudio-captured-*`).
+    enum CapturedLMStudio {
+        static let current = (try? Fixtures.text("local/lmstudio-captured-v1-models.json")) ?? ""
+        static let older = (try? Fixtures.text("local/lmstudio-captured-v0-models.json")) ?? ""
+        static let openAI = (try? Fixtures.text("local/lmstudio-captured-openai-models.json")) ?? ""
+        /// What it answers for any path it does not have: 200 and an error object.
+        static let unknown = (try? Fixtures.text("local/lmstudio-captured-unknown-endpoint.json")) ?? ""
+
+        static func server(withCurrentList: Bool = true) -> StubURLProtocol.Handler {
+            { request in
+                switch request.url.path {
+                case "/api/v1/models" where withCurrentList: (200, current)
+                case "/api/v0/models": (200, older)
+                case "/v1/models": (200, openAI)
+                default: (200, unknown.replacingOccurrences(of: "/api/tags", with: request.url.path))
+                }
+            }
+        }
+    }
+
+    @Test func readsLMStudiosCapturedAnswers() async throws {
+        #expect(CapturedLMStudio.current.contains("\"key\": \"text-embedding-nomic-embed-text-v1.5\""))
+        let stub = StubbedHost(CapturedLMStudio.server())
+        let models = try #require(await stub.probe.answer(from: stub.server(.lmStudio)).models)
+        let embedding = try #require(models.first)
+        #expect(models.count == 1)
+        #expect(embedding.modelID == "text-embedding-nomic-embed-text-v1.5")
+        #expect(embedding.name == "Nomic Embed Text v1.5")
+        #expect(embedding.sizeBytes == 84_106_624)
+        #expect(embedding.quantization == "Q4_K_M")
+        #expect(embedding.format == "gguf")
+        #expect(embedding.trainedContext == 2048)
+        #expect(embedding.parameterSize == nil)
+        #expect(!embedding.loaded && embedding.runningContext == nil)
+        // Not a chat model, so sessions cannot use it; the list says nothing about its tools or pictures.
+        #expect(!embedding.isChatModel)
+        #expect(embedding.tools == .unknown && embedding.vision == .unknown)
+        // Only the current list was needed.
+        #expect(stub.asked == ["GET /api/v1/models"])
+
+        // The older list, on a version without the current one, says the same of it.
+        let older = StubbedHost(CapturedLMStudio.server(withCurrentList: false))
+        let fromOlder = try #require(await older.probe.answer(from: older.server(.lmStudio)).models)
+        #expect(fromOlder.map(\.modelID) == ["text-embedding-nomic-embed-text-v1.5"])
+        #expect(fromOlder.map(\.isChatModel) == [false])
+        #expect(fromOlder.map(\.trainedContext) == [2048])
+    }
+
+    @Test func lmStudiosAnswerToPathsItDoesNotHaveFoolsNoOtherRuntime() async {
+        // LM Studio answers every path it does not have with 200 and an error object, so only the shape tells.
+        let stub = StubbedHost(CapturedLMStudio.server(withCurrentList: false))
+        for runtime in [LocalRuntime.ollama, .llamaCpp, .koboldCpp, .vllm, .textGenWebUI] {
+            let answer = await stub.probe.answer(from: stub.server(runtime, port: 1234))
+            guard case .otherProgram(nil) = answer else {
+                Issue.record("\(runtime.name) was found on LM Studio's port: \(answer)")
+                continue
+            }
+        }
+        // Typed in by hand, it is LM Studio.
+        let typed = StubbedHost(domain: "local", CapturedLMStudio.server())
+        let (runtime, answer) = await typed.probe.identify(root: typed.root(1234), id: "ensemble-studio")
+        #expect(runtime == .lmStudio)
+        #expect(answer.models?.map(\.serverID) == ["ensemble-studio"])
+    }
+
     // MARK: Where they are looked for
 
     @Test func otherRuntimesAreLookedForOnTheirOwnAddressesWithTheGenericOneLast() {

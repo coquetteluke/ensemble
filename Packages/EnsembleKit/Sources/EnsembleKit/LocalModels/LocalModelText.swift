@@ -104,10 +104,13 @@ public enum LocalModelText {
         return "Takes \(size(sizeBytes)) of this Mac's \(memory(physicalMemory)) of memory. Other apps may slow down while it is loaded."
     }
 
-    /// Settings: why a model is greyed out, as a sentence. Nil for a model a session can use.
-    public static func problemSentence(_ problem: LocalModelProblem?, runtime: String) -> String? {
+    /// Settings: why a model is greyed out, as a sentence. Nil for a model a session can use. `remembered` is true for a
+    /// model only the engine lists: it keeps a stopped runtime's last list, so the model may be gone.
+    public static func problemSentence(_ problem: LocalModelProblem?, runtime: String, remembered: Bool = false) -> String? {
         switch problem {
         case nil: nil
+        case .runtimeNotRunning where remembered:
+            "The engine remembers it from when \(runtime) last ran. Start \(runtime) to see whether it still has it."
         case .noToolCalling: "Sessions and rooms cannot use it: agents need tool calling."
         case .notAChatModel: "Not a chat model, so sessions cannot use it."
         case .notListedByEngine: "Not listed by the engine yet. It looks for new models every 30 seconds."
@@ -133,7 +136,8 @@ public enum LocalModelText {
         case .running(let version):
             version.map { "Running, version \($0)" } ?? "Running"
         case .notRunning:
-            status.server.isOnThisMac ? "Installed, not running" : "Not answering"
+            // Only a runtime Ensemble knows on this Mac can be checked for being installed.
+            status.server.isOnThisMac && status.server.origin != .added ? "Installed, not running" : "Not answering"
         case .notInstalled:
             "Not installed"
         case .otherProgram(let name):
@@ -166,5 +170,69 @@ public enum LocalModelText {
     /// The example command `noModelsSentence` ends with, for runtimes that take one.
     public static func noModelsCommand(_ runtime: LocalRuntime) -> String? {
         runtime.listing == .ollama ? "ollama pull qwen2.5-coder:7b" : nil
+    }
+
+    // MARK: Servers in OpenCode's config
+
+    /// Where Ensemble writes servers when the center does not say: OpenCode's global config file.
+    public static let defaultConfigPath = "~/.config/opencode/opencode.json"
+
+    /// Help for the button that adds a found runtime to OpenCode's config.
+    public static func addHelp(configPath: String?) -> String {
+        "Adds an entry for this server to OpenCode's config file, \(configPath ?? defaultConfigPath), so sessions can use its models."
+    }
+
+    /// Help for the button that writes an added server's entry again.
+    public static func updateHelp(configPath: String?) -> String {
+        "Writes this server's entry in OpenCode's config file, \(configPath ?? defaultConfigPath), again with the models it serves now."
+    }
+
+    /// Help for the button that removes an added server.
+    public static func removeHelp(configPath: String?) -> String {
+        "Forgets this server and removes its entry from OpenCode's config file, \(configPath ?? defaultConfigPath)."
+    }
+
+    /// Help for the button of the form that adds a server by its address.
+    public static func addServerHelp(configPath: String?) -> String {
+        "Asks the server for its models, then adds an entry for it to OpenCode's config file, \(configPath ?? defaultConfigPath)."
+    }
+
+    /// The line under a runtime found on its usual port that OpenCode does not know yet.
+    public static let foundSentence = "Found on its usual port. OpenCode uses its models once it is in OpenCode's config."
+
+    /// The line under an added server whose entry no longer lists what it serves.
+    public static func outOfDateSentence(_ server: LocalServer) -> String {
+        "The entry in OpenCode's config does not list the models \(server.name) serves now."
+    }
+
+    /// Settings: a model whose server does not say its context, on a server Ensemble writes into OpenCode's config.
+    public static var unknownContextSentence: String {
+        "The server does not say its context, so OpenCode is told \(tokens(ProviderEntry.unknownContext)). If it runs with less, turns fail or lose text."
+    }
+
+    /// The footer of the form that adds a server.
+    public static let addServerFooter = "A server on this Mac, a private network or Tailscale that lists its models at /v1/models. Servers that ask for a key cannot be added yet."
+
+    /// Which other runtimes are looked for, for the same footer.
+    public static let lookedForSentence = "Ensemble also looks for llama.cpp, MLX, LocalAI, Jan, KoboldCpp, text-generation-webui, GPT4All and vLLM on their usual ports, and shows one here while it runs."
+
+    // MARK: Asking a model
+
+    /// Help for "Test tool calling".
+    public static func toolTestHelp(_ server: LocalServer) -> String {
+        "Sends one short request with a test tool straight to \(server.name), which loads the model. The answer is kept."
+    }
+
+    /// What a kept tool calling test found, in a line.
+    public static func toolTestLine(_ test: SavedToolTest) -> String {
+        "Tested: \(test.detail)"
+    }
+
+    /// The label of the button that asks Ollama for a copy with a larger context.
+    public static var copyButton: String { "Make a copy with a \(tokens(LocalModelsCenter.copyContext)) context" }
+
+    /// Help for that button.
+    public static func copyHelp(_ model: LocalModel) -> String {
+        "Asks Ollama to make \(LocalModelsCenter.copyName(for: model.modelID)) from the same weights with a \(tokens(LocalModelsCenter.copyContext)) context. Nothing is downloaded."
     }
 }

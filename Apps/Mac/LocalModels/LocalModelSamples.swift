@@ -59,4 +59,55 @@ enum LocalModelSamples {
     static func center(_ statuses: [LocalServerStatus] = statuses) -> LocalModelsCenter {
         .fixed(statuses)
     }
+
+    // MARK: Beyond Ollama and LM Studio
+
+    /// llama.cpp's server found on its usual port, serving one model it does not say can call tools. OpenCode does
+    /// not know it yet.
+    static var llamaCppFound: LocalServerStatus {
+        LocalServerStatus(server: .detected(.llamaCpp), state: .running(version: "b6100"), models: [llamaFile])
+    }
+
+    static let llamaFile = LocalModel(serverID: "ensemble-llamacpp", modelID: "../models/Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf",
+                                      name: "Qwen2.5-Coder-14B-Instruct-Q4_K_M", parameterSize: "14.8B", format: "gguf",
+                                      sizeBytes: 8_988_110_976, trainedContext: 32768, runningContext: 16384, loaded: true)
+
+    /// A server the user added by its address: MLX on another Mac, two models. One was tested and calls tools, one
+    /// was not tested, and one is new since its entry in OpenCode's config was written.
+    static var macMini: LocalServerStatus {
+        let server = LocalServer(.custom, root: URL(string: "http://192.168.1.30:8080")!, id: "ensemble-mac-mini", name: "Mac mini",
+                                 origin: .added)
+        return LocalServerStatus(server: server, state: .running(version: nil), models: [
+            LocalModel(serverID: server.id, modelID: "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit", tools: .yes),
+            LocalModel(serverID: server.id, modelID: "mlx-community/Llama-3.2-3B-Instruct-4bit"),
+            LocalModel(serverID: server.id, modelID: "mlx-community/Mistral-Small-3.1-24B-Instruct-4bit"),
+        ])
+    }
+
+    /// What OpenCode's config holds for `macMini`: the first two models.
+    static let macMiniEntry: [String: Set<String>] = ["ensemble-mac-mini": ["mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
+                                                                              "mlx-community/Llama-3.2-3B-Instruct-4bit"]]
+
+    /// The test that found `macMini`'s first model calls tools.
+    static let macMiniTest = SavedToolTest(serverID: "ensemble-mac-mini", modelID: "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
+                                           result: .yes, detail: "Called the test tool, so agents can use it.",
+                                           checked: Date(timeIntervalSince1970: 1_795_000_000))
+
+    /// An added server on the network that does not answer.
+    static var studioAway: LocalServerStatus {
+        LocalServerStatus(server: LocalServer(.lmStudio, root: URL(string: "http://studio.local:1234")!, id: "ensemble-studio",
+                                              name: "Studio", origin: .added),
+                          state: .notRunning)
+    }
+
+    /// The engine's list for `macMini`'s entry.
+    static var macMiniEngineModels: [ModelInfo] {
+        macMini.models.prefix(2).map { ModelInfo(ref: $0.ref, name: $0.modelID, providerName: "Mac mini", contextLimit: 32768, supportsTools: true) }
+    }
+
+    /// The entry OpenCode's config would get for `macMini`, as the page offers it to paste.
+    static var macMiniSnippet: String {
+        OpenCodeProviderConfig(fileURL: URL(fileURLWithPath: "/nonexistent/opencode.json"))
+            .snippet(for: ProviderEntry(server: macMini.server, models: Array(macMini.models.prefix(1))))
+    }
 }

@@ -1,13 +1,17 @@
 import SwiftUI
 import AppKit
 import ImageIO
+import Synchronization
 import UniformTypeIdentifiers
 import EnsembleKit
 
 /// Snapshots of Settings > Local models, dark and light at the requested zoom: nothing installed; Ollama running with
-/// three models (one without tool calling, one with a small context) and LM Studio installed but not running; and a
-/// model that nearly fills a 16 GB Mac while LM Studio's models are not listed by the engine yet. Then the Escape
-/// checks for text fields in Settings. Sample data only: no runtime is asked or started. Called from
+/// three models (one without tool calling, one with a small context) and LM Studio installed but not running; a
+/// model that nearly fills a 16 GB Mac while LM Studio's models are not listed by the engine yet; llama.cpp found on
+/// its usual port and not yet in OpenCode's config; servers added by hand (tested and untested models, an entry that
+/// no longer lists every model, one that does not answer, a server that asks for a key); the entry to paste when
+/// OpenCode's config has comments; and Ollama's copy with a 32k context. Then the Escape checks for text fields in
+/// Settings. Sample data only: no runtime is asked, started or changed, and no config is written. Called from
 /// `SnapshotRenderer.run`.
 @MainActor
 enum LocalModelsSnapshots {
@@ -21,20 +25,26 @@ enum LocalModelsSnapshots {
         // A fixed name: the page's chosen section is kept here, never in the app's own settings.
         let defaults = UserDefaults(suiteName: "ensemble-local-models-snapshots") ?? .standard
         defaults.set(SettingsSection.localModels.rawValue, forKey: CustomizationsFocus.tabKey)
-        let cases: [(name: String, statuses: [LocalServerStatus], engine: [ModelInfo], height: CGFloat)] = [
-            ("nothing-installed", LocalModelSamples.nothingInstalled, [], 760),
-            ("running", LocalModelSamples.statuses, LocalModelSamples.engineModels, 760),
-            ("big-model", bigModelStatuses, [LocalModelSamples.engineModels[0], LocalModelSamples.mistralInfo], 760),
+        let cases: [(name: String, center: LocalModelsCenter, engine: [ModelInfo], form: (address: String, name: String), height: CGFloat)] = [
+            ("nothing-installed", LocalModelSamples.center(LocalModelSamples.nothingInstalled), [], ("", ""), 940),
+            ("running", LocalModelSamples.center(), LocalModelSamples.engineModels, ("", ""), 1060),
+            ("big-model", LocalModelSamples.center(bigModelStatuses), [LocalModelSamples.engineModels[0], LocalModelSamples.mistralInfo],
+             ("", ""), 960),
+            ("found", foundCenter, LocalModelSamples.engineModels, ("", ""), 1240),
+            ("added", addedCenter, [LocalModelSamples.engineModels[0]] + LocalModelSamples.macMiniEngineModels,
+             ("http://10.0.0.8:1337", "Jan on the desk"), 1300),
+            ("config-problem", configProblemCenter, [], ("", ""), 1360),
+            ("ollama-copy", ollamaCopyCenter, [0, 2, 3].map { LocalModelSamples.engineModels[$0] }, ("", ""), 1000),
         ]
         for item in cases {
             var seed = PreviewData.seed()
             seed.models += item.engine
             let store = SessionStore(engine: PreviewEngine(seed: seed))
             store.seed(seed)
-            store.watchLocalModels(LocalModelSamples.center(item.statuses))
+            store.watchLocalModels(item.center)
             for scheme in [ColorScheme.dark, .light] {
                 let tone = scheme == .dark ? "dark" : "light"
-                let page = SettingsPage(store: store, onClose: {}, localModelsMemory: sixteenGB)
+                let page = SettingsPage(store: store, onClose: {}, localModelsMemory: sixteenGB, localModelsAddForm: item.form)
                     .defaultAppStorage(defaults)
                 let url = directory.appendingPathComponent("local-models-\(item.name)-\(tone)\(suffix).png")
                 if let path = capture(page, size: CGSize(width: 1100, height: item.height), zoom: zoom, scheme: scheme, to: url) {
@@ -47,7 +57,85 @@ enum LocalModelsSnapshots {
         for path in written { print(path) }
         checkEscapeRule()
         checkEscapeOnPage()
+        if ProcessInfo.processInfo.environment["ENSEMBLE_CHECK_TRANSPORT_SECURITY"] == "1" { checkTransportSecurity() }
         return written
+    }
+
+    // MARK: App Transport Security
+
+    /// Which kinds of local address macOS lets this app ask over plain HTTP, with the app's own Info.plist: a server
+    /// on a name may be refused before anything is sent (`URLError.appTransportSecurityRequiresSecureConnection`),
+    /// which the probe reports as its own state. Only with `ENSEMBLE_CHECK_TRANSPORT_SECURITY=1`, because a name that
+    /// is not refused is then looked up (made-up names on port 9, nothing listens).
+    private static func checkTransportSecurity() {
+        let hosts = ["127.0.0.1", "localhost", "ensemble-check", "ensemble-check.local", "ensemble-check.localhost",
+                     "ensemble-check.home.arpa", "ensemble-check.internal", "ensemble-check.tail0000.ts.net"]
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 3
+        configuration.timeoutIntervalForResource = 3
+        configuration.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        var results: [String] = []
+        for host in hosts {
+            guard let url = URL(string: "http://\(host):9/v1/models") else { continue }
+            let answer = TransportAnswer()
+            session.dataTask(with: url) { _, _, error in
+                answer.finish((error as? URLError)?.code.rawValue)
+            }.resume()
+            let deadline = Date().addingTimeInterval(5)
+            while !answer.isDone, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            let code = answer.code
+            let blocked = code == URLError.appTransportSecurityRequiresSecureConnection.rawValue
+            results.append("\(host) blocked \(blocked) (error \(code.map(String.init) ?? "none"))")
+        }
+        print("Transport security check: " + results.joined(separator: ", "))
+    }
+
+    /// Ollama running, LM Studio stopped with the model the engine still remembers, and llama.cpp's server found on
+    /// its usual port, which OpenCode does not know yet.
+    private static var foundCenter: LocalModelsCenter {
+        .fixed([LocalModelSamples.ollamaRunning, LocalModelSamples.lmStudioStopped, LocalModelSamples.llamaCppFound], configEntries: [:])
+    }
+
+    /// Ollama running with the coder model, LM Studio not installed, a server added by hand on another Mac (one model
+    /// tested, one not, one newer than its entry in OpenCode's config), an added server that does not answer, and the
+    /// form after a server that asks for a key.
+    private static var addedCenter: LocalModelsCenter {
+        let ollama = LocalServerStatus(server: LocalServer(.ollama), state: .running(version: "0.40.17"), models: [LocalModelSamples.coder],
+                                       defaultContext: 32768)
+        return .fixed([ollama, LocalServerStatus(server: LocalServer(.lmStudio), state: .notInstalled), LocalModelSamples.macMini,
+                       LocalModelSamples.studioAway],
+                      notices: [LocalModelsCenter.addKey: .problem("10.0.0.8:1337 asks for a key. Ensemble cannot send keys to local servers yet, so it was not added.")],
+                      configEntries: LocalModelSamples.macMiniEntry, toolTests: [LocalModelSamples.macMiniTest])
+    }
+
+    /// A server added while OpenCode's config has comments: the entry to paste, and the form's own line.
+    private static var configProblemCenter: LocalModelsCenter {
+        var mini = LocalModelSamples.macMini
+        mini.models = Array(mini.models.prefix(1))
+        let file = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/opencode/opencode.jsonc")
+        let problem = OpenCodeProviderConfig.Problem.commentedFileInUse(file)
+        return .fixed([LocalServerStatus(server: LocalServer(.ollama), state: .notInstalled),
+                       LocalServerStatus(server: LocalServer(.lmStudio), state: .notInstalled), mini],
+                      notices: [mini.id: .problem(problem.sentence, snippet: LocalModelSamples.macMiniSnippet),
+                                LocalModelsCenter.addKey: .done("Added Mac mini (OpenAI-compatible server, 1 model) to this page. OpenCode's config was not changed: the entry to paste is under Mac mini.")])
+    }
+
+    /// Ollama at its 8k setting: the coder model is offered a copy with a 32k context, and a copy of another model was
+    /// just made.
+    private static var ollamaCopyCenter: LocalModelsCenter {
+        let small = LocalModel(serverID: "ollama", modelID: "qwen2.5-coder:7b", family: "qwen2", parameterSize: "7.6B", quantization: "Q4_K_M",
+                               format: "gguf", sizeBytes: 4_683_087_561, trainedContext: 32768, runningContext: 8192, tools: .yes, vision: .no)
+        var copy = LocalModelSamples.llama
+        copy.modelID = "llama3.1:8b-32k"
+        copy.name = "llama3.1:8b-32k"
+        copy.runningContext = 32768
+        let ollama = LocalServerStatus(server: LocalServer(.ollama), state: .running(version: "0.40.17"),
+                                       models: [small, LocalModelSamples.llama, copy], defaultContext: 8192)
+        return .fixed([ollama, LocalModelSamples.lmStudioStopped],
+                      notices: [ModelBilling.key(for: LocalModelSamples.llama.ref):
+                                .done("Made llama3.1:8b-32k, the same model with a 32k context. Pick it to use the larger context.")])
     }
 
     /// Ollama with the coder model and a 15.5 GB model that reads pictures; LM Studio running with a model loaded at
@@ -182,6 +270,15 @@ enum LocalModelsSnapshots {
         CGImageDestinationAddImage(destination, image, nil)
         return CGImageDestinationFinalize(destination) ? url.path : nil
     }
+}
+
+/// The end of one request of the transport security check.
+private final class TransportAnswer: Sendable {
+    private let state = Mutex<(done: Bool, code: Int?)>((false, nil))
+
+    var isDone: Bool { state.withLock { $0.done } }
+    var code: Int? { state.withLock { $0.code } }
+    func finish(_ code: Int?) { state.withLock { $0 = (true, code) } }
 }
 
 /// What the page check counts.

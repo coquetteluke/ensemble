@@ -11,9 +11,10 @@ Serves:
 
 With `--flavor ollama` it also answers like an Ollama server: GET /, /api/version, /api/tags, /api/ps and
 POST /api/show, and /v1/models lists the same three models. POST /api/create with `from` and `parameters.num_ctx`
-makes a copy of one of them in memory (nothing is downloaded or written), which the lists then show. With `--flavor lmstudio` it also answers
-GET /api/v1/models and /api/v0/models, and /v1/models lists the same models. The chat and image routes are the same
-in every flavor.
+makes a copy of one of them in memory (nothing is downloaded or written), which the lists then show.
+With `--flavor lmstudio` it also answers GET /api/v1/models and /api/v0/models, /v1/models lists the same models,
+and any other GET gets status 200 with an error object, as LM Studio itself answers.
+The chat and image routes are the same in every flavor.
 
 Replies come from a script file (JSON). Example:
 
@@ -466,6 +467,10 @@ class Handler(BaseHTTPRequestHandler):
             # Without a flavor any path ending in /models lists the mock model. A flavor answers like the real
             # server: only its own paths.
             self._send_json(200, openai_models(flavor, self.server.ollama_models()))
+        elif flavor == "lmstudio":
+            # LM Studio answers a path it does not have with status 200 and an error object (captured from LM Studio
+            # on 2026-11-27), not with a 404.
+            self._send_json(200, {"error": "Unexpected endpoint or method. (GET %s)" % self.path.split("?")[0]})
         else:
             self._send_json(404, {"error": {"message": "not found: " + self.path}})
 

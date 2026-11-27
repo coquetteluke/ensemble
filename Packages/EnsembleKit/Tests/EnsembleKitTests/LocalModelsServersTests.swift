@@ -163,7 +163,8 @@ import Testing
 
         let id = try #require(await center.addServer(address: "192.168.1.20:1234", name: "Studio"))
         #expect(center.notices[LocalModelsCenter.addKey]?.tone == .done)
-        #expect(center.notices[LocalModelsCenter.addKey]?.text.hasSuffix("OpenCode's config was not changed: see below.") == true)
+        #expect(center.notices[LocalModelsCenter.addKey]?.text.hasSuffix("OpenCode's config was not changed: the entry to paste is under Studio.") == true)
+        #expect(!center.hasEngineEntry(id, engineModels: []))
         let notice = try #require(center.notices[id])
         #expect(notice.tone == .problem)
         #expect(notice.text.hasPrefix("OpenCode reads "))
@@ -177,6 +178,13 @@ import Testing
         // Once the user pasted it and the engine lists the models, they can be used.
         let listed = Self.studioModels().filter(\.isChatModel).map { ModelInfo(ref: $0.ref, name: $0.name, providerName: "Studio") }
         #expect(center.entries(forServer: id, engineModels: listed).map(\.problem) == [nil, nil, .notAChatModel])
+        #expect(center.hasEngineEntry(id, engineModels: listed))
+
+        // Forgetting it changes nothing in a file Ensemble cannot change, and says which entry to remove by hand.
+        center.removeServer(id)
+        #expect(center.status(for: id) == nil)
+        #expect(center.notices[LocalModelsCenter.addKey] == .problem("Ensemble forgot Studio and could not change OpenCode's config. If it has an entry, remove \"ensemble-studio\" under \"providers\" in \(OpenCodeProviderConfig.shownPath(folder.config.commentedFile)) yourself."))
+        #expect(try folder.text() == "{}")
     }
 
     @Test func removingAServerRemovesItsEntryAndNothingElse() async throws {
@@ -192,6 +200,7 @@ import Testing
 
         center.removeServer("ollama")
         #expect(center.servers.map(\.id) == ["ollama", "lmstudio", id])
+        #expect(center.hasEngineEntry(id, engineModels: []))
         center.removeServer(id)
         #expect(center.servers.map(\.id) == ["ollama", "lmstudio"])
         #expect(center.status(for: id) == nil)
@@ -365,6 +374,39 @@ import Testing
         await center.testToolCalling(Self.llama.ref)
         #expect(center.model(for: Self.llama.ref)?.tools == .unknown)
         #expect(center.notices[ModelBilling.key(for: Self.llama.ref)]?.tone == .problem)
+    }
+}
+
+/// What the Local models page says about servers, entries and the buttons that write or send something.
+@Suite struct LocalServersTextTests {
+    @Test func theButtonsThatWriteSayWhatAndWhere() {
+        let path = "~/.config/opencode/opencode.json"
+        #expect(LocalModelText.addHelp(configPath: path) == "Adds an entry for this server to OpenCode's config file, ~/.config/opencode/opencode.json, so sessions can use its models.")
+        #expect(LocalModelText.addServerHelp(configPath: nil) == "Asks the server for its models, then adds an entry for it to OpenCode's config file, ~/.config/opencode/opencode.json.")
+        #expect(LocalModelText.updateHelp(configPath: "/Users/me/cfg/opencode/opencode.json").contains("OpenCode's config file, /Users/me/cfg/opencode/opencode.json, again"))
+        #expect(LocalModelText.removeHelp(configPath: path) == "Forgets this server and removes its entry from OpenCode's config file, ~/.config/opencode/opencode.json.")
+        #expect(LocalModelText.copyButton == "Make a copy with a 32k context")
+        #expect(LocalModelText.copyHelp(.coder7b) == "Asks Ollama to make qwen2.5-coder:7b-32k from the same weights with a 32k context. Nothing is downloaded.")
+        let server = LocalServer(.custom, root: URL(string: "http://192.168.1.30:8080")!, id: "ensemble-mac-mini", name: "Mac mini", origin: .added)
+        #expect(LocalModelText.toolTestHelp(server) == "Sends one short request with a test tool straight to Mac mini, which loads the model. The answer is kept.")
+        #expect(LocalModelText.unknownContextSentence == "The server does not say its context, so OpenCode is told 32k. If it runs with less, turns fail or lose text.")
+    }
+
+    @Test func eachStateAndProblemSaysWhatIsTrue() {
+        // A model only the engine lists, under a runtime that is not running, may be gone: the engine keeps its last list.
+        #expect(LocalModelText.problemSentence(.runtimeNotRunning(runtime: "LM Studio"), runtime: "LM Studio", remembered: true)
+            == "The engine remembers it from when LM Studio last ran. Start LM Studio to see whether it still has it.")
+        #expect(LocalModelText.problemSentence(.runtimeNotRunning(runtime: "LM Studio"), runtime: "LM Studio") == "Start LM Studio to use it.")
+        #expect(LocalModelText.problemSentence(.serverNotAdded, runtime: "llama.cpp server")
+            == "OpenCode does not know this server yet. Add it to OpenCode's config to use its models.")
+        #expect(LocalModelText.problemSentence(.notInConfig, runtime: "Mac mini")
+            == "Mac mini has it, and its entry in OpenCode's config does not list it yet. Update the entry to use it.")
+        // Only a runtime Ensemble knows can be called installed; a server the user added on this Mac is just not answering.
+        let added = LocalServer(.custom, root: URL(string: "http://127.0.0.1:9000")!, id: "ensemble-box", origin: .added)
+        #expect(LocalModelText.status(LocalServerStatus(server: added, state: .notRunning)) == "Not answering")
+        #expect(LocalModelText.status(LocalServerStatus(server: LocalServer(.ollama), state: .notRunning)) == "Installed, not running")
+        #expect(LocalModelText.contextAdvice(.llamaCpp) == "Agents need about 16k: start llama-server with a larger --ctx-size.")
+        #expect(LocalModelText.noModelsSentence(.koboldCpp) == "KoboldCpp lists no models.")
     }
 }
 
