@@ -11,7 +11,8 @@ Serves:
 
 With `--flavor ollama` it also answers like an Ollama server: GET /, /api/version, /api/tags, /api/ps and
 POST /api/show, and /v1/models lists the same three models. With `--flavor lmstudio` it also answers
-GET /api/v0/models, and /v1/models lists the same models. The chat and image routes are the same in every flavor.
+GET /api/v1/models and /api/v0/models, and /v1/models lists the same models. The chat and image routes are the same
+in every flavor.
 
 Replies come from a script file (JSON). Example:
 
@@ -138,6 +139,32 @@ LMSTUDIO_MODELS = [
      "arch": "nomic-bert", "compatibility_type": "gguf", "quantization": "Q4_0", "state": "not-loaded",
      "max_context_length": 2048},
 ]
+
+
+def lmstudio_models():
+    """The same three models as `GET /api/v1/models` lists them, the list OpenCode's own LM Studio discovery reads.
+
+    Field names are the ones OpenCode 2.3.0 decodes (`type`, `key`, `display_name`, `architecture`, `loaded_instances`,
+    `max_context_length`, `capabilities`) plus those in LM Studio's documentation. Not captured from a running LM Studio.
+    """
+    extras = {
+        "qwen2-vl-7b-instruct": ("Qwen2 VL 7B Instruct", 4, 4680000000, "7B", {"vision": True, "trained_for_tool_use": False}),
+        "meta-llama-3.1-8b-instruct": ("Meta Llama 3.1 8B Instruct", 4, 4920000000, "8B", {"vision": False, "trained_for_tool_use": True}),
+        "text-embedding-nomic-embed-text-v1.5": ("Nomic Embed Text v1.5", 4, 84000000, None, None),
+    }
+    models = []
+    for m in LMSTUDIO_MODELS:
+        name, bits, size, params, capabilities = extras[m["id"]]
+        entry = {
+            "type": "embedding" if m["type"] == "embeddings" else "llm", "publisher": m["publisher"], "key": m["id"],
+            "display_name": name, "architecture": m["arch"],
+            "quantization": {"name": m["quantization"], "bits_per_weight": bits}, "size_bytes": size, "params_string": params,
+            "loaded_instances": [], "max_context_length": m["max_context_length"], "format": m["compatibility_type"],
+        }
+        if capabilities is not None:
+            entry["capabilities"] = capabilities
+        models.append(entry)
+    return {"models": models}
 
 
 def openai_models(flavor):
@@ -413,6 +440,8 @@ class Handler(BaseHTTPRequestHandler):
         elif flavor == "ollama" and path == "/api/ps":
             # The list of loaded models. The mock never loads one.
             self._send_json(200, {"models": []})
+        elif flavor == "lmstudio" and path == "/api/v1/models":
+            self._send_json(200, lmstudio_models())
         elif flavor == "lmstudio" and path == "/api/v0/models":
             self._send_json(200, {"object": "list", "data": LMSTUDIO_MODELS})
         elif path in ("/health", ""):

@@ -63,6 +63,15 @@ public final class SessionStore {
     public let background = SessionBackgroundState()
     /// Which session started which, for nesting in the sidebar (`SessionLinks.swift`).
     public let sessionLinks = SessionLinks()
+    /// Looks at the local runtimes (Ollama, LM Studio) behind the engine's local models, set with `watchLocalModels`
+    /// (`SessionStore+LocalModels.swift`). Nil where nothing looks at them (the phone, previews, tests): every listed
+    /// model then counts as usable.
+    public internal(set) var localModels: LocalModelsCenter?
+    /// The reload of the model list that waits for a burst of engine events to end, and how long it waits.
+    @ObservationIgnored var modelReloadTask: Task<Void, Never>?
+    @ObservationIgnored var modelReloadDelay: Duration = .seconds(1)
+    /// The default model the store chose itself because none was set. It chooses again when that one cannot be used.
+    @ObservationIgnored var fallbackDefaultModel: ModelRef?
 
     @ObservationIgnored var byID: [String: SessionModel] = [:]
     @ObservationIgnored private(set) var eventTask: Task<Void, Never>?
@@ -161,7 +170,7 @@ public final class SessionStore {
         for request in await pending ?? [] {
             apply(.permissionAsked(request))
         }
-        if defaultModel == nil { defaultModel = self.models.first(where: \.available)?.ref }
+        if defaultModel == nil { chooseFallbackDefaultModel() }
         isLoaded = true
         if selectedSessionID == nil, let first = sidebarOrder.first {
             select(first.id)
@@ -235,7 +244,7 @@ public final class SessionStore {
         for (sessionID, ids) in seed.sessionAgentIDs where ids.count == 1 {
             byID[sessionID]?.agentID = ids.first
         }
-        defaultModel = models.first(where: \.available)?.ref
+        chooseFallbackDefaultModel()
         engineVersion = "2.3.0"
         isLoaded = true
         selectedSessionID = seed.selectedSessionID ?? sidebarOrder.first?.id
@@ -489,8 +498,8 @@ public final class SessionStore {
     }
 
     public func refreshProviders() async {
-        if let list = try? await engine.providers() { providers = list }
-        if let list = try? await engine.models() { models = list }
+        if let list = try? await engine.providers(), list != providers { providers = list }
+        if let list = try? await engine.models(), list != models { models = list }
     }
 
     // MARK: - Events
@@ -622,8 +631,10 @@ public final class SessionStore {
         case .connectorsChanged:
             Task { [weak self] in await self?.refreshConnectors() }
 
-        case .other:
-            break
+        case .other(let type):
+            // The engine's model list changed: a local runtime started or stopped, a model was pulled, a key or the
+            // config changed (`SessionStore+LocalModels.swift`).
+            if Self.modelListEventTypes.contains(type) { scheduleModelReload() }
         }
     }
 

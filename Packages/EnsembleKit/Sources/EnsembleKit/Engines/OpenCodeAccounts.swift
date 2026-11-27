@@ -493,8 +493,8 @@ extension OpenCodeClient {
 
 extension OpenCodeClient: EngineModelBilling {
     /// Browser sign-ins, coding plans and the Claude Agent login are subscriptions; models on a local address run on
-    /// this Mac; models that cost nothing on a provider with no connection (OpenCode's free models) are free;
-    /// everything else is billed to a key or cloud account.
+    /// this Mac (`ModelBillingRules.isLocal`); models that cost nothing on a provider with no connection (OpenCode's
+    /// free models) are free; everything else is billed to a key or cloud account.
     public func modelBilling() async throws -> [String: ModelBilling] {
         let location = Self.location(defaultDirectory)
         async let modelList: Wire.LocationEnvelope<[Wire.Lossy<AccountsWire.BillingModel>]> = get("/api/model", query: location)
@@ -509,25 +509,33 @@ extension OpenCodeClient: EngineModelBilling {
             let integration = integrations[providers[model.providerID] ?? model.providerID]
             map["\(model.providerID)/\(model.id)"] = ModelBillingRules.billing(
                 integrationID: integration?.id ?? model.providerID, integration: integration,
-                baseURL: model.settings?["baseURL"]?.stringValue, apiKey: model.settings?["apiKey"]?.stringValue, cost: model.cost)
+                baseURL: model.settings?["baseURL"]?.stringValue, apiKey: model.settings?["apiKey"]?.stringValue, cost: model.cost,
+                providerID: model.providerID, modelID: model.id)
         }
         return map
     }
 }
 
 enum ModelBillingRules {
-    static let localHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "0.0.0.0"]
-
+    /// `providerID` and `modelID` name the model when the caller knows them; they are only needed to tell a model a
+    /// local runtime passes on to someone else's servers from one it runs itself.
     static func billing(integrationID: String, integration: OpenCodeIntegration?, baseURL: String?, apiKey: String?,
-                        cost: JSONValue?) -> ModelBilling {
-        if let host = baseURL.flatMap(URL.init(string:))?.host?.lowercased(), localHosts.contains(host) || host.hasSuffix(".local") {
-            return .local
-        }
+                        cost: JSONValue?, providerID: String? = nil, modelID: String? = nil) -> ModelBilling {
+        if isLocal(baseURL: baseURL, providerID: providerID, modelID: modelID) { return .local }
         if integration?.isSignedIn == true { return .subscription }
         if OpenCodeIntegration.isCodingPlan(id: integrationID) || integrationID == "claude-agent" { return .subscription }
         let connected = integration?.isConnected ?? false
         if !connected, apiKey == "public" || isZero(cost) { return .free }
         return .apiKey
+    }
+
+    /// True when a model runs on this Mac or on the user's own network: its provider's address is local
+    /// (`LocalAddress`, the same rule the local runtime probe asks by: loopback, `0.0.0.0`, private ranges, Tailscale,
+    /// `.local` names), and it is not one of Ollama's cloud models. The local Ollama lists those under its own local
+    /// address and runs them on Ollama's servers; in the engine's list only the id tells them apart (a `cloud` tag,
+    /// `LocalModel.isOllamaCloudID`), so they fall through to the other rules and are billed to an account.
+    static func isLocal(baseURL: String?, providerID: String? = nil, modelID: String? = nil) -> Bool {
+        LocalAddress.isLocal(baseURL: baseURL) && !LocalModel.runsElsewhere(providerID: providerID, modelID: modelID)
     }
 
     /// True when every price in the cost list is 0 (and there is at least one).
