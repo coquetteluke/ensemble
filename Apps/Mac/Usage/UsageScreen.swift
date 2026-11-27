@@ -2,7 +2,7 @@ import SwiftUI
 import EnsembleKit
 
 /// The Usage view (from the usage popover's Show all, or /usage): today, the last 7 days or the last 30 days, with totals
-/// per provider, per agent and per session. Costs are shown for models billed to API keys; every model shows tokens;
+/// per provider, per model, per agent and per session. Costs are shown for models billed to API keys; every model shows tokens;
 /// subscriptions show their plan limits. Below, the daily spending caps for API-key providers.
 struct UsageScreen: View {
     let store: SessionStore
@@ -64,6 +64,7 @@ struct UsageScreen: View {
                         .padding(.vertical, theme.z(8))
                 } else {
                     UsageTable(title: "By provider", lines: report.providers)
+                    UsageTable(title: "By model", lines: report.models)
                     UsageTable(title: "By agent", lines: report.agents)
                     let sessions = (allSessions || showAllSessions) ? report.sessions : Array(report.sessions.prefix(Self.sessionPreview))
                     UsageTable(title: "By session", lines: sessions,

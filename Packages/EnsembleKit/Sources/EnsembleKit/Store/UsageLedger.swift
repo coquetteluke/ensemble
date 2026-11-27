@@ -30,7 +30,9 @@ public enum UsageRange: String, CaseIterable, Codable, Hashable, Sendable, Ident
     }
 }
 
-/// What one session added on one day.
+/// What one session added on one day with one model. A session that changes model during a day has one entry per
+/// model, so each provider keeps what it cost. Files saved before that hold one entry per day and session, named after
+/// the session's last model that day; they read as they are.
 public struct UsageEntry: Codable, Hashable, Sendable {
     /// `yyyy-MM-dd` in the local calendar.
     public var day: String
@@ -115,8 +117,12 @@ public struct UsageLedger: Codable, Equatable, Sendable {
 
     // MARK: Recording
 
-    /// Counts what the session added since it was last counted, on `day`. A total that went down (a reverted turn, a
-    /// restarted engine process) becomes the new starting point and adds nothing. Returns true when the ledger changed.
+    /// Counts what the session added since it was last counted, on `day`, for the model the sample names. A total that
+    /// went down (a reverted turn, a restarted engine process) becomes the new starting point and adds nothing. Returns
+    /// true when the ledger changed.
+    ///
+    /// The entry is found by day, session, provider and model: what an earlier model added that day stays with that
+    /// model and its provider, which the daily spending caps count by.
     @discardableResult
     public mutating func record(_ sample: UsageSample, day: String) -> Bool {
         let previous = counted[sample.sessionID]
@@ -124,12 +130,26 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         counted[sample.sessionID] = sample.total
         let added = previous.map { Self.growth(from: $0, to: sample.total) } ?? sample.total
         guard added != .zero else { return true }
-        if let index = entries.firstIndex(where: { $0.day == day && $0.sessionID == sample.sessionID }) {
-            entries[index].usage = entries[index].usage + added
+        var match: Int?
+        var unnamed: Int?
+        for index in entries.indices where entries[index].day == day && entries[index].sessionID == sample.sessionID {
+            // Every entry of the session that day carries its newest title.
             entries[index].title = sample.title
-            entries[index].agentName = sample.agentName
-            entries[index].providerID = sample.providerID
-            entries[index].modelID = sample.modelID
+            if entries[index].providerID == sample.providerID && entries[index].modelID == sample.modelID {
+                match = index
+            } else if entries[index].providerID.isEmpty && entries[index].modelID.isEmpty {
+                unnamed = index
+            }
+        }
+        // Use booked before the engine said which model the session runs belongs to that model once it is known.
+        if match == nil, let unnamed {
+            entries[unnamed].providerID = sample.providerID
+            entries[unnamed].modelID = sample.modelID
+            match = unnamed
+        }
+        if let match {
+            entries[match].usage = entries[match].usage + added
+            entries[match].agentName = sample.agentName
         } else {
             entries.append(UsageEntry(day: day, sessionID: sample.sessionID, rootSessionID: sample.rootSessionID, title: sample.title,
                                       directory: sample.directory, providerID: sample.providerID, modelID: sample.modelID,
@@ -163,15 +183,17 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         entries.reduce(0) { $0 + (($1.day == day && $1.providerID == providerID) ? $1.usage.costUSD : 0) }
     }
 
-    /// Totals for `range`, grouped by provider, agent and session. `billing` says who pays for a model; costs count only
-    /// for models billed to an API key. `providerName` names a provider id.
+    /// Totals for `range`, grouped by provider, model, agent and session. `billing` says who pays for a model; costs
+    /// count only for models billed to an API key. `providerName` names a provider id, `modelName` a model.
     public func report(_ range: UsageRange, now: Date, calendar: Calendar,
                        billing: (_ providerID: String, _ modelID: String) -> ModelBilling,
-                       providerName: (String) -> String) -> UsageReport {
+                       providerName: (String) -> String,
+                       modelName: (_ providerID: String, _ modelID: String) -> String = { _, modelID in modelID }) -> UsageReport {
         let days = Set(Self.dayKeys(range, now: now, calendar: calendar))
         let selected = entries.filter { days.contains($0.day) }
         var total = UsageLine(id: "total", name: "Total")
         var providers: [String: UsageLine] = [:]
+        var models: [String: UsageLine] = [:]
         var agents: [String: UsageLine] = [:]
         var sessions: [String: UsageLine] = [:]
         var agentProviders: [String: Set<String>] = [:]
@@ -179,6 +201,11 @@ public struct UsageLedger: Codable, Equatable, Sendable {
             let kind = billing(entry.providerID, entry.modelID)
             total.add(entry.usage, billing: kind)
             providers[entry.providerID, default: UsageLine(id: entry.providerID, name: providerName(entry.providerID))]
+                .add(entry.usage, billing: kind)
+            // The same model through two providers (an API key and a plan) is two rows: they are paid for differently.
+            let modelKey = UsageLine.modelID(providerID: entry.providerID, modelID: entry.modelID)
+            models[modelKey, default: UsageLine(id: modelKey, name: modelName(entry.providerID, entry.modelID),
+                                                detail: entry.providerID.isEmpty ? nil : providerName(entry.providerID))]
                 .add(entry.usage, billing: kind)
             agents[entry.agentName, default: UsageLine(id: "agent:" + entry.agentName, name: entry.agentName)]
                 .add(entry.usage, billing: kind)
@@ -192,8 +219,8 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         // Each agent names the providers it used.
         for (name, used) in agentProviders { agents[name]?.detail = used.sorted().joined(separator: ", ") }
         return UsageReport(range: range, total: total, providers: UsageLine.sorted(providers.values),
-                           agents: UsageLine.sorted(agents.values), sessions: UsageLine.sorted(sessions.values),
-                           sessionCount: sessions.count)
+                           models: UsageLine.sorted(models.values), agents: UsageLine.sorted(agents.values),
+                           sessions: UsageLine.sorted(sessions.values), sessionCount: sessions.count)
     }
 }
 
@@ -202,23 +229,26 @@ public struct UsageReport: Equatable, Sendable {
     public var range: UsageRange
     public var total: UsageLine
     public var providers: [UsageLine]
+    /// One row per provider and model (`UsageLine.modelID`), named after the model, with the provider as its detail.
+    public var models: [UsageLine]
     public var agents: [UsageLine]
     public var sessions: [UsageLine]
     /// Top-level sessions that used anything.
     public var sessionCount: Int
 
-    public init(range: UsageRange, total: UsageLine, providers: [UsageLine] = [], agents: [UsageLine] = [],
-                sessions: [UsageLine] = [], sessionCount: Int = 0) {
+    public init(range: UsageRange, total: UsageLine, providers: [UsageLine] = [], models: [UsageLine] = [],
+                agents: [UsageLine] = [], sessions: [UsageLine] = [], sessionCount: Int = 0) {
         self.range = range
         self.total = total
         self.providers = providers
+        self.models = models
         self.agents = agents
         self.sessions = sessions
         self.sessionCount = sessionCount
     }
 }
 
-/// One row of the Usage view: a provider, an agent, a session or the total.
+/// One row of the Usage view: a provider, a model, an agent, a session or the total.
 public struct UsageLine: Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
@@ -238,6 +268,11 @@ public struct UsageLine: Equatable, Sendable, Identifiable {
         self.usage = usage
         self.apiCostUSD = apiCostUSD
         self.billings = billings
+    }
+
+    /// The id of a model's row in `UsageReport.models`.
+    public static func modelID(providerID: String, modelID: String) -> String {
+        "model:" + providerID + "/" + modelID
     }
 
     mutating func add(_ usage: Usage, billing: ModelBilling) {

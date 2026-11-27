@@ -335,6 +335,52 @@ private final class ThreadTestFakeEngine: RouterFakeEngine, EngineHistoryControl
         #expect(deltaSentToA.hasSuffix(CrossEngineHandoff.promptSeparator + "Summarize both edits"))
     }
 
+    /// The usage ledger keeps what each model cost when a conversation moves to another engine: what the first model
+    /// used is counted before the conversation's model changes, and what follows goes to the new one.
+    @Test func aConversationThatCrossesEnginesKeepsEachModelsUsage() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("thread-usage-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let (router, openCode, claude) = makeRouter()
+        let store = SessionStore(engine: router, threadLinksURL: tempURL)
+        await store.start()
+        defer { store.stopListening() }
+        let tracker = UsageTracker(storage: InMemoryUsageStorage())
+        tracker.attach(to: store, sampling: false)
+        func cost(_ providerID: String) -> Double {
+            tracker.ledger.entries.reduce(0) { $0 + ($1.providerID == providerID ? $1.usage.costUSD : 0) }
+        }
+
+        let primary = try await store.newSession(directory: "/tmp/proj", model: gpt, permissionMode: .ask)
+        await store.send("Check Package.swift", to: primary.id)
+        openCode.send(.textDelta(sessionID: primary.id, itemID: "a1", delta: "Looked at Package.swift."))
+        openCode.send(.usageUpdated(sessionID: primary.id, Usage(inputTokens: 100, outputTokens: 50, costUSD: 0.12)))
+        openCode.send(.executionEnded(sessionID: primary.id, outcome: "completed", error: nil))
+        openCode.send(.activity(sessionID: primary.id, .idle))
+        try await waitUntil("turn 1 finished") {
+            !primary.isWorking && primary.usage.costUSD > 0 && primary.items.contains { if case .agentText = $0 { true } else { false } }
+        }
+        #expect(tracker.ledger.entries.isEmpty, "the tracker has not looked since the turn")
+
+        // The next message goes to Claude: the first turn is booked to OpenAI before the conversation's model changes.
+        #expect(await store.changeModel(haiku, for: primary.id) == .stagedForNextMessage(haiku))
+        await store.send("Fix the failing test", to: primary.id)
+        #expect(primary.info.model == haiku)
+        #expect(abs(cost("openai") - 0.12) < 0.0001)
+        #expect(cost("claude-code") == 0)
+
+        let backing = store.backingSessionID(for: primary.id)
+        claude.send(.usageUpdated(sessionID: backing, Usage(inputTokens: 80, outputTokens: 40, costUSD: 0.08)))
+        claude.send(.executionEnded(sessionID: backing, outcome: "completed", error: nil))
+        claude.send(.activity(sessionID: backing, .idle))
+        try await waitUntil("turn 2 finished") { !primary.isWorking && abs(primary.usage.costUSD - 0.20) < 0.0001 }
+        tracker.sample()
+        #expect(abs(cost("openai") - 0.12) < 0.0001, "what OpenAI was paid stays with OpenAI")
+        #expect(abs(cost("claude-code") - 0.08) < 0.0001)
+        #expect(tracker.ledger.entries.map(\.sessionID) == [primary.id, primary.id], "one conversation, one entry per model")
+    }
+
     @Test func threadLinksPersistAndReloadMergedTranscript() async throws {
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("thread-persist-\(UUID().uuidString).json")

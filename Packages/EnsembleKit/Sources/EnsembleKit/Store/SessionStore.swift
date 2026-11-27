@@ -934,6 +934,8 @@ public final class SessionStore {
             planSupport.removeValue(forKey: primaryID)
             let switchNoticeID = "notice-\(UUID().uuidString)"
             session.items.append(.notice(id: switchNoticeID, text: "Switched to \(modelName(targetModel)) for this message"))
+            // What the conversation used so far is counted for the model it ran on.
+            usageTracker?.sample()
             session.info.model = targetModel
             let modelEditTime = noteLocalEdit(primaryID, .model)
             pendingNextModel[primaryID] = nil
@@ -1047,6 +1049,8 @@ public final class SessionStore {
         let primaryID = session.id
         let targetID = backingSessionID(for: primaryID)
         let previous = session.info.model
+        // What the session used so far is counted for the model it ran on.
+        usageTracker?.sample()
         session.info.model = model
         let edit = noteLocalEdit(primaryID, .model)
         do {

@@ -49,6 +49,9 @@ enum UsageSamples {
             agent: "Opus", input: 640_000, output: 31_000, cost: 9.40)
         add(0, "ses_design_room_gemini", title: "Design review, Gemini", folder: "Ensemble", provider: "antigravity", model: "gemini-3-pro",
             agent: "Gemini", input: 220_000, output: 12_500, cost: 0)
+        // The same session after it moved to a model on this Mac: one row per model.
+        add(0, "ses_sse_reconnect", title: "Fix SSE reconnect after sleep", folder: "Ensemble", provider: "ollama", model: "qwen2.5-coder:7b",
+            agent: "qwen2.5-coder:7b", input: 54_000, output: 3_300, cost: 0)
         // Earlier this week.
         add(2, "ses_astro", title: "Migrate to Astro 5", folder: "Developer/portfolio-site", provider: "openai", model: "gpt-5.5",
             agent: "GPT-5.5", input: 210_000, output: 12_000, cost: 1.47)
@@ -66,7 +69,7 @@ enum UsageSamples {
 
     static let billing: [String: ModelBilling] = [
         "anthropic": .apiKey, "openai": .apiKey, "openrouter": .apiKey, "xai": .apiKey,
-        "claude-code": .subscription, "antigravity": .subscription,
+        "claude-code": .subscription, "antigravity": .subscription, "ollama": .local,
     ]
 
     static let caps: [String: Double] = ["openai": 5, "anthropic": 20]
