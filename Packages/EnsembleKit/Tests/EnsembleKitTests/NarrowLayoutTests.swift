@@ -80,7 +80,7 @@ import AppKit
     }
 
     /// A command a few lines long in a card squeezed by the rest of a stack is shown as plain text, not handed to the
-    /// scroll view branch (which also draws nothing in snapshots).
+    /// scroll view branch (which also draws nothing in snapshots), and its box is as tall as the text.
     @Test func aShortCommandIsTextEvenWhenItsStackIsShortOfRoom() async throws {
         let frames = Frames()
         let stack = VStack(spacing: 0) {
@@ -91,12 +91,15 @@ import AppKit
                     Color.red.onAppear { frames.shown.insert("scroll") }
                 }
             }
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frames.byIndex[0] = $0 }
         }
         .frame(width: 300, height: 100, alignment: .top)
         let window = host(stack, size: CGSize(width: 300, height: 100))
         defer { window.close() }
-        try await waitUntil("a branch shown") { !frames.shown.isEmpty }
+        try await waitUntil("a branch shown and the box placed") { !frames.shown.isEmpty && frames.byIndex[0] != nil }
         #expect(frames.shown == ["text"])
+        // Not cut to the 20 points the stack has left under its neighbour.
+        #expect(abs((frames.byIndex[0]?.height ?? 0) - 50) < 0.5, "box: \(String(describing: frames.byIndex[0]))")
     }
 
     /// Taller than the budget: the scroll view branch, at the budget's height.
