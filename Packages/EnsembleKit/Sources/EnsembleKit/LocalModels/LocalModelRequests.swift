@@ -6,6 +6,8 @@ public enum LocalToolTestOutcome: Hashable, Sendable {
     case calledTheTool
     /// The model answered in text instead of calling the tool.
     case answeredWithoutTheTool
+    /// The model called a tool it was not given, by this name.
+    case calledAnotherTool(String)
     /// The server refused a request with tools, in its words.
     case toolsRefused(String)
     /// The test could not tell: the server did not answer, answered something else, or failed. Nothing is saved.
@@ -15,7 +17,7 @@ public enum LocalToolTestOutcome: Hashable, Sendable {
     public var capability: LocalCapability? {
         switch self {
         case .calledTheTool: .yes
-        case .answeredWithoutTheTool, .toolsRefused: .no
+        case .answeredWithoutTheTool, .calledAnotherTool, .toolsRefused: .no
         case .failed: nil
         }
     }
@@ -25,6 +27,7 @@ public enum LocalToolTestOutcome: Hashable, Sendable {
         switch self {
         case .calledTheTool: "Called the test tool, so agents can use it."
         case .answeredWithoutTheTool: "Answered in text instead of calling the test tool."
+        case .calledAnotherTool(let name): "Called a tool it was not given (\(name)) instead of the test tool."
         case .toolsRefused(let reason): reason.isEmpty ? "The server refused a request with tools." : "The server refused a request with tools: \(reason)"
         case .failed(let reason): "The test did not finish: \(reason)"
         }
@@ -94,14 +97,15 @@ public final class LocalModelRequests: LocalModelRequesting, Sendable {
         return Self.toolOutcome(answer)
     }
 
-    static func toolOutcome(_ answer: Result<(status: Int, data: Data), String>) -> LocalToolTestOutcome {
+    static func toolOutcome(_ answer: Result<(status: Int, data: Data), RequestFailure>) -> LocalToolTestOutcome {
         switch answer {
-        case .failure(let reason):
-            return .failed(reason)
+        case .failure(let failure):
+            return .failed(failure.reason)
         case .success(let (status, data)):
             if status == 200, let reply = try? JSONDecoder().decode(ChatReply.self, from: data), let message = reply.choices.first?.message {
-                if message.toolCalls?.contains(where: { $0.function?.name == toolName }) == true { return .calledTheTool }
-                if message.toolCalls?.isEmpty == false { return .answeredWithoutTheTool }
+                let names = (message.toolCalls ?? []).map { $0.function?.name ?? "" }
+                if names.contains(toolName) { return .calledTheTool }
+                if let other = names.first { return .calledAnotherTool(other.isEmpty ? "no name" : String(other.prefix(60))) }
                 return .answeredWithoutTheTool
             }
             let reason = errorText(data)
@@ -117,8 +121,8 @@ public final class LocalModelRequests: LocalModelRequesting, Sendable {
                                "stream": false]
         let answer = await post(server.url("/api/create"), body: (try? JSONEncoder().encode(body)) ?? Data())
         switch answer {
-        case .failure(let reason):
-            return "Ollama did not answer: \(reason)"
+        case .failure(let failure):
+            return "Ollama did not answer: \(failure.reason)"
         case .success(let (status, data)):
             if status == 200, (try? JSONDecoder().decode(CreateReply.self, from: data))?.status == "success" { return nil }
             let reason = Self.errorText(data)
@@ -128,7 +132,7 @@ public final class LocalModelRequests: LocalModelRequesting, Sendable {
 
     // MARK: Requests
 
-    private func post(_ url: URL, body: Data) async -> Result<(status: Int, data: Data), String> {
+    private func post(_ url: URL, body: Data) async -> Result<(status: Int, data: Data), RequestFailure> {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = body
@@ -136,24 +140,27 @@ public final class LocalModelRequests: LocalModelRequesting, Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return .failure("the answer was not HTTP.") }
+            guard let http = response as? HTTPURLResponse else { return .failure(RequestFailure("the answer was not HTTP.")) }
             return .success((http.statusCode, data))
         } catch let error as URLError {
             switch error.code {
-            case .cannotConnectToHost, .cannotFindHost: return .failure("nothing answers at \(url.host ?? "the address") anymore.")
-            case .timedOut: return .failure("no answer in time. Loading a large model can take minutes.")
-            case .appTransportSecurityRequiresSecureConnection: return .failure("macOS refused to send the request without encryption.")
-            default: return .failure(error.localizedDescription)
+            case .cannotConnectToHost, .cannotFindHost: return .failure(RequestFailure("nothing answers at \(url.host ?? "the address") anymore."))
+            case .networkConnectionLost: return .failure(RequestFailure("the connection to \(url.host ?? "the server") ended before it answered."))
+            case .timedOut: return .failure(RequestFailure("no answer in time. Loading a large model can take minutes."))
+            case .appTransportSecurityRequiresSecureConnection: return .failure(RequestFailure("macOS refused to send the request without encryption."))
+            default: return .failure(RequestFailure(error.localizedDescription))
             }
         } catch {
-            return .failure(error.localizedDescription)
+            return .failure(RequestFailure(error.localizedDescription))
         }
     }
 
-    /// The error text in an answer: `{"error": "..."}`, `{"error": {"message": "..."}}` or `{"message": "..."}`.
+    /// The error text in an answer: `{"error": "..."}`, `{"error": {"message": "..."}}` or `{"message": "..."}`, or a
+    /// short plain text. Empty for a web page and for JSON without such a field.
     static func errorText(_ data: Data) -> String {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return String(decoding: data.prefix(200), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = String(decoding: data.prefix(200), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.hasPrefix("<") ? "" : text
         }
         if let text = object["error"] as? String { return text }
         if let error = object["error"] as? [String: Any], let text = error["message"] as? String { return text }
@@ -174,6 +181,12 @@ public final class LocalModelRequests: LocalModelRequesting, Sendable {
             var name: String?
         }
         var choices: [Choice]
+    }
+
+    /// Why a request got no answer, in words that finish a sentence.
+    struct RequestFailure: Error, Equatable {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
     }
 
     private struct CreateReply: Decodable {

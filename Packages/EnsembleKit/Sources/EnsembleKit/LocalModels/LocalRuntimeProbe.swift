@@ -66,24 +66,6 @@ public final class LocalRuntimeProbe: LocalRuntimeProbing, Sendable {
         }
     }
 
-    /// What a typed address is: each of `LocalRuntime.typedAddressCandidates` in turn, the first whose shape matches.
-    /// When none matches, the most telling failure: a key is asked for, macOS blocked the request, nothing listens,
-    /// another program answers.
-    public func identify(root: URL) async -> (runtime: LocalRuntime, answer: LocalProbeAnswer) {
-        var failures: [LocalProbeAnswer] = []
-        for runtime in LocalRuntime.typedAddressCandidates {
-            let answer = await answer(from: LocalServer(runtime, root: root, origin: .added))
-            switch answer {
-            case .running: return (runtime, answer)
-            // Nothing there, or nothing may be asked: every other runtime would get the same.
-            case .refused, .timedOut, .addressNotAllowed, .blockedByTransportSecurity: return (LocalRuntime.custom, answer)
-            case .needsKey, .otherProgram: failures.append(answer)
-            }
-        }
-        if failures.contains(.needsKey) { return (LocalRuntime.custom, .needsKey) }
-        return (LocalRuntime.custom, failures.last ?? .otherProgram(nil))
-    }
-
     // MARK: Ollama
 
     private func ollama(_ server: LocalServer) async -> LocalProbeAnswer {
@@ -413,7 +395,9 @@ public final class LocalRuntimeProbe: LocalRuntimeProbing, Sendable {
             switch error.code {
             case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet: return .refused
             case .appTransportSecurityRequiresSecureConnection: return .blocked
-            case .timedOut, .cancelled: return .timedOut
+            // A connection that ends before the answer: a server that is stopping or busy. Like a slow answer, it does
+            // not prove the server is gone.
+            case .timedOut, .cancelled, .networkConnectionLost: return .timedOut
             default: return .garbled
             }
         } catch is CancellationError {

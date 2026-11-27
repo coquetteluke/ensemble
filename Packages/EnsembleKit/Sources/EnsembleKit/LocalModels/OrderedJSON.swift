@@ -65,7 +65,8 @@ indirect enum OrderedJSON: Equatable, Sendable {
         let bytes: [UInt8]
         var index = 0
         var depth = 0
-        static let maxDepth = 512
+        /// Deeper than any config file is: each level is a few stack frames, and a test thread's stack is small.
+        static let maxDepth = 64
 
         init(bytes: [UInt8]) {
             self.bytes = bytes

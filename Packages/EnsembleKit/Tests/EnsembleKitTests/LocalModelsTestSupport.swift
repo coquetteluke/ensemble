@@ -172,12 +172,55 @@ final class LocalTestClock: Sendable {
     }
 }
 
+/// Requests that send nothing: they answer what they were told and write down what they were asked.
+final class FakeRequests: LocalModelRequesting, @unchecked Sendable {
+    struct Copy: Equatable {
+        var serverID: String
+        var from: String
+        var name: String
+        var context: Int
+    }
+
+    private struct State {
+        var toolOutcome: LocalToolTestOutcome = .calledTheTool
+        var copyFailure: String?
+        var tested: [ModelRef] = []
+        var copies: [Copy] = []
+    }
+
+    private let state = Mutex(State())
+
+    var tested: [ModelRef] { state.withLock { $0.tested } }
+    var copies: [Copy] { state.withLock { $0.copies } }
+    func answerToolTests(with outcome: LocalToolTestOutcome) { state.withLock { $0.toolOutcome = outcome } }
+    func failCopies(with reason: String?) { state.withLock { $0.copyFailure = reason } }
+
+    func testToolCalling(server: LocalServer, modelID: String) async -> LocalToolTestOutcome {
+        state.withLock { state in
+            state.tested.append(ModelRef(providerID: server.id, id: modelID))
+            return state.toolOutcome
+        }
+    }
+
+    func createOllamaCopy(server: LocalServer, from modelID: String, name: String, context: Int) async -> String? {
+        state.withLock { state in
+            state.copies.append(Copy(serverID: server.id, from: modelID, name: name, context: context))
+            return state.copyFailure
+        }
+    }
+}
+
 extension LocalModelsCenter {
-    /// A center that asks `probe`, starts through `launcher`, and lives on `clock`.
+    /// A center that asks `probe`, starts through `launcher`, sends through `requests`, and lives on `clock`. It keeps
+    /// added servers in `serverStore` (in memory unless a file is given) and writes OpenCode's config only to
+    /// `providerConfig`, a temporary file.
     @MainActor
-    static func forTests(servers: [LocalServer] = LocalServer.defaults, probe: any LocalRuntimeProbing, launcher: FakeLauncher = FakeLauncher(),
+    static func forTests(servers: [LocalServer] = LocalServer.defaults, lookFor: [[LocalServer]] = [], probe: any LocalRuntimeProbing,
+                         launcher: FakeLauncher = FakeLauncher(), requests: FakeRequests = FakeRequests(),
+                         serverStore: LocalServerStore = LocalServerStore(), providerConfig: OpenCodeProviderConfig? = nil,
                          clock: LocalTestClock = LocalTestClock()) -> LocalModelsCenter {
-        LocalModelsCenter(servers: servers, probe: probe, launcher: launcher, now: { clock.now }, sleep: { await clock.sleep($0) })
+        LocalModelsCenter(servers: servers, lookFor: lookFor, probe: probe, launcher: launcher, requests: requests, serverStore: serverStore,
+                          providerConfig: providerConfig, now: { clock.now }, sleep: { await clock.sleep($0) })
     }
 }
 

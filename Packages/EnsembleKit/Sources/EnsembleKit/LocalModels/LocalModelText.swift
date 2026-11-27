@@ -70,6 +70,10 @@ public enum LocalModelText {
         switch runtime.listing {
         case .ollama: "Agents need about 16k: raise Context length in \(runtime.name)'s settings."
         case .lmStudio: "Agents need about 16k: raise the model's context length in \(runtime.name)."
+        case .llamaCpp: "Agents need about 16k: start llama-server with a larger --ctx-size."
+        case .koboldCpp: "Agents need about 16k: start KoboldCpp with a larger --contextsize."
+        case .vllm: "Agents need about 16k: start vLLM with a larger --max-model-len."
+        case .textGenWebUI: "Agents need about 16k: load the model with a larger context length in text-generation-webui."
         case .openAICompatible: "Agents need about 16k: raise the context length in \(runtime.name)."
         }
     }
@@ -109,6 +113,8 @@ public enum LocalModelText {
         case .notListedByEngine: "Not listed by the engine yet. It looks for new models every 30 seconds."
         case .removedFromRuntime: "The engine still lists it, but \(runtime) no longer has it."
         case .runtimeNotRunning: "Start \(runtime) to use it."
+        case .serverNotAdded: "OpenCode does not know this server yet. Add it to OpenCode's config to use its models."
+        case .notInConfig: "\(runtime) has it, and its entry in OpenCode's config does not list it yet. Update the entry to use it."
         }
     }
 
@@ -135,6 +141,10 @@ public enum LocalModelText {
                 ?? "Another program is using port \(status.server.port)"
         case .addressNotAllowed:
             "Not asked: the address is not on this Mac or a private network"
+        case .needsKey:
+            "Asks for a key, which Ensemble cannot send to local servers yet"
+        case .blockedByTransportSecurity:
+            "macOS blocked the request: plain HTTP to this name is not allowed"
         }
     }
 
@@ -149,7 +159,7 @@ public enum LocalModelText {
         switch runtime.listing {
         case .ollama: "\(runtime.name) has no models yet. Download one in a terminal, for example:"
         case .lmStudio: "\(runtime.name) has no models yet. Download one in \(runtime.name)'s Discover tab."
-        case .openAICompatible: "\(runtime.name) lists no models."
+        case .llamaCpp, .koboldCpp, .vllm, .textGenWebUI, .openAICompatible: "\(runtime.name) lists no models."
         }
     }
 

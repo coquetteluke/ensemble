@@ -19,16 +19,24 @@ final class MockRuntime: @unchecked Sendable {
         self.process = process
     }
 
-    /// - Parameter port: a port to listen on, or nil for a free one.
-    static func start(flavor: String, port: Int? = nil) async throws -> MockRuntime {
+    /// - Parameters:
+    ///   - port: a port to listen on, or nil for a free one.
+    ///   - script: the mock's reply script as JSON text (`tools/mock-llm/mock_llm.py`), or nil for its default reply.
+    static func start(flavor: String, port: Int? = nil, script: String? = nil) async throws -> MockRuntime {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ensemble-mock-runtime-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let portFile = folder.appendingPathComponent("port")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [LiveConfig.repoRoot.appendingPathComponent("tools/mock-llm/mock_llm.py").path, "--flavor", flavor,
-                             "--port", String(port ?? 0), "--port-file", portFile.path,
-                             "--log", folder.appendingPathComponent("requests.jsonl").path]
+        var arguments = [LiveConfig.repoRoot.appendingPathComponent("tools/mock-llm/mock_llm.py").path, "--flavor", flavor,
+                         "--port", String(port ?? 0), "--port-file", portFile.path,
+                         "--log", folder.appendingPathComponent("requests.jsonl").path]
+        if let script {
+            let file = folder.appendingPathComponent("script.json")
+            try script.write(to: file, atomically: true, encoding: .utf8)
+            arguments += ["--script", file.path]
+        }
+        process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -48,6 +56,14 @@ final class MockRuntime: @unchecked Sendable {
             throw WaitTimeout(description: "The \(flavor) mock ended before it listened.")
         }
         return MockRuntime(port: found, folder: folder, process: process)
+    }
+
+    /// The bodies of the requests the mock received on `path`, in order.
+    func bodies(_ path: String) -> [JSONValue] {
+        log.split(separator: "\n").compactMap { line -> JSONValue? in
+            guard let entry = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)), entry["path"]?.stringValue == path else { return nil }
+            return entry["body"]
+        }
     }
 
     func stop() {

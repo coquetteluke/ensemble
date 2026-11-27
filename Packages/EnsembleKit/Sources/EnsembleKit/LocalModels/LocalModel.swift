@@ -111,6 +111,26 @@ public protocol LocalRuntimeProbing: Sendable {
     func answer(from server: LocalServer) async -> LocalProbeAnswer
 }
 
+extension LocalRuntimeProbing {
+    /// What a typed address is: each of `LocalRuntime.typedAddressCandidates` in turn, asked as a server with the
+    /// provider id `id`, the first whose shape matches. When none matches, the most telling failure: a key is asked
+    /// for, macOS blocked the request, nothing listens, another program answers.
+    public func identify(root: URL, id: String) async -> (runtime: LocalRuntime, answer: LocalProbeAnswer) {
+        var failures: [LocalProbeAnswer] = []
+        for runtime in LocalRuntime.typedAddressCandidates {
+            let answer = await answer(from: LocalServer(runtime, root: root, id: id, origin: .added))
+            switch answer {
+            case .running: return (runtime, answer)
+            // Nothing there, or nothing may be asked: every other runtime would get the same.
+            case .refused, .timedOut, .addressNotAllowed, .blockedByTransportSecurity: return (LocalRuntime.custom, answer)
+            case .needsKey, .otherProgram: failures.append(answer)
+            }
+        }
+        if failures.contains(.needsKey) { return (LocalRuntime.custom, .needsKey) }
+        return (LocalRuntime.custom, failures.last ?? .otherProgram(nil))
+    }
+}
+
 /// What Ensemble last saw of one server.
 public struct LocalServerStatus: Hashable, Sendable, Identifiable {
     public enum State: Hashable, Sendable {

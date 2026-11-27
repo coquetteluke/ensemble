@@ -485,14 +485,15 @@ public enum ModelCatalog {
         }
     }
 
-    /// Without a billing map: Claude's own providers are known, and so are the local runtimes Ensemble looks for
-    /// (`LocalRuntime.known`: Ollama, LM Studio), whose models are on this Mac unless they run elsewhere (Ollama's cloud
-    /// models). Everything else is billed to a key.
+    /// Without a billing map: Claude's own providers are known, and so are the local runtimes the engine finds by
+    /// itself (`LocalRuntime.known(providerID:)`: Ollama, LM Studio, vLLM) and the servers Ensemble wrote into
+    /// OpenCode's config (`ensemble-` ids, only ever local addresses), whose models are on this Mac or the user's
+    /// network unless they run elsewhere (Ollama's cloud models). Everything else is billed to a key.
     static func defaultBilling(_ ref: ModelRef) -> ModelBilling {
         switch ref.providerID {
         case "claude-code", "antigravity": return .subscription
         default:
-            if LocalRuntime.known(providerID: ref.providerID) != nil,
+            if LocalRuntime.known(providerID: ref.providerID) != nil || LocalRuntime.isRegisteredByEnsemble(providerID: ref.providerID),
                !LocalModel.runsElsewhere(providerID: ref.providerID, modelID: ref.id) {
                 return .local
             }
