@@ -461,7 +461,8 @@ struct RemoteControlSettingsView: View {
             }
         }
         .onChange(of: portText) {
-            if !portEdited {
+            // The rule goes away once what is typed follows it, not only when the saved port is typed back.
+            if !portEdited || RemotePort.parse(portText) != nil {
                 portError = nil
             }
         }
