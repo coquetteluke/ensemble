@@ -82,6 +82,8 @@ public final class LocalModelsCenter {
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// Whether the check `refreshTask` runs looks at other runtimes' default addresses.
+    @ObservationIgnored private var refreshLooksForOthers = false
     @ObservationIgnored private var slowAnswers: [String: Int] = [:]
     @ObservationIgnored private var lastEngineReload: (date: Date, difference: Set<String>)?
     @ObservationIgnored private var lastLookForOthers: Date?
@@ -259,16 +261,19 @@ public final class LocalModelsCenter {
     /// Asks every server for its models. Without `force` it does nothing when the last check is less than
     /// `timing.refreshFloor` seconds old. Other runtimes' default addresses are looked at when `lookForOthers` is true,
     /// or when they were last looked at `timing.lookForOthersFloor` seconds ago or more. Calls made while a check runs
-    /// wait for that check instead of starting another.
+    /// wait for that check instead of starting another, unless they ask to look for other runtimes and that check does
+    /// not ("Check again" pressed during one of the page's own checks): then another check follows.
     public func refresh(force: Bool = false, lookForOthers: Bool = false) async {
-        if let running = refreshTask {
+        while let running = refreshTask {
+            let looked = refreshLooksForOthers
             await running.value
-            return
+            if !lookForOthers || looked { return }
         }
-        if !force, let last = lastChecked, now().timeIntervalSince(last) < timing.refreshFloor { return }
+        if !force, !lookForOthers, let last = lastChecked, now().timeIntervalSince(last) < timing.refreshFloor { return }
         let lookNow = lookForOthers || lastLookForOthers.map { now().timeIntervalSince($0) >= timing.lookForOthersFloor } ?? true
         let task = Task { await self.check(lookForOthers: lookNow) }
         refreshTask = task
+        refreshLooksForOthers = lookNow
         await task.value
     }
 
@@ -333,6 +338,10 @@ public final class LocalModelsCenter {
             let (status, forgiven) = status(of: server, answer: shown[server.id] ?? .timedOut)
             next.append(status)
             if forgiven { clear = false }
+        }
+        // Servers added while this check ran were not asked by it: they keep what they answered when they were added.
+        for server in self.servers where !servers.contains(server) {
+            if let current = status(for: server.id) { next.append(current) }
         }
         // Other runtimes are shown while they answer in their own shape, in the order they are looked for.
         var stillFound: [LocalServer] = []

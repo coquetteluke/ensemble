@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import EnsembleKit
 
@@ -399,6 +400,55 @@ import Testing
         #expect(requests.copies.count == 2)
     }
 
+    @Test func aServerAddedWhileACheckRunsStaysOnThePage() async throws {
+        // The page asks every 5 seconds; the user adds a server while one of those checks waits for Ollama.
+        let probe = GatedProbe(["ensemble-studio": .running(version: nil, models: Self.studioModels(), defaultContext: nil)], gated: "ollama")
+        let center = LocalModelsCenter.forTests(probe: probe)
+        let check = Task { await center.refresh(force: true) }
+        try await waitUntil("the check to ask Ollama") { probe.waiting }
+        let id = try #require(await center.addServer(address: "192.168.1.20:1234", name: "Studio"))
+        #expect(center.status(for: id)?.isRunning == true)
+
+        probe.open()
+        await check.value
+        // The check did not ask the new server, and does not take it off the page.
+        #expect(center.status(for: id)?.models.map(\.modelID) == Self.studioModels().map(\.modelID))
+        #expect(center.statuses.map(\.id) == ["ollama", "lmstudio", id])
+        // The next check asks it like any other.
+        await center.refresh(force: true)
+        #expect(center.statuses.map(\.id) == ["ollama", "lmstudio", id])
+    }
+
+    @Test func checkAgainDuringOneOfThePagesChecksStillLooksForOtherRuntimes() async throws {
+        let probe = GatedProbe([:], gated: "ollama")
+        probe.open()
+        let center = LocalModelsCenter.forTests(lookFor: Self.groups, probe: probe)
+        await center.refresh()
+        #expect(probe.count("ensemble-jan") == 1)
+
+        // One of the page's checks every 5 seconds, which does not look again so soon, waits for Ollama...
+        probe.close()
+        let pageCheck = Task { await center.refresh(force: true) }
+        try await waitUntil("the page's check to ask Ollama") { probe.waiting }
+        // ...when the user presses Check again, whose help says it looks for other runtimes. Ollama answers once
+        // Check again waits for the running check.
+        Task { probe.open() }
+        await center.refresh(force: true, lookForOthers: true)
+        await pageCheck.value
+        #expect(probe.count("ensemble-jan") == 2)
+        #expect(probe.count("ollama") == 3)
+
+        // A call that only wants the models waits for the running check and asks nothing more.
+        probe.close()
+        let another = Task { await center.refresh(force: true) }
+        try await waitUntil("the check to ask Ollama") { probe.waiting }
+        Task { probe.open() }
+        await center.refresh(force: true)
+        await another.value
+        #expect(probe.count("ollama") == 4)
+        #expect(probe.count("ensemble-jan") == 2)
+    }
+
     // MARK: States
 
     @Test func aServerThatWantsAKeyOrThatMacOSBlocksHasItsOwnState() async {
@@ -486,5 +536,56 @@ import Testing
         // An id that only looks like Ensemble's is not one.
         let other = ModelInfo(ref: ModelRef(providerID: "ensemble", id: "x"), name: "X", providerName: "Someone")
         #expect(ModelCatalog.folders([other], billing: nil).first { $0.maker == .local } == nil)
+    }
+}
+
+/// Answers at once, except for one server, whose question waits until `open()`.
+private final class GatedProbe: LocalRuntimeProbing, @unchecked Sendable {
+    private struct State {
+        var answers: [String: LocalProbeAnswer]
+        var gated: String
+        var waiter: CheckedContinuation<Void, Never>?
+        var isOpen = false
+        var asked: [String] = []
+    }
+
+    private let state: Mutex<State>
+
+    init(_ answers: [String: LocalProbeAnswer], gated: String) {
+        state = Mutex(State(answers: answers, gated: gated))
+    }
+
+    /// True while the gated server's question waits.
+    var waiting: Bool { state.withLock { $0.waiter != nil } }
+    /// How often the server `id` was asked.
+    func count(_ id: String) -> Int { state.withLock { $0.asked.filter { $0 == id }.count } }
+    /// Questions to the gated server wait again.
+    func close() { state.withLock { $0.isOpen = false } }
+
+    func open() {
+        let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.isOpen = true
+            defer { state.waiter = nil }
+            return state.waiter
+        }
+        waiter?.resume()
+    }
+
+    func answer(from server: LocalServer) async -> LocalProbeAnswer {
+        let gated = state.withLock { state -> Bool in
+            state.asked.append(server.id)
+            return state.gated == server.id && !state.isOpen
+        }
+        if gated {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let resumeNow = state.withLock { state -> Bool in
+                    if state.isOpen { return true }
+                    state.waiter = continuation
+                    return false
+                }
+                if resumeNow { continuation.resume() }
+            }
+        }
+        return state.withLock { $0.answers[server.id] ?? .refused }
     }
 }
