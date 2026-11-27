@@ -46,6 +46,8 @@ struct ComposerView: View {
     @State private var mentionFound: [FileTreeEntry] = []
     @State private var mentionFoundFor: String?
     @State private var mentionSelection = 0
+    /// The pointer is over the `@` menu.
+    @State private var mentionHovered = false
     /// Changes the text through the message field, so Undo and the cursor follow.
     @State private var textEditor = ComposerTextEditor()
 
@@ -100,6 +102,8 @@ struct ComposerView: View {
                                             pickMention(file)
                                             window.composerFocusToken &+= 1
                                         })
+                            .onHover { mentionHovered = $0 }
+                            .onDisappear { mentionHovered = false }
                             .padding(.bottom, theme.z(8))
                     } else if let panel = sideQuestionPanel {
                         panel.padding(.bottom, theme.z(8))
@@ -345,7 +349,9 @@ struct ComposerView: View {
 
     /// The search for what is typed now has not answered yet.
     private var mentionSearching: Bool {
-        guard snapshotMentionFiles == nil, let typed = mention.query?.text else { return false }
+        // A snapshot with no files draws the menu as it looks while the first search runs.
+        if let snapshotMentionFiles { return snapshotMentionFiles.isEmpty }
+        guard let typed = mention.query?.text else { return false }
         return mentionFoundFor != typed
     }
 
@@ -409,6 +415,8 @@ struct ComposerView: View {
 
     /// The message field reports an edit or a cursor move: the `@` menu opens, follows or closes.
     private func noteCursor(_ event: ComposerCursorEvent) {
+        // The keyboard went elsewhere: the menu closes, unless the pointer is on it (a click on a row picks it).
+        guard event.focused || !mentionHovered else { return }
         var next = mention
         if event.edited {
             next.textChanged(event.text, cursor: event.cursor)

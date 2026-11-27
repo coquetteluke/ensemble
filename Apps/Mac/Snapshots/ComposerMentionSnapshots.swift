@@ -4,8 +4,8 @@ import ImageIO
 import UniformTypeIdentifiers
 import EnsembleKit
 
-/// Snapshots for the message box work: the `@` file menu above the composer and the file viewer's bar with
-/// "Attach to message", in dark and light at the requested zoom. Then a check of the real composer in a window that
+/// Snapshots for the message box work: the `@` file menu above the composer (with files, and while it searches) and
+/// the file viewer's bar with "Attach to message", in dark and light at the requested zoom. Then a check of the real composer in a window that
 /// is never shown: Command-Up and Command-Down through the sent messages, picking a file from the `@` menu, Escape,
 /// and attaching from the Files pane. Called from `SnapshotRenderer.run`.
 @MainActor
@@ -38,6 +38,17 @@ enum ComposerMentionSnapshots {
                 }
                 .padding(24)
             }
+            // The moment before the first answer, in a folder where nothing found earlier matches.
+            written += save("composer-file-mention-searching-\(tone)", to: directory, width: 820, height: nil, zoom: zoom,
+                            scheme: scheme) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 80 * zoom)
+                    ComposerView(store: store, session: session, window: window, snapshotDraft: "Add a retry to @uploadqueue",
+                                 snapshotMentionFiles: [])
+                    StatusLine(store: store, session: session, window: window)
+                }
+                .padding(24)
+            }
             var theme: Theme = scheme == .dark ? .dark : .light
             theme.scale = zoom
             let content = FileViewerContent.make(sampleFile, language: "swift", theme: theme)
@@ -46,9 +57,9 @@ enum ComposerMentionSnapshots {
                 FileViewerPane(link: link, base: root, onClose: {}, topInset: 0, content: content, onAttach: { _ in })
             }
         }
+        written += checkLiveComposer(directory: directory)
         print("Rendered \(written.count) message box snapshots:")
         for path in written { print(path) }
-        checkLiveComposer()
         return written
     }
 
@@ -65,8 +76,10 @@ enum ComposerMentionSnapshots {
 
     // MARK: Live check
 
-    /// The real composer, with a session whose folder is a small made-up project in the temporary folder.
-    private static func checkLiveComposer() {
+    /// The real composer, with a session whose folder is a small made-up project in the temporary folder. Prints one
+    /// line with the results and returns the picture it took of the real `@` menu.
+    private static func checkLiveComposer(directory: URL) -> [String] {
+        var written: [String] = []
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ensemble-mention-check-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let names = ["Upload.swift", "UploadQueue.swift", "notes.md"]
@@ -77,7 +90,7 @@ enum ComposerMentionSnapshots {
             }
         } catch {
             print("Message box check: could not make the sample folder")
-            return
+            return []
         }
         // The folder as the file list spells it (the temporary folder is reached through a link).
         let root = folder.resolvingSymlinksInPath().path
@@ -99,23 +112,27 @@ enum ComposerMentionSnapshots {
         store.select(PreviewData.mainSessionID)
         let window = WindowState()
         window.route = .session
-        guard let session = store.session(PreviewData.mainSessionID) else { return }
+        guard let session = store.session(PreviewData.mainSessionID) else { return [] }
+        let size = CGSize(width: 820, height: 300)
         let rootView = ComposerView(store: store, session: session, window: window)
             .padding(24)
-            .frame(width: 820, height: 600, alignment: .bottom)
+            .frame(width: size.width, height: size.height, alignment: .bottom)
+            .background(Theme.dark.background)
             .ensembleTheme()
+            .environment(\.colorScheme, .dark)
             .environment(SnapshotRenderer.power)
         let hosting = NSHostingView(rootView: rootView)
-        let offscreen = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 600), styleMask: [.titled],
+        let offscreen = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
                                  backing: .buffered, defer: false)
         offscreen.isReleasedWhenClosed = false
+        offscreen.appearance = NSAppearance(named: .darkAqua)
         offscreen.contentView = hosting
         func spin(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
         spin(0.5)
         defer { offscreen.close() }
         guard let textView = findTextView(in: hosting) else {
             print("Message box check: text view not found")
-            return
+            return []
         }
         offscreen.makeFirstResponder(textView)
         func draft() -> String { window.draft(for: session.id) }
@@ -156,6 +173,15 @@ enum ComposerMentionSnapshots {
         let rows = session.items.count
         type("Look at @Upl")
         spin(1.0)
+        // The real menu, scroll view and all, above the real message field.
+        hosting.layoutSubtreeIfNeeded()
+        if let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            let url = directory.appendingPathComponent("composer-file-mention-live.png")
+            if let data = rep.representation(using: .png, properties: [:]), (try? data.write(to: url)) != nil {
+                written.append(url.path)
+            }
+        }
         press(#selector(NSResponder.moveDown(_:)))
         press(#selector(NSResponder.insertNewline(_:)))
         let picked = draft() == "Look at @Sources/UploadQueue.swift "
@@ -208,6 +234,7 @@ enum ComposerMentionSnapshots {
               + "file attached \(attached), nothing sent \(notSent), same file attached once \(once), "
               + "agent working \(working), Escape leaves it working \(stillWorking), Escape closes the menu \(escapeClosed), "
               + "Attach to message adds once \(paneAttaches), no button outside a session \(noButtonElsewhere)")
+        return written
     }
 
     private enum TestScale {

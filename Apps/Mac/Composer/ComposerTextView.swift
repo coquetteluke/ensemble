@@ -139,7 +139,7 @@ struct ComposerTextView: NSViewRepresentable {
             let text = textView.string
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.textView?.window?.firstResponder !== self.textView else { return }
-                self.parent.onCursor(ComposerCursorEvent(text: text, cursor: nil, edited: false))
+                self.parent.onCursor(ComposerCursorEvent(text: text, cursor: nil, edited: false, focused: false))
             }
         }
 
@@ -347,6 +347,8 @@ struct ComposerCursorEvent: Equatable {
     var cursor: Int?
     /// True for an edit, false when only the cursor moved.
     var edited: Bool
+    /// False when the field has just lost the keyboard.
+    var focused = true
 }
 
 /// The composer's handle on its message field, for changes that belong in the field's own history: a picked file
