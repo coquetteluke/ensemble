@@ -34,9 +34,11 @@ public struct ProviderEntry: Hashable, Sendable {
         self.models = models
     }
 
-    /// The context written for a model whose runtime does not say: small, so the engine never sends more than a
-    /// small server takes.
-    public static let unknownContext = 8192
+    /// The context written for a model whose runtime does not say. Not a small number: the engine's own instructions
+    /// take about 9k tokens, and with a limit below that it tries to compact the conversation before the first turn
+    /// and the turn fails ("Compaction summary did not match the required template", seen with 8192 against the
+    /// engine). A server that really runs with less fails or cuts the prompt instead, which the Local models page says.
+    public static let unknownContext = 32768
 
     /// The entry for `server` with its chat models. A model's context is the one it runs with, else the most it
     /// supports, else `unknownContext`; it may answer with a quarter of that, at most 8192 tokens. Tool calling is

@@ -266,10 +266,11 @@ import Testing
         #expect(entry.id == "ensemble-studio")
         #expect(entry.name == "Studio")
         #expect(entry.baseURL == "http://192.168.1.20:1234/v1")
-        // Embedding models are left out; the context is the running one, else the trained one, else a small default.
+        // Embedding models are left out; the context is the running one, else the trained one, else 32k: with less the
+        // engine cannot fit its own instructions and fails the first turn.
         #expect(entry.models.map(\.id) == ["google/gemma-4-12b", "qwen3-4b-mlx", "bare"])
-        #expect(entry.models.map(\.context) == [16384, 40960, 8192])
-        #expect(entry.models.map(\.output) == [4096, 8192, 2048])
+        #expect(entry.models.map(\.context) == [16384, 40960, 32768])
+        #expect(entry.models.map(\.output) == [4096, 8192, 8192])
         // Unknown tool calling is written as possible; only a clear no is written as no.
         #expect(entry.models.map(\.tools) == [true, false, true])
         #expect(entry.models.map(\.vision) == [true, false, false])
