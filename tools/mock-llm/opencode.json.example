@@ -13,6 +13,19 @@
           "capabilities": {"tools": true}
         }
       }
+    },
+    "mock-image": {
+      "name": "Mock images",
+      "package": "@opencode/ai/providers/openai-compatible/images",
+      "settings": {"baseURL": "http://127.0.0.1:PORT/v1", "apiKey": "mock"},
+      "models": {
+        "mock-image-1": {
+          "name": "Mock Image 1",
+          "type": "image",
+          "limit": {"context": 4000, "output": 0},
+          "capabilities": {"tools": false, "input": ["text"], "output": ["image"]}
+        }
+      }
     }
   },
   "experimental": {"schedules": true}
