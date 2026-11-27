@@ -74,8 +74,9 @@ final class AppEngine {
         let defaults = UserDefaults.standard
         newStore.defaultModel = defaults.string(forKey: "defaultModel").flatMap(ModelRef.init(string:))
         newStore.defaultPermissionMode = defaults.string(forKey: "defaultPermissionMode").flatMap(PermissionMode.init(rawValue:)) ?? .auto
-        // Ollama and LM Studio on this Mac: whether each answers, its models' size, context and tool calling. Sample
-        // data never asks this Mac's runtimes and never starts one.
+        // Ollama, LM Studio, other runtimes on their usual ports and servers added in Settings: whether each answers,
+        // its models' size, context and tool calling. OpenCode's config is only written from a button in Settings.
+        // Sample data never asks this Mac's runtimes, never starts one and never writes a config.
         newStore.watchLocalModels(Self.usePreview ? LocalModelSamples.center() : LocalModelsCenter.forThisMac(isPreview: false))
         store = newStore
         // Ensemble's tools for agents (propose_session, the browser tools); never in previews.

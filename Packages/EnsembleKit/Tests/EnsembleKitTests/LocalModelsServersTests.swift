@@ -89,9 +89,11 @@ import Testing
         #expect(center.entries(forServer: "ensemble-llamacpp", engineModels: [listed]).map(\.problem) == [nil])
         try await waitUntil("the engine's list to be reloaded after the change") { reloads >= 1 }
 
-        // Asked as an added server from now on, and no longer looked for on its address.
+        // Asked as an added server from now on, once per check, and no longer looked for on its address.
+        let askedBefore = probe.count("ensemble-llamacpp")
         await center.refresh(force: true, lookForOthers: true)
         #expect(center.statuses.map(\.id) == ["ollama", "lmstudio", "ensemble-llamacpp"])
+        #expect(probe.count("ensemble-llamacpp") == askedBefore + 1)
         #expect(probe.count("ensemble-port8080") == 0)
         // The next launch starts with it.
         let next = LocalModelsCenter.forTests(probe: probe, serverStore: store, providerConfig: folder.config)
