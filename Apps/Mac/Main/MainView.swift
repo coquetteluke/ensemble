@@ -120,6 +120,8 @@ struct MainView: View {
         .overlay(alignment: .topLeading) { if isSnapshot { SnapshotWindowChrome(window: window) } }
         .ignoresSafeArea()
         .environment(\.transcriptActions, actions)
+        // Row menus (sidebar rows, terminal tabs) stay quiet while the search overlay or the command palette is open.
+        .environment(\.rowMenusSuspended, search.overlay != nil)
         .searchLayer(search, store: store, window: window)
         .powerSessionSync(store: store)
         // Snapshots of each session's folder as its turns start, for the review pane's per-turn filter.
