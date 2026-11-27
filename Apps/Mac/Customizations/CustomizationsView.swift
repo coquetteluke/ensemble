@@ -8,7 +8,8 @@ import EnsembleKit
 struct CustomizationsView: View {
     @Bindable var model: CustomizationsModel
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var showFolderMenu = false
+    @State private var folderHovering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -36,7 +37,7 @@ struct CustomizationsView: View {
             folderMenu
             trustBadge
             if model.loading {
-                Spinner(size: theme.z(11))
+                Spinner(size: 11)
             }
             Spacer(minLength: 0)
             if let server = model.report?.openCodeServer {
@@ -45,7 +46,7 @@ struct CustomizationsView: View {
                     .foregroundStyle(theme.textTertiary)
                     .lineLimit(1)
             }
-            IconButton("arrow.clockwise", help: "Read the folder again", size: theme.z(26)) {
+            IconButton("arrow.clockwise", help: "Read the folder again", size: 26) {
                 Task { await model.load() }
             }
             .disabled(model.isFixed)
@@ -77,24 +78,41 @@ struct CustomizationsView: View {
         .background(RoundedRectangle(cornerRadius: theme.z(8), style: .continuous).fill(theme.hover))
     }
 
-    @ViewBuilder private var folderMenu: some View {
-        if isSnapshot {
+    /// The folder on show: opens the app's own menu with the recent folders and "Choose folder".
+    private var folderMenu: some View {
+        Button {
+            showFolderMenu.toggle()
+        } label: {
             folderLabel
-        } else {
-            Menu {
-                ForEach(model.recentFolders, id: \.self) { folder in
-                    Button(Format.abbreviatedPath(folder)) { model.folder = folder }
-                }
-                if !model.recentFolders.isEmpty { Divider() }
-                Button("Choose Folder\u{2026}") { model.chooseFolder() }
-            } label: {
-                folderLabel
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help(model.folder ?? "Choose the folder to show")
+                .padding(.horizontal, theme.z(8))
+                .frame(height: theme.z(26))
+                .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                    .fill(folderHovering || showFolderMenu ? theme.hover : .clear))
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { folderHovering = $0 }
+        .padding(.leading, -theme.z(8))
+        .help(model.folder ?? "Choose the folder to show")
+        .accessibilityLabel("Folder")
+        .accessibilityValue(model.folder.map(Format.abbreviatedPath) ?? "None chosen")
+        .appMenu(isPresented: $showFolderMenu, width: 340) {
+            Self.folderSections(recent: model.recentFolders, current: model.folder,
+                                choose: { model.folder = $0 }, browse: { model.chooseFolder() })
+        }
+    }
+
+    /// Recent folders with a check on the one shown, then "Choose folder".
+    static func folderSections(recent: [String], current: String?, choose: @escaping (String) -> Void,
+                               browse: @escaping () -> Void) -> [AppMenuSection] {
+        [AppMenuSection(id: "recent", items: recent.map { folder in
+            AppMenuItem(id: folder, title: Format.abbreviatedPath(folder), symbol: "folder",
+                        mark: folder == current ? .check : .none) { choose(folder) }
+        }),
+         AppMenuSection(id: "browse", items: [
+            AppMenuItem(id: "browse", title: "Choose folder\u{2026}", symbol: "folder.badge.plus", action: browse),
+         ])]
     }
 
     private var folderLabel: some View {
@@ -154,7 +172,7 @@ struct CustomizationsView: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         } else {
-            VStack { Spinner(size: theme.z(14)) }
+            VStack { Spinner(size: 14) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

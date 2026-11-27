@@ -53,7 +53,7 @@ struct CustomizationStatusPill: View {
 
     var body: some View {
         HStack(spacing: theme.z(4)) {
-            StatusDot(color, size: theme.z(6))
+            StatusDot(color, size: 6)
             Text(label)
                 .font(theme.font(size: 11, weight: .medium))
                 .foregroundStyle(theme.textSecondary)
@@ -135,50 +135,58 @@ struct CustomizationLine: View {
 struct CustomizationFileActions: View {
     let path: String
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var showOpenIn = false
+    @State private var hoveringOpenIn = false
+    @State private var hoveringReveal = false
 
     var body: some View {
         HStack(spacing: theme.z(10)) {
-            if isSnapshot {
+            Button {
+                showOpenIn.toggle()
+            } label: {
                 Text("Open in")
                     .font(theme.font(size: 11, weight: .medium))
                     .foregroundStyle(theme.accent)
-            } else {
-                openInMenu
+                    .underline(hoveringOpenIn || showOpenIn)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .onHover { hoveringOpenIn = $0 }
+            .help("Open \(path) in a code editor")
+            .appMenu(isPresented: $showOpenIn, width: 220) { Self.openInSections(path: path) }
             Button {
                 FileActions.reveal(FileLink(path: path))
             } label: {
                 Text("Reveal")
                     .font(theme.font(size: 11, weight: .medium))
                     .foregroundStyle(theme.accent)
+                    .underline(hoveringReveal)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { hoveringReveal = $0 }
             .help("Show \(path) in Finder")
             Spacer(minLength: 0)
         }
         .padding(.top, theme.z(1))
     }
 
-    private var openInMenu: some View {
-        Menu {
-            let items = FileActions.openInItems(for: FileLink(path: path))
-            if items.isEmpty {
-                Text("No code editor found")
-            }
-            ForEach(items) { item in
-                Button(item.title) { item.action?() }
-            }
-        } label: {
-            Text("Open in")
-                .font(theme.font(size: 11, weight: .medium))
-                .foregroundStyle(theme.accent)
+    /// One row per installed code editor, or a greyed-out line when there is none.
+    static func openInSections(path: String) -> [AppMenuSection] {
+        let editors = FileActions.openInItems(for: FileLink(path: path))
+        return openInSections(editors: editors.map { item in (item.title, { item.action?() }) })
+    }
+
+    static func openInSections(editors: [(title: String, open: () -> Void)]) -> [AppMenuSection] {
+        guard !editors.isEmpty else {
+            return [AppMenuSection(id: "editors", items: [
+                AppMenuItem(id: "none", title: "No code editor found", enabled: false) {},
+            ])]
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Open \(path) in a code editor")
+        return [AppMenuSection(id: "editors", title: "Open in", items: editors.enumerated().map { index, editor in
+            AppMenuItem(id: "editor.\(index)", title: editor.title, symbol: "chevron.left.forwardslash.chevron.right",
+                        action: editor.open)
+        })]
     }
 }
 
@@ -320,7 +328,7 @@ struct CustomizationMCPRow: View {
                         .disabled(busy)
                         .help("Disconnect \(server.name) and connect it again")
                 }
-                if busy, model.signIns[server.id] == nil { Spinner(size: theme.z(10)) }
+                if busy, model.signIns[server.id] == nil { Spinner(size: 10) }
                 Spacer(minLength: 0)
             }
             .padding(.top, theme.z(2))
