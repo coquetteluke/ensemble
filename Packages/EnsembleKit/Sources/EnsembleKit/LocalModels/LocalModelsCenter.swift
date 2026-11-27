@@ -75,6 +75,16 @@ public final class LocalModelsCenter {
     }
     #endif
 
+    /// A center that shows `statuses` and touches nothing: looking again finds the same, and starting starts nothing.
+    /// For previews and snapshot rendering.
+    public static func fixed(_ statuses: [LocalServerStatus]) -> LocalModelsCenter {
+        let runtimes = FixedLocalRuntimes(statuses)
+        let center = LocalModelsCenter(servers: statuses.map(\.server), probe: runtimes, launcher: runtimes)
+        center.statuses = statuses
+        center.lastChecked = Date()
+        return center
+    }
+
     // MARK: Reading
 
     public func status(for serverID: String) -> LocalServerStatus? {
@@ -313,4 +323,31 @@ public final class LocalModelsCenter {
         startProblems[serverID] = "\(server.name) did not answer after \(timing.startWaitSeconds) seconds. \(server.runtime.manualStart)"
         return false
     }
+}
+
+/// Servers that always answer the same, and a launcher that starts nothing. `LocalModelsCenter.fixed` is built on it,
+/// so a preview or a snapshot shows local runtimes without this Mac's runtimes being asked or started.
+public struct FixedLocalRuntimes: LocalRuntimeProbing, LocalRuntimeLauncher {
+    private let statuses: [String: LocalServerStatus]
+
+    public init(_ statuses: [LocalServerStatus]) {
+        self.statuses = Dictionary(statuses.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    public func answer(from server: LocalServer) async -> LocalProbeAnswer {
+        guard let status = statuses[server.id] else { return .refused }
+        switch status.state {
+        case .running(let version): return .running(version: version, models: status.models, defaultContext: status.defaultContext)
+        case .notInstalled, .notRunning: return .refused
+        case .otherProgram(let name): return .otherProgram(name)
+        case .addressNotAllowed: return .addressNotAllowed
+        }
+    }
+
+    /// A runtime's files are there unless its status says it is not installed.
+    public func exists(_ path: String) -> Bool {
+        statuses.values.contains { $0.state != .notInstalled && $0.server.runtime.installPaths.contains(path) }
+    }
+
+    public func start(_ method: LocalRuntime.Start) async throws {}
 }

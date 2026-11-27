@@ -194,6 +194,31 @@ import Testing
     }
     #endif
 
+    @Test func aFixedCenterShowsWhatItWasGivenAndTouchesNothing() async {
+        let ollama = LocalServerStatus(server: LocalServer(.ollama), state: .running(version: "0.40.17"), models: [.coder7b, .coder3bBase], defaultContext: 8192)
+        let lmStudio = LocalServerStatus(server: LocalServer(.lmStudio), state: .notRunning)
+        let center = LocalModelsCenter.fixed([ollama, lmStudio])
+        // Usable at once, with no check: this is what previews and snapshots draw.
+        #expect(center.statuses == [ollama, lmStudio])
+        #expect(center.problem(for: ModelRef(providerID: "lmstudio", id: "gemma-4-12b-it")) == .runtimeNotRunning(runtime: "LM Studio"))
+        #expect(center.problem(for: LocalModel.coder3bBase.ref) == .noToolCalling)
+        #expect(center.model(for: LocalModel.coder7b.ref)?.sizeBytes == 4_683_087_561)
+        // Looking again finds the same.
+        await center.refresh(force: true)
+        #expect(center.statuses == [ollama, lmStudio])
+        // "Installed, not running" has something to start with, and starting starts nothing, so it never answers.
+        #expect(center.startMethod(for: "lmstudio") == .command(path: "~/.lmstudio/bin/lms", arguments: ["server", "start"]))
+        #expect(center.startMethod(for: "ollama") != nil)
+        center.timing.startWaitSeconds = 1
+        #expect(await center.start("lmstudio") == false)
+        #expect(center.statuses == [ollama, lmStudio])
+
+        let none = LocalModelsCenter.fixed([LocalServerStatus(server: LocalServer(.ollama), state: .notInstalled)])
+        #expect(none.startMethod(for: "ollama") == nil)
+        await none.refresh(force: true)
+        #expect(none.statuses.map(\.state) == [.notInstalled])
+    }
+
     // MARK: Engine and runtime, joined
 
     @Test func entriesTellWhatTheRuntimeHasFromWhatTheEngineCanRun() async throws {
