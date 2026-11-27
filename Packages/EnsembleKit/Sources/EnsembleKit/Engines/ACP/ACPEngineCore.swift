@@ -444,6 +444,13 @@ actor ACPEngineCore {
             respond(key, generation: gen, id: rpcID, result: ACPPermissionAsk.outcome(optionID: ask.option(for: .once)?.id))
             return
         }
+        // Ensemble's own image tool asks with a card of its own (the model, who pays, where the prompt goes), so the
+        // agent's prompt for it is answered here. In plan mode the prompt stays.
+        if record.permissionMode != .plan, configuration.agentTools?.isAttaching == true,
+           EnsembleToolPassThrough.isImageTool(acpName: tool.name, rawInput: tool.rawInput) {
+            respond(key, generation: gen, id: rpcID, result: ACPPermissionAsk.outcome(optionID: ask.option(for: .once)?.id))
+            return
+        }
         let requestID = "acp-perm-" + UUID().uuidString.lowercased()
         let request = ACPPermissionMapping.request(id: requestID, sessionID: sessionID, tool: tool, directory: record.directory)
         let subject = definition.ensembleDecidesAuto && record.permissionMode == .auto

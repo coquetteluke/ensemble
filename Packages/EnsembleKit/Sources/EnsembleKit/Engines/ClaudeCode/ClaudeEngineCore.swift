@@ -22,6 +22,9 @@ actor ClaudeEngineCore {
         var basePermissions: JSONValue?
         /// The CLI confirmed the plan guard's ask rules (`ClaudePlanGuard`). No turn is sent in plan until it has.
         var planGuardOn = false
+        /// Ensemble's own tools are attached to this process and no project server shares their name, so a call to
+        /// `mcp__ensemble__generate_image` is Ensemble's (`EnsembleToolPassThrough`).
+        var ensembleTools = false
     }
 
     struct TranscriptSource: Sendable {
@@ -513,9 +516,13 @@ actor ClaudeEngineCore {
             break
         }
         // Ensemble's own tools (`AgentToolsServer`), in every folder: a private `--mcp-config` next to the snapshot.
+        var ensembleTools = false
         if let tools = Self.agentToolsFile(configuration.agentTools, sessionID: id, folder: snapshotFolder) {
             snapshotFolder = tools.folder
             snapshotArguments += tools.arguments
+            // A project server of the same name could answer in Ensemble's place: then nothing is let through.
+            let projectServers = ClaudeProjectSettings.snapshot(directory: record.directory)?.mcpServers ?? [:]
+            ensembleTools = projectServers[AgentToolsAttachment.serverName] == nil
         }
         let options = ClaudeLaunchOptions(sessionID: record.cliID, start: start, resumeAt: start == .new ? nil : record.resumeAt,
                                           model: model, effort: record.effort, permissionMode: record.permissionMode,
@@ -537,7 +544,7 @@ actor ClaudeEngineCore {
         decoder.reportsCost = record.billing == .apiKey
         live[id] = Live(process: process, decoder: decoder, bypassAllowed: record.permissionMode == .bypass,
                         launchedWithResumeAt: options.resumeAt != nil, trusted: trusted, readsProjectFiles: plan == .project,
-                        basePermissions: basePermissions)
+                        basePermissions: basePermissions, ensembleTools: ensembleTools)
         // A plan session gets the plan guard before its first turn (`ensurePlanGuard`, called by `send`).
         let gen = generation
         let lines = process.lines
@@ -718,6 +725,12 @@ actor ClaudeEngineCore {
                 case .ask:
                     break
                 }
+            }
+            // Ensemble's own image tool asks with a card of its own (the model, who pays, where the prompt goes), so the
+            // CLI's prompt for it is answered here. In plan mode the prompt stays.
+            if !inPlan, live[root]?.ensembleTools == true, EnsembleToolPassThrough.isImageTool(claudeToolName: prompt.toolName) {
+                try? write(root, prompt.response(decision: .once, message: nil))
+                return
             }
             // Plans and questions always wait for the user; in plan mode remembered rules approve nothing.
             if !prompt.isInteraction, !inPlan, rules[root]?.allows(prompt) == true {

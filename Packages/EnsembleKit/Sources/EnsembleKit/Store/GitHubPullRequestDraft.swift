@@ -112,9 +112,29 @@ extension SessionStore {
     /// when it wrote none). Shared by Write message (`draftCommitMessage`) and Write description. The copy (or, when
     /// the engine cannot copy sessions, a new hidden session in `directory`) runs in Ask mode with every permission
     /// prompt rejected, never shows in the sidebar, and is deleted afterwards.
+    ///
+    /// When the user routed commit and pull request text to a model (`RoutedTask.commitAndPullRequestText`), that model
+    /// is asked first, outside the session (`runRoutedText`: the prompt already carries the diff). If it fails, hits its
+    /// spending cap or writes nothing, the session's own model is asked as before. Either way `writtenByTrace` then says
+    /// which model wrote the text.
     func askHiddenCopy(_ prompt: String, title: String, sessionID: String?, directory: String,
                        timeout: Duration) async throws -> (text: String, error: String?) {
         let source = sessionID.flatMap { byID[$0] }
+        let traceSubject = Self.draftTraceSubject(title: title, sessionID: sessionID, directory: directory)
+        taskRouting.forgetTrace(for: .commitAndPullRequestText, subject: traceSubject)
+        let ownModel = source.map { effectiveModel(for: $0) } ?? defaultModel
+        var failedRoute: (name: String, reason: String)?
+        if let routed = route(for: .commitAndPullRequestText).model, !routed.isSameModel(as: ownModel) {
+            switch await runRoutedText(prompt, model: routed, directory: source?.directory ?? directory, timeout: timeout,
+                                       subjectSessionID: sessionID) {
+            case .success(let text):
+                taskRouting.note(RoutedJobTrace(task: .commitAndPullRequestText, model: routed, modelName: modelName(routed)),
+                                 subject: traceSubject)
+                return (text, nil)
+            case .failure(let failure):
+                failedRoute = (modelName(routed), failure.reason)
+            }
+        }
         let info: EngineSession
         if let sessionID, let history = historyControl,
            (engine as? any EngineForkAvailability)?.canFork(sessionID) ?? true,
@@ -155,7 +175,30 @@ extension SessionStore {
         }.joined(separator: "\n")
         var lastError: String?
         if case .error(_, let message)? = helper.items.last { lastError = message }
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            taskRouting.note(RoutedJobTrace(task: .commitAndPullRequestText, model: helper.info.model ?? ownModel,
+                                            modelName: modelName(helper.info.model ?? ownModel),
+                                            failedModelName: failedRoute?.name, failure: failedRoute?.reason),
+                             subject: traceSubject)
+        }
         return (text, lastError)
+    }
+
+    static func draftTraceSubject(title: String, sessionID: String?, directory: String) -> String {
+        "\(title)|\(sessionID ?? directory)"
+    }
+
+    /// Which model wrote the newest commit message for a session (or for a folder, without one). Nil until one was
+    /// written.
+    public func commitMessageTrace(sessionID: String?, directory: String) -> RoutedJobTrace? {
+        taskRouting.trace(for: .commitAndPullRequestText,
+                          subject: Self.draftTraceSubject(title: "Commit message", sessionID: sessionID, directory: directory))
+    }
+
+    /// Which model wrote the newest pull request title and description for a session (or for a folder, without one).
+    public func pullRequestTextTrace(sessionID: String?, directory: String) -> RoutedJobTrace? {
+        taskRouting.trace(for: .commitAndPullRequestText,
+                          subject: Self.draftTraceSubject(title: "Pull request description", sessionID: sessionID, directory: directory))
     }
 
     private func deleteHiddenCopy(_ id: String) async {

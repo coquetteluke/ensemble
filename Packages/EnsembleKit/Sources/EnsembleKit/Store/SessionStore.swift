@@ -92,6 +92,10 @@ public final class SessionStore {
     public let safetyCheck = SafetyCheckState()
     /// Goals that keep a session working until a condition is met (`GoalStore.swift`).
     public let goals = SessionGoals()
+    /// Which model does each side job: pictures, second opinions, titles, commit text (`TaskRouting.swift`).
+    public let taskRouting = TaskRoutingStore()
+    /// The cards of pictures agents made with `generate_image` (`ImageGeneration.swift`).
+    public let generatedImages = GeneratedImageStore()
     /// Backing session id that emitted each open permission/interaction request id.
     @ObservationIgnored var permissionBackingSessions: [String: String] = [:]
     /// Per-backing-session usage accumulated into a primary thread.
@@ -118,6 +122,8 @@ public final class SessionStore {
         worktrees.configure(fileURL: SessionWorktrees.defaultURL(isPreview: engine is PreviewEngine))
         threadLinks.configure(fileURL: SessionThreadLinks.defaultURL(isPreview: engine is PreviewEngine))
         sessionLinks.configure(fileURL: SessionLinks.defaultURL(isPreview: engine is PreviewEngine))
+        taskRouting.configure(fileURL: TaskRoutingStore.defaultURL(isPreview: engine is PreviewEngine))
+        generatedImages.configure(fileURL: GeneratedImageStore.defaultURL(isPreview: engine is PreviewEngine))
         syncRouterThreadLinks()
     }
 
@@ -504,6 +510,7 @@ public final class SessionStore {
                 afterApply(resolvedEvent)
                 backgroundDidApply(resolvedEvent)
                 goalDidApply(resolvedEvent)
+                routedTitleDidApply(resolvedEvent)
             }
         }
         switch event {

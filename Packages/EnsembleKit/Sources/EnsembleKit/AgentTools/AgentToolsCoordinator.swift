@@ -239,6 +239,21 @@ public struct AgentToolsEnvironment {
     public var targetDirectory: (String) -> String?
     /// Active member session ids belonging to a room id, for hop-limit propagation.
     public var roomMemberSessionIDs: (String) -> [String]
+    /// The image model the user chose for `generate_image` (`RoutedTask.imageGeneration`).
+    public var imageRoute: () -> ImageRouteAnswer
+    /// Makes one picture on the routed model.
+    public var generateImage: (ImageGenerationRequest) async -> Result<GeneratedImageData, ImageGenerationError>
+    /// Why a call to a model may not start now (its provider reached its daily spending cap), or nil.
+    public var spendingRefusal: (ModelRef) -> String?
+    /// Books what a picture cost, so it shows in Usage and counts against caps.
+    public var recordImageCost: (ImageCostRecord) -> Void
+    /// How many pictures may be made in one day, across all sessions.
+    public var imagesPerDay: () -> Int
+    /// Where pictures saved without a path go, or nil when there is no such folder (test runners).
+    public var generatedImagesFolder: () -> URL?
+    /// The model `ask_agent` uses when the agent names none (`RoutedTask.secondOpinion`), or nil for one from
+    /// another maker.
+    public var secondOpinionModel: (Session) -> (model: ModelRef, name: String)?
 
     public init(session: @escaping (String) -> Session?, browser: @escaping (String) -> (any AgentBrowserSurface)?,
                 isTrusted: @escaping (String) -> Bool, knownFolders: @escaping () -> [String],
@@ -260,7 +275,16 @@ public struct AgentToolsEnvironment {
                 providersNeedingTrust: @escaping () -> Set<String> = { [] },
                 targetPermissionMode: @escaping (String) -> PermissionMode? = { _ in nil },
                 targetDirectory: @escaping (String) -> String? = { _ in nil },
-                roomMemberSessionIDs: @escaping (String) -> [String] = { _ in [] }) {
+                roomMemberSessionIDs: @escaping (String) -> [String] = { _ in [] },
+                imageRoute: @escaping () -> ImageRouteAnswer = { .notSet },
+                generateImage: @escaping (ImageGenerationRequest) async -> Result<GeneratedImageData, ImageGenerationError> = { _ in
+                    .failure(.notSupported)
+                },
+                spendingRefusal: @escaping (ModelRef) -> String? = { _ in nil },
+                recordImageCost: @escaping (ImageCostRecord) -> Void = { _ in },
+                imagesPerDay: @escaping () -> Int = { ImageGenerationLimiter.defaultPerDay },
+                generatedImagesFolder: @escaping () -> URL? = { GeneratedImageFiles.appFolder() },
+                secondOpinionModel: @escaping (Session) -> (model: ModelRef, name: String)? = { _ in nil }) {
         self.session = session
         self.browser = browser
         self.isTrusted = isTrusted
@@ -282,6 +306,13 @@ public struct AgentToolsEnvironment {
         self.targetPermissionMode = targetPermissionMode
         self.targetDirectory = targetDirectory
         self.roomMemberSessionIDs = roomMemberSessionIDs
+        self.imageRoute = imageRoute
+        self.generateImage = generateImage
+        self.spendingRefusal = spendingRefusal
+        self.recordImageCost = recordImageCost
+        self.imagesPerDay = imagesPerDay
+        self.generatedImagesFolder = generatedImagesFolder
+        self.secondOpinionModel = secondOpinionModel
     }
 }
 
@@ -310,8 +341,22 @@ public final class AgentToolsCoordinator: AgentToolsHost {
     /// How long a permission card waits before the call is denied.
     @ObservationIgnored public var permissionTimeout: Duration = .seconds(300)
 
-    public init(environment: AgentToolsEnvironment) {
+    /// The cards of pictures made with `generate_image` (`AgentToolsCoordinator+Images.swift`). The store is observable
+    /// itself and saves its cards.
+    @ObservationIgnored public let images: GeneratedImageStore
+    @ObservationIgnored var imageLimiter = ImageGenerationLimiter()
+    @ObservationIgnored var imageWaiters: [String: CheckedContinuation<ImageApprovalAnswer, Never>] = [:]
+    /// Sessions whose user chose "Always in this session" on an image card.
+    @ObservationIgnored var imageGrants: Set<String> = []
+    /// How long one picture may take before the call fails with a clear message.
+    @ObservationIgnored public var imageTimeout: Duration = .seconds(120)
+    /// The clock (tests pass their own).
+    @ObservationIgnored public var now: () -> Date = Date.init
+    @ObservationIgnored public var calendar: Calendar = .autoupdatingCurrent
+
+    public init(environment: AgentToolsEnvironment, images: GeneratedImageStore = GeneratedImageStore()) {
         self.environment = environment
+        self.images = images
     }
 
     // MARK: AgentToolsHost
@@ -331,6 +376,8 @@ public final class AgentToolsCoordinator: AgentToolsHost {
             return await messageAgent(input, session: session, own: own)
         case .askAgent(let input):
             return await askAgent(input, session: session)
+        case .generateImage(let input):
+            return await generateImage(input, session: session, own: own, grants: caller.canUseSiteGrants)
         case .browser(let action):
             return await browser(action, session: session, siteGrants: caller.canUseSiteGrants)
         }
@@ -620,9 +667,14 @@ public final class AgentToolsCoordinator: AgentToolsHost {
         let resolvedModel: ModelRef?
         let resolvedName: String
         let matched: Bool
-        if !models.isEmpty {
+        // No model named: the one the user chose for second opinions, unless it is this session's own.
+        if input.wantsDefaultModel, let routed = environment.secondOpinionModel(session), !routed.model.isSameModel(as: session.model) {
+            resolvedModel = routed.model
+            resolvedName = routed.name
+            matched = true
+        } else if !models.isEmpty {
             let outcome = ProposalModelMatch.resolve(
-                asked: input.model,
+                asked: input.wantsDefaultModel ? "" : input.model,
                 models: models,
                 current: session.model,
                 preferOther: true
@@ -637,7 +689,12 @@ public final class AgentToolsCoordinator: AgentToolsHost {
             matched = fallback.matched
         }
         guard matched, let targetModel = resolvedModel else {
-            return .refused("No available model matches \"\(input.model)\".")
+            return .refused(input.wantsDefaultModel ? "No other model is available to ask."
+                                : "No available model matches \"\(input.model)\".")
+        }
+        // A helper run spends on the asked model's provider, so that provider's daily cap applies to it.
+        if let capRefusal = environment.spendingRefusal(targetModel) {
+            return .refused(capRefusal)
         }
 
         let isTrusted = environment.isTrusted(session.directory)
@@ -877,6 +934,7 @@ public final class AgentToolsCoordinator: AgentToolsHost {
         browserStates[sessionID] = nil
         proposals.removeAll { $0.sessionID == sessionID }
         exchangeLimiter.reset(session: sessionID)
+        forgetImages(sessionID)
         for index in exchanges.indices {
             exchanges[index].dismissedBy.insert(sessionID)
         }
