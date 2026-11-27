@@ -205,7 +205,10 @@ final class AgentToolsCenter {
                 id: opinion.id,
                 sessionID: opinion.sessionID,
                 itemID: opinion.itemID,
-                error: "At most \(Self.maxConcurrentSecondOpinions) second opinions can run at once. Wait for one to finish or dismiss it."
+                // Reviews of a turn share the limit and start on their own, so theirs says what was not done.
+                error: opinion.kind == .turnReview
+                    ? "No review: at most \(Self.maxConcurrentSecondOpinions) second opinions and reviews run at once. Try again once one has finished."
+                    : "At most \(Self.maxConcurrentSecondOpinions) second opinions can run at once. Wait for one to finish or dismiss it."
             )
             return
         }
