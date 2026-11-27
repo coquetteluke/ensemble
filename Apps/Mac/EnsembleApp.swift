@@ -7,9 +7,9 @@ import EnsembleKit
 @MainActor
 @Observable
 final class AppEngine {
-    static var usePreview: Bool {
-        CommandLine.arguments.contains("--preview") || ProcessInfo.processInfo.environment["ENSEMBLE_PREVIEW"] == "1"
-    }
+    /// Sample data instead of the real engine and files: `--preview`, `ENSEMBLE_PREVIEW=1`, or a snapshot render. The
+    /// switches live in one place (`SavedFilesGuard`), which the kit's own saved-file stores read too.
+    static var usePreview: Bool { SavedFilesGuard.usesSampleData() }
 
     let manager = EngineManager(defaultDirectory: NSHomeDirectory())
     private(set) var store: SessionStore?

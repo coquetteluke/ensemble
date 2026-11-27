@@ -1,11 +1,25 @@
 import SwiftUI
 import EnsembleKit
 
-/// Claude plan use: one bar per limit window (five-hour, weekly) with the time it resets.
+/// The session the pace hint acts on, for a view that draws a plan's limits.
+struct PlanPaceContext {
+    let store: SessionStore
+    /// The popover's session, or the selected one where no session is in view.
+    let session: SessionModel?
+    /// True where no session is in view (the Usage screen, Settings): the button then says which session it changes.
+    var namesSession = false
+}
+
+/// Claude plan use: one bar per limit window (five-hour, weekly) with the time it resets. Given a `pace` context, the
+/// pace hint (a lighter model for the session's next message) shows directly under the row whose pace warning it
+/// answers.
 struct PlanLimitsView: View {
     @Environment(\.theme) private var theme
     let limits: ClaudePlanLimits?
     var now = Date()
+    var pace: PlanPaceContext? = nil
+    /// What pressing the hint's button did; it stays until another session is shown.
+    @State private var paceOutcome: PlanPaceAdvice.Outcome?
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(8)) {
@@ -16,8 +30,13 @@ struct PlanLimitsView: View {
                         .foregroundStyle(theme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                ForEach(Self.rows(for: limits), id: \.name) { row in
+                let rows = Self.rows(for: limits)
+                let anchor = paceAnchor(rows: rows)
+                ForEach(Array(rows.enumerated()), id: \.element.name) { index, row in
                     PlanLimitRow(row: row, now: now)
+                    if index == anchor, let pace {
+                        PlanPaceSlot(context: pace, plan: .claude, windows: PlanPaceWindows.claude(limits), now: now, outcome: $paceOutcome)
+                    }
                 }
                 Text("Updated \(limits.updated.formatted(date: .omitted, time: .shortened))")
                     .font(theme.font(size: 11))
@@ -28,6 +47,18 @@ struct PlanLimitsView: View {
                     .foregroundStyle(theme.textTertiary)
             }
         }
+        .onChange(of: pace?.session?.id) { paceOutcome = nil }
+    }
+
+    /// The row the pace hint goes under: the first whose own pace warning counts for the session's model (a limit kept
+    /// for another tier does not), or the last row while only the result of a pressed button is left to show.
+    private func paceAnchor(rows: [Row]) -> Int? {
+        guard let pace, let session = pace.session else { return nil }
+        let counting = rows.firstIndex { row in
+            pace.store.paceAdvice(for: session, windows: [(row.name, row.utilization, row.resetsAt)], now: now) != nil
+        }
+        if let counting { return counting }
+        return paceOutcome != nil && !rows.isEmpty ? rows.count - 1 : nil
     }
 
     private func limitedText(_ limits: ClaudePlanLimits) -> String {
@@ -129,6 +160,8 @@ struct PlanLimitRow: View {
 struct ClaudePlanLimitsSection: View {
     @Environment(\.theme) private var theme
     let store: SessionStore
+    /// The session the pace hint acts on; nil shows the limits without it.
+    var pace: PlanPaceContext? = nil
     @State private var limits: ClaudePlanLimits?
 
     private var claude: ClaudeCodeEngine? {
@@ -141,7 +174,7 @@ struct ClaudePlanLimitsSection: View {
                 Text("Claude plan")
                     .font(theme.font(size: 12, weight: .semibold))
                     .foregroundStyle(theme.textSecondary)
-                PlanLimitsView(limits: limits)
+                PlanLimitsView(limits: limits, pace: pace)
             }
             .task {
                 while !Task.isCancelled {

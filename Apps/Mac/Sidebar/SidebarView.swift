@@ -177,9 +177,9 @@ struct SidebarView: View {
     // MARK: Sections
 
     private func pinnedSection(_ rows: [SidebarTreeRow], prompts: [String: Int]) -> some View {
-        let collapsed = isCollapsed("pinned")
+        let collapsed = isCollapsed(Self.pinnedKey)
         return VStack(alignment: .leading, spacing: theme.z(1)) {
-            SidebarSectionHeader(title: "Pinned", collapsed: collapsed, onToggle: { toggle("pinned") }) {
+            SidebarSectionHeader(title: "Pinned", collapsed: collapsed, onToggle: { toggle(Self.pinnedKey) }) {
                 EmptyView()
             }
             if !collapsed {
@@ -297,8 +297,11 @@ struct SidebarView: View {
         })
     }
 
-    /// Fold keys for linked sessions share `collapsedProjects` with folder paths; folder paths start with "/".
-    static let linksKeyPrefix = "links:"
+    /// Fold keys for linked sessions share `collapsedProjects` with folder paths; folder paths start with "/". The kit
+    /// owns the keys, so Command-1 to 9 (`SidebarArrangement.visibleOrder`) fold exactly what the sidebar folds.
+    static let linksKeyPrefix = SidebarArrangement.linksFoldKeyPrefix
+    /// The Pinned section's fold key.
+    static let pinnedKey = SidebarArrangement.pinnedFoldKey
 
     /// The Rooms section shows once rooms have loaded; while searching, only when a room matches.
     private func showsRooms(_ rooms: RoomsController) -> Bool {

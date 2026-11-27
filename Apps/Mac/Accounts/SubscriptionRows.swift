@@ -52,7 +52,9 @@ struct ClaudeAccountRow: View {
                         .foregroundStyle(theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    PlanLimitsView(limits: model.claudeLimits)
+                    // The pace hint acts on the selected session, which it names, since none is in view here.
+                    PlanLimitsView(limits: model.claudeLimits,
+                                   pace: model.store.map { PlanPaceContext(store: $0, session: $0.selected, namesSession: true) })
                 }
             } else if !model.hasClaudeEngine {
                 Text("The Claude engine is not set up in this window.")

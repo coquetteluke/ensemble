@@ -61,21 +61,21 @@ struct PlanUsageSections: View {
             VStack(alignment: .leading, spacing: theme.z(10)) {
                 // A rule between plans, so each one's "Updated" line stays with its own bars.
                 if index > 0 { HLine(color: theme.border) }
-                // Under the session's own plan, while a limit is running out: a lighter model for its next message.
-                Group {
-                    switch plan {
-                    case .claude:
-                        if let snapshot {
-                            PlanSectionHeader(plan: .claude) { PlanLimitsView(limits: snapshot.claude, now: snapshot.now) }
-                        } else {
-                            ClaudePlanLimitsSection(store: store)
-                        }
-                    case .googleAI:
-                        GooglePlanLimitsSection(store: store, modelID: current == .googleAI ? session?.info.model?.id : nil,
-                                                snapshot: snapshot)
+                // Under the session's own plan, while a limit is running out: a lighter model for its next message,
+                // right under the Claude limit that is running out, under the Google AI bars.
+                switch plan {
+                case .claude:
+                    let pace = PlanPaceContext(store: store, session: session)
+                    if let snapshot {
+                        PlanSectionHeader(plan: .claude) { PlanLimitsView(limits: snapshot.claude, now: snapshot.now, pace: pace) }
+                    } else {
+                        ClaudePlanLimitsSection(store: store, pace: pace)
                     }
+                case .googleAI:
+                    GooglePlanLimitsSection(store: store, modelID: current == .googleAI ? session?.info.model?.id : nil,
+                                            snapshot: snapshot)
+                        .planPaceHint(store: store, session: session, plan: plan, snapshot: snapshot)
                 }
-                .planPaceHint(store: store, session: session, plan: plan, snapshot: snapshot)
             }
             .padding(.top, theme.z(index == 0 ? 2 : 0))
         }

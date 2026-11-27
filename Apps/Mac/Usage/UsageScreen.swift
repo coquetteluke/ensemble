@@ -115,18 +115,18 @@ struct UsageScreen: View {
     }
 
     private var planCard: some View {
-        VStack(alignment: .leading, spacing: theme.z(10)) {
+        // The pace hint sits right under the limit that is running out.
+        let pace = PlanPaceContext(store: store, session: paceSession ?? store.selected, namesSession: true)
+        return VStack(alignment: .leading, spacing: theme.z(10)) {
             if let planLimits {
                 Text("Claude plan")
                     .font(theme.font(size: 12, weight: .semibold))
                     .foregroundStyle(theme.textSecondary)
-                PlanLimitsView(limits: planLimits)
+                PlanLimitsView(limits: planLimits, pace: pace)
             } else {
-                ClaudePlanLimitsSection(store: store)
+                ClaudePlanLimitsSection(store: store, pace: pace)
             }
         }
-        .planPaceHint(store: store, session: paceSession ?? store.selected, plan: .claude,
-                      snapshot: planLimits.map { PlanUsageSnapshot(plans: [.claude], claude: $0) }, namesSession: true)
         .modifier(PlanCardStyle())
     }
 

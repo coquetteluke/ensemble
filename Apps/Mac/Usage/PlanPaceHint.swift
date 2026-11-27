@@ -97,6 +97,29 @@ private struct PlanPaceHintModifier: ViewModifier {
     }
 }
 
+/// The pace hint inside a plan's limits (`PlanLimitsView`), under the row it answers: the result of a pressed button,
+/// or the offer while a limit the session's model counts against is running out and a lighter model can be named.
+/// Nothing for a session on another plan.
+struct PlanPaceSlot: View {
+    let context: PlanPaceContext
+    let plan: SubscriptionPlan
+    let windows: [PlanPaceAdvice.Window]
+    let now: Date
+    @Binding var outcome: PlanPaceAdvice.Outcome?
+
+    var body: some View {
+        if let session = context.session, PlanEngines.plan(of: session, store: context.store) == plan {
+            if let outcome {
+                PlanPaceResult(outcome: outcome)
+            } else if let advice = context.store.paceAdvice(for: session, windows: windows, now: now) {
+                PlanPaceOffer(advice: advice, sessionTitle: context.namesSession ? session.title : nil) {
+                    outcome = await context.store.usePaceAdvice(advice, for: session.id)
+                }
+            }
+        }
+    }
+}
+
 /// "Lighter model: Sonnet 5.5" and the button that makes the next message use it. Side by side when there is room,
 /// the button under the line in the narrow usage popover. There a long model name wraps and a long button title is
 /// cut, so neither runs past the popover's edge.
