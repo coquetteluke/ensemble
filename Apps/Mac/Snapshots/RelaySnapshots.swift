@@ -65,10 +65,28 @@ enum RelaySnapshots {
                 written.append(path)
             }
 
+            // A port that cannot be used: the typed text stays, with the rule under it and Save beside it.
+            let badPort = RemoteControlController.snapshot(relayStatus: .connected)
+            if let path = capture(
+                RemoteControlSettingsView(controller: badPort, initialPortText: "80", initialPortError: RemotePort.rule),
+                size: CGSize(width: 640, height: 640), zoom: zoom, scheme: scheme,
+                to: directory.appendingPathComponent("relay-settings-port-error-\(tone)\(suffix).png")
+            ) {
+                written.append(path)
+            }
+
             let pairing = RemoteControlController.snapshot(relayStatus: .connected)
             if let path = captureFitting(RemotePairingView(controller: pairing),
                                          width: 620, zoom: zoom, scheme: scheme,
                                          to: directory.appendingPathComponent("relay-pairing-\(tone)\(suffix).png")) {
+                written.append(path)
+            }
+
+            // Regenerate code pressed: the question takes the place of the buttons, inside the sheet.
+            let pairingConfirm = RemoteControlController.snapshot(relayStatus: .connected)
+            if let path = captureFitting(RemotePairingView(controller: pairingConfirm, confirmingRegenerate: true),
+                                         width: 620, zoom: zoom, scheme: scheme,
+                                         to: directory.appendingPathComponent("relay-pairing-regenerate-\(tone)\(suffix).png")) {
                 written.append(path)
             }
 
@@ -83,6 +101,8 @@ enum RelaySnapshots {
         checkController()
         print("Rendered \(written.count) relay snapshots:")
         for path in written { print(path) }
+        // The launch screens and the error banner have no line of their own in `SnapshotRenderer.run` yet.
+        written += StatusScreenSnapshots.render(to: directory, zoom: zoom)
         return written
     }
 

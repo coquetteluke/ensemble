@@ -46,9 +46,8 @@ enum SafetyCheckSnapshots {
                 written.append(path)
             }
 
-            let form = Form { SafetyCheckSettingsSection(store: store, defaults: defaults, loadsModels: false) }
-                .formStyle(.grouped)
-            if let path = capture(form, size: CGSize(width: 640, height: 470), zoom: zoom, scheme: scheme,
+            let form = SettingsSectionSnapshot { SafetyCheckSettingsSection(store: store, defaults: defaults, loadsModels: false) }
+            if let path = capture(form, size: CGSize(width: 640, height: 600), zoom: zoom, scheme: scheme,
                                   to: directory.appendingPathComponent("settings-safety-check-\(tone)\(suffix).png")) {
                 written.append(path)
             }

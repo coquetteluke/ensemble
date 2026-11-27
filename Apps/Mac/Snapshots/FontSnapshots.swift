@@ -41,7 +41,7 @@ enum FontSnapshots {
 
             let formHeight = CGFloat(290 + 63 * fonts.count)
             for role in FontRole.allCases {
-                let form = Form { FontSettingsSection(role: role) }.formStyle(.grouped)
+                let form = SettingsSectionSnapshot { FontSettingsSection(role: role) }
                 if let path = capture(form, size: CGSize(width: 640, height: formHeight), zoom: zoom, scheme: scheme,
                                       to: directory.appendingPathComponent("settings-\(role.rawValue)-font-\(tone)\(suffix).png")) {
                     written.append(path)
@@ -109,7 +109,7 @@ enum FontSnapshots {
         }
         for scheme in [ColorScheme.dark, .light] {
             let tone = scheme == .dark ? "dark" : "light"
-            let form = Form { FontSettingsSection(store: added, problems: problems) }.formStyle(.grouped)
+            let form = SettingsSectionSnapshot { FontSettingsSection(store: added, problems: problems) }
             let height = CGFloat(290 + 63 * added.choices.count + 24 * problems.count)
             if let path = capture(form, size: CGSize(width: 640, height: height), zoom: zoom, scheme: scheme,
                                   to: directory.appendingPathComponent("settings-chat-font-added-\(tone)\(suffix).png")) {
