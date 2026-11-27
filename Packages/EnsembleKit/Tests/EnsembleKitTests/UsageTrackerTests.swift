@@ -415,6 +415,63 @@ struct UsageTrackerTests {
         #expect(models[1].billingLabel == "Plan")
     }
 
+    @Test func aSessionDeletedBeforeTheNextLookIsCountedFirst() async throws {
+        let store = makeStore()
+        let tracker = makeTracker(store)
+        tracker.setBilling(["openai": .apiKey, "anthropic": .apiKey])
+        let before = tracker.report(.today).total
+
+        // A helper session (a second opinion, a commit message draft) is made, answers and is deleted between two looks.
+        let helper = EngineSession(id: "helper", title: "Second opinion", directory: "/tmp/app", model: Self.anthropic, updated: now)
+        store.apply(.sessionCreated(helper))
+        store.apply(.usageUpdated(sessionID: "helper", Usage(inputTokens: 3000, outputTokens: 400, costUSD: 0.4)))
+        store.apply(.sessionDeleted(sessionID: "helper"))
+        #expect(store.session("helper") == nil)
+
+        let after = tracker.report(.today)
+        #expect(abs(after.total.apiCostUSD - before.apiCostUSD - 0.4) < 0.0001, "the helper's cost is in today's total")
+        #expect(after.total.tokens - before.tokens == 3400)
+        #expect(tracker.spentToday(providerID: "anthropic") == 0.4, "and counts toward its provider's cap")
+        #expect(after.models.contains { $0.id == "model:anthropic/claude-sonnet-5" && $0.apiCostUSD == 0.4 })
+        #expect(after.sessions.contains { $0.name == "Second opinion" })
+        #expect(!tracker.sample(), "it is not counted twice")
+
+        // The same through the store's own delete (a session the user deletes right after a turn).
+        store.apply(.usageUpdated(sessionID: "api", Usage(inputTokens: 5000, outputTokens: 1000, costUSD: 1.0)))
+        await store.delete("api")
+        #expect(store.session("api") == nil)
+        #expect(tracker.spentToday(providerID: "openai") == 1.0)
+    }
+
+    #if os(macOS)
+    /// The real helper path: `OneShotPromptRunner` (second opinions, ask_agent) makes a session on the engine, sends one
+    /// prompt and deletes the session as soon as the turn ends. The store only sees the engine's events.
+    @Test func aOneShotHelperRunIsCountedAlthoughItsSessionIsDeletedAtOnce() async throws {
+        let engine = HelperUsageFakeEngine(name: "fake")
+        let store = SessionStore(engine: engine)
+        store.background.timerEnabled = false
+        await store.start()
+        defer { store.stopListening() }
+        let fixed = now
+        let tracker = UsageTracker(storage: InMemoryUsageStorage(), now: { fixed }, calendar: utc)
+        tracker.setBilling(["anthropic": .apiKey])
+        tracker.attach(to: store, sampling: false)
+        #expect(tracker.report(.today).total.usage == .zero)
+
+        let result = await OneShotPromptRunner.run(api: engine, directory: "/tmp/app", model: Self.anthropic, prompt: "Is this right?")
+        #expect(result == .answered("Looks right."))
+        let helperID = try #require(engine.helperSessionID)
+        #expect(engine.calls.contains("delete:\(helperID)"))
+        // Events reach the store in order, so once it has a session announced after the delete, the delete was applied.
+        engine.send(.sessionCreated(EngineSession(id: "after", title: "After", directory: "/tmp/app", model: Self.anthropic, updated: now)))
+        try await waitUntil("the store caught up with the engine's events") { store.session("after") != nil }
+
+        #expect(store.session(helperID) == nil)
+        #expect(tracker.spentToday(providerID: "anthropic") == 0.3)
+        #expect(tracker.report(.today).total.tokens == 2500)
+    }
+    #endif
+
     @Test func unknownProvidersCountAsAPIKeysExceptTheSubscriptionEngines() {
         let tracker = UsageTracker(storage: InMemoryUsageStorage(), now: { Date() }, calendar: utc)
         #expect(tracker.billing(providerID: "somewhere", modelID: "m") == .apiKey)
@@ -423,5 +480,33 @@ struct UsageTrackerTests {
         tracker.setBilling(["github-copilot/gpt-5.5": .subscription])
         #expect(tracker.billing(providerID: "github-copilot") == .subscription)
         #expect(tracker.billing(providerID: "github-copilot", modelID: "gpt-5.5") == .subscription)
+    }
+}
+
+/// An engine that behaves like a real one around a helper run: it announces the session it makes, answers a prompt
+/// with one line and its usage, and announces the delete.
+private final class HelperUsageFakeEngine: RouterFakeEngine, @unchecked Sendable {
+    var helperSessionID: String? { state.withLock { $0.sessions.last?.id } }
+
+    override func createSession(directory: String, model: ModelRef?, agent: String?, permissionMode: PermissionMode,
+                                parentID: String?) async throws -> EngineSession {
+        let session = try await super.createSession(directory: directory, model: model, agent: agent, permissionMode: permissionMode,
+                                                    parentID: parentID)
+        send(.sessionCreated(session))
+        return session
+    }
+
+    override func prompt(_ sessionID: String, text: String, files: [URL]) async throws {
+        try await super.prompt(sessionID, text: text, files: files)
+        send(.activity(sessionID: sessionID, .working))
+        send(.textEnded(sessionID: sessionID, itemID: "answer", text: "Looks right."))
+        send(.usageUpdated(sessionID: sessionID, Usage(inputTokens: 2000, outputTokens: 500, costUSD: 0.3)))
+        send(.activity(sessionID: sessionID, .idle))
+        send(.executionEnded(sessionID: sessionID, outcome: "completed", error: nil))
+    }
+
+    override func deleteSession(_ sessionID: String) async throws {
+        try await super.deleteSession(sessionID)
+        send(.sessionDeleted(sessionID: sessionID))
     }
 }

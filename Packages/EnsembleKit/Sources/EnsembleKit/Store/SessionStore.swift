@@ -1254,6 +1254,8 @@ public final class SessionStore {
     /// Removes a session. `remember` keeps its id so late events cannot bring it back (deletes);
     /// a session that is only missing from a list reload is not remembered.
     private func removeSession(_ sessionID: String, remember: Bool = true) {
+        // Counted one last time: a helper session is deleted the moment it answers, before the usage tracker's next look.
+        usageTracker?.sample()
         if remember { deletedSessionIDs.insert(sessionID) }
         localEdits[sessionID] = nil
         if let primaryID = threadLinks.primarySessionID(for: sessionID) {
