@@ -52,9 +52,11 @@ public struct LocalRuntime: Hashable, Sendable, Identifiable {
     public var startMethods: [Start]
     /// What the user has to do when Ensemble cannot start it, as a sentence.
     public var manualStart: String
+    /// Where to get the runtime when it is not installed. Nil when there is no one place.
+    public var downloadPage: URL?
 
     public init(id: String, name: String, defaultAddress: URL, listing: Listing, foundByEngine: Bool = false,
-                installPaths: [String] = [], startMethods: [Start] = [], manualStart: String? = nil) {
+                installPaths: [String] = [], startMethods: [Start] = [], manualStart: String? = nil, downloadPage: URL? = nil) {
         self.id = id
         self.name = name
         self.defaultAddress = defaultAddress
@@ -63,6 +65,7 @@ public struct LocalRuntime: Hashable, Sendable, Identifiable {
         self.installPaths = installPaths
         self.startMethods = startMethods
         self.manualStart = manualStart ?? "Start \(name) yourself."
+        self.downloadPage = downloadPage
     }
 
     /// Ollama. Its menu bar app runs the server; without the app, `ollama serve` is the server.
@@ -72,14 +75,14 @@ public struct LocalRuntime: Hashable, Sendable, Identifiable {
         startMethods: [.openApp(path: "/Applications/Ollama.app"), .openApp(path: "~/Applications/Ollama.app"),
                        .server(path: "/usr/local/bin/ollama", arguments: ["serve"]),
                        .server(path: "/opt/homebrew/bin/ollama", arguments: ["serve"])],
-        manualStart: "Open Ollama.")
+        manualStart: "Open Ollama.", downloadPage: URL(string: "https://ollama.com/download"))
 
     /// LM Studio. Opening its app does not start the server; its command line tool does (`lms server start`).
     public static let lmStudio = LocalRuntime(
         id: "lmstudio", name: "LM Studio", defaultAddress: URL(string: "http://127.0.0.1:1234")!, listing: .lmStudio, foundByEngine: true,
         installPaths: ["/Applications/LM Studio.app", "~/Applications/LM Studio.app", "~/.lmstudio/bin/lms"],
         startMethods: [.command(path: "~/.lmstudio/bin/lms", arguments: ["server", "start"])],
-        manualStart: "Open LM Studio and start its local server.")
+        manualStart: "Open LM Studio and start its local server.", downloadPage: URL(string: "https://lmstudio.ai"))
 
     /// The runtimes Ensemble looks for on its own.
     public static let known: [LocalRuntime] = [.ollama, .lmStudio]

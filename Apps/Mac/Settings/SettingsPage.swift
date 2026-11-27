@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import EnsembleKit
 
 /// Settings as a page in the centre of the main window: a header row with Back and the title, the sections on the
@@ -14,6 +15,8 @@ struct SettingsPage: View {
     var leadingInset: CGFloat = 0
     /// Snapshots pass a Customizations model with sample data.
     var customizationsModel: CustomizationsModel?
+    /// The memory Local models compares model sizes with. Nil is this Mac's; snapshots pass a fixed amount.
+    var localModelsMemory: UInt64?
 
     @AppStorage(CustomizationsFocus.tabKey) private var tab = SettingsSection.general.rawValue
     @Environment(\.theme) private var theme
@@ -31,6 +34,8 @@ struct SettingsPage: View {
                 VLine(color: theme.separator.opacity(0.7))
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    // Escape in a field of a section, when the field gets it before Back does: leave the field.
+                    .onExitCommand { _ = SettingsEscape.leaveField(after: NSApp.currentEvent, in: NSApp.keyWindow) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -44,20 +49,7 @@ struct SettingsPage: View {
             if leadingInset > 0 {
                 Color.clear.frame(width: leadingInset, height: 1)
             }
-            Button(action: onClose) {
-                HStack(spacing: theme.z(4)) {
-                    Image(systemName: "chevron.left")
-                        .font(theme.font(size: 11, weight: .semibold))
-                    Text("Back")
-                        .font(theme.font(size: 12.5))
-                }
-                .foregroundStyle(theme.textSecondary)
-                .padding(.horizontal, theme.z(8))
-                .frame(height: theme.z(26))
-            }
-            .buttonStyle(RowButtonStyle(cornerRadius: theme.z(7)))
-            .keyboardShortcut(.cancelAction)
-            .help("Back (Esc)")
+            SettingsBackButton(onClose: onClose)
             Text("Settings")
                 .font(theme.font(size: 13.5, weight: .semibold))
                 .foregroundStyle(theme.textPrimary)
@@ -124,6 +116,29 @@ struct SettingsPage: View {
                 }
                 .padding(.horizontal, theme.z(SettingsPage.contentInset - 16))
             }
+        case .localModels:
+            // Check again sits on the title's line, as a page action.
+            AdaptiveScroll(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .center, spacing: theme.z(12)) {
+                        title
+                        Spacer(minLength: 0)
+                        if let center = store.localModels {
+                            LocalModelsCheckButton(center: center)
+                                // The title has 26 points above and 18 below: this centres the button on its text.
+                                .padding(.top, theme.z(8))
+                                .padding(.trailing, theme.z(SettingsPage.contentInset))
+                        }
+                    }
+                    LocalModelsSettingsView(store: store, physicalMemory: localModelsMemory ?? ProcessInfo.processInfo.physicalMemory)
+                        .settingsControls()
+                        .foregroundStyle(theme.textPrimary)
+                        .padding(.horizontal, theme.z(SettingsPage.contentInset))
+                        .padding(.bottom, theme.z(32))
+                }
+                .frame(maxWidth: theme.z(SettingsPage.maxContentWidth + 2 * SettingsPage.contentInset), alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         case .remote:
             AdaptiveScroll(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -179,7 +194,7 @@ struct SettingsPage: View {
             case .engine: EngineSettingsView(store: store)
             case .power: PowerSettingsTab()
             case .github: GitHubSettingsTab()
-            case .accounts, .customizations, .remote: EmptyView()
+            case .accounts, .customizations, .remote, .localModels: EmptyView()
             }
         }
         .settingsControls()
@@ -210,6 +225,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case accounts
     case alerts
     case models
+    case localModels
     case engine
     case power
     case remote
@@ -224,6 +240,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .accounts: "Accounts"
         case .alerts: "Alerts"
         case .models: "Models"
+        case .localModels: "Local models"
         case .engine: "Engine"
         case .power: "Power"
         case .remote: "Remote"
@@ -238,11 +255,55 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .accounts: "person.crop.circle"
         case .alerts: "bell.badge"
         case .models: "cpu"
+        case .localModels: "laptopcomputer"
         case .engine: "server.rack"
         case .power: "cup.and.saucer"
         case .remote: "iphone"
         case .github: "arrow.triangle.pull"
         case .customizations: "puzzlepiece.extension"
         }
+    }
+}
+
+/// Settings' Back button. It owns Escape for the page (`.cancelAction`), but Escape typed while a text field has the
+/// keyboard only takes the keyboard out of the field: what was typed stays, and Settings stays open. The next Escape
+/// goes back. A click always goes back.
+struct SettingsBackButton: View {
+    let onClose: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Button {
+            if SettingsEscape.leaveField(after: NSApp.currentEvent, in: NSApp.keyWindow) { return }
+            onClose()
+        } label: {
+            HStack(spacing: theme.z(4)) {
+                Image(systemName: "chevron.left")
+                    .font(theme.font(size: 11, weight: .semibold))
+                Text("Back")
+                    .font(theme.font(size: 12.5))
+            }
+            .foregroundStyle(theme.textSecondary)
+            .padding(.horizontal, theme.z(8))
+            .frame(height: theme.z(26))
+        }
+        .buttonStyle(RowButtonStyle(cornerRadius: theme.z(7)))
+        .keyboardShortcut(.cancelAction)
+        .help("Back (Esc)")
+    }
+}
+
+/// Escape on the Settings page while a text field has the keyboard.
+@MainActor
+enum SettingsEscape {
+    /// When `event` is a press of Escape and a text field in its window (else `window`) has the keyboard, the field
+    /// gives the keyboard up and this returns true. Otherwise it changes nothing and returns false: Escape with no field
+    /// in use, and any click, go back.
+    static func leaveField(after event: NSEvent?, in window: NSWindow?) -> Bool {
+        guard let event, event.type == .keyDown, event.keyCode == 53,
+              let window = event.window ?? window,
+              let editor = window.firstResponder as? NSTextView, editor.isEditable else { return false }
+        window.makeFirstResponder(nil)
+        return true
     }
 }

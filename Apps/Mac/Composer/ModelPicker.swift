@@ -39,6 +39,10 @@ final class ModelPickerAccess {
 /// maker at the top (keys 1 to 9 pick them), that maker's Older models, a folder for every other maker, then Effort
 /// and Fast mode. Picking a model that runs on a subscription and on an API key asks which, remembers the answer, and
 /// asks for the key right there when none is saved yet. Search looks through every folder.
+///
+/// Models on this Mac are grouped by the program that runs them, with what that program says: a stopped runtime greys
+/// its models out and offers to start it, a model without tool calling is greyed out, and a small context is a
+/// warning. Any model that cannot do the job (`ModelFit`) is marked the same way.
 struct ModelPickerView: View {
     /// What the picker can do besides picking: pay options, key entry, effort and fast mode. Nil in the schedule
     /// editor, where a pick only sets the model.
@@ -51,6 +55,9 @@ struct ModelPickerView: View {
     let billing: [String: ModelBilling]?
     let current: ModelRef?
     let context: SessionContext?
+    /// The store whose local runtimes and fit rules mark the rows when `context` has none (the new session page, where
+    /// the job is a new agent session). Nil leaves the rows unmarked, as in the schedule editor.
+    let notesStore: SessionStore?
     let onPick: (ModelRef) -> Void
 
     @Environment(\.theme) private var theme
@@ -67,6 +74,7 @@ struct ModelPickerView: View {
     @State private var keyBusy = false
     @State private var keyProblem: String?
     @State private var access = ModelPickerAccess.shared
+    @State private var showEffort = false
 
     struct KeyEntry: Equatable {
         var choiceID: String
@@ -74,12 +82,13 @@ struct ModelPickerView: View {
     }
 
     init(models: [ModelInfo], billing: [String: ModelBilling]?, current: ModelRef?, context: SessionContext?,
-         initialQuery: String = "", initialOpen: Set<String> = [], initialOptionsFor: String? = nil,
+         notesStore: SessionStore? = nil, initialQuery: String = "", initialOpen: Set<String> = [], initialOptionsFor: String? = nil,
          initialKeyEntry: KeyEntry? = nil, onPick: @escaping (ModelRef) -> Void) {
         self.models = models
         self.billing = billing
         self.current = current
         self.context = context
+        self.notesStore = notesStore
         self.onPick = onPick
         _query = State(initialValue: initialQuery)
         _open = State(initialValue: initialOpen)
@@ -113,7 +122,7 @@ struct ModelPickerView: View {
                             }
                         }
                     } else {
-                        Text(models.isEmpty ? "No models. Add an API key in Settings." : "No models")
+                        Text(models.isEmpty ? "No models. Set up an account in Settings > Accounts, or start Ollama or LM Studio." : "No models")
                             .font(theme.font(size: 12.5))
                             .foregroundStyle(theme.textTertiary)
                             .padding(theme.z(10))
@@ -132,9 +141,17 @@ struct ModelPickerView: View {
             guard !isSnapshot, let store = context?.store else { return }
             await access.load(store: store)
         }
+        .task {
+            // What Ollama and LM Studio say now: started, stopped, models pulled (no more than every 30 seconds).
+            guard !isSnapshot, let center = markingStore?.localModels else { return }
+            await center.refresh()
+        }
     }
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// The store that marks rows: the session's, else `notesStore`.
+    private var markingStore: SessionStore? { context?.store ?? notesStore }
 
     /// Width of the "..." column at the end of model rows.
     static let payColumn: CGFloat = 24
@@ -185,12 +202,83 @@ struct ModelPickerView: View {
         }
         if isOpen {
             VStack(alignment: .leading, spacing: theme.z(1)) {
-                ForEach(folder.current) { choice in
-                    modelRow(choice, shortcut: nil)
+                if folder.maker == .local {
+                    localRows(folder)
+                } else {
+                    ForEach(folder.current) { choice in
+                        modelRow(choice, shortcut: nil)
+                    }
+                    olderRow(folder, indent: 1)
                 }
-                olderRow(folder, indent: 1)
             }
             .padding(.leading, theme.z(14))
+        }
+    }
+
+    /// "On this Mac": a group per runtime, each under its name, with a Start row while the runtime is installed and
+    /// not running.
+    @ViewBuilder private func localRows(_ folder: ModelFolder) -> some View {
+        ForEach(ModelCatalog.localGroups(folder)) { group in
+            sectionTitle(group.name)
+            if let center = markingStore?.localModels {
+                startRow(group, center: center)
+            }
+            ForEach(group.choices) { choice in
+                modelRow(choice, shortcut: nil)
+            }
+        }
+    }
+
+    /// "Start Ollama" for a runtime that is installed and not running, a spinner while it starts, and why the last
+    /// start did not work. When Ensemble cannot start it, what to do instead.
+    @ViewBuilder private func startRow(_ group: LocalModelGroup, center: LocalModelsCenter) -> some View {
+        if let status = center.status(for: group.id), status.state == .notRunning {
+            let name = status.server.name
+            if center.starting.contains(group.id) {
+                HStack(spacing: theme.z(8)) {
+                    Spinner(size: 10)
+                        .frame(width: theme.z(12))
+                    Text("Starting \(name)")
+                        .font(theme.font(size: 13))
+                        .foregroundStyle(theme.textSecondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, theme.z(10))
+                .frame(height: theme.z(30))
+            } else if center.startMethod(for: group.id) != nil {
+                Button {
+                    Task { await center.start(group.id) }
+                } label: {
+                    HStack(spacing: theme.z(8)) {
+                        Image(systemName: "play.fill")
+                            .font(theme.font(size: 10))
+                            .foregroundStyle(theme.textSecondary)
+                            .frame(width: theme.z(12))
+                        Text("Start \(name)")
+                            .font(theme.font(size: 13))
+                            .foregroundStyle(theme.textPrimary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, theme.z(10))
+                    .frame(height: theme.z(30))
+                }
+                .buttonStyle(RowButtonStyle(raised: true))
+            } else {
+                Text(status.server.runtime.manualStart)
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, theme.z(10))
+                    .padding(.vertical, theme.z(4))
+            }
+            if let problem = center.startProblems[group.id] {
+                Text(problem)
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, theme.z(10))
+                    .padding(.bottom, theme.z(4))
+            }
         }
     }
 
@@ -264,21 +352,32 @@ struct ModelPickerView: View {
         return ModelAccess.options(for: choice, providers: store.providers, access: access.providers)
     }
 
+    /// What the store says about a row: its local runtime, and what it cannot do for the job.
+    private func marks(_ choice: ModelChoice) -> ModelPickerMarks {
+        guard let store = markingStore else { return .none }
+        return store.pickerMarks(for: choice, route: ModelCatalog.pickerRoute(for: choice, selected: current), session: context?.session)
+    }
+
     @ViewBuilder private func modelRow(_ choice: ModelChoice, shortcut: Int?) -> some View {
         let options = options(choice)
         let selected = choice.contains(current)
         let currentOption = selected ? ModelAccess.current(options, ref: current, access: access.providers) : nil
-        let usable = options.contains { $0.isReady || ($0.available && $0.missingKey != nil) }
+        let ready = options.contains { $0.isReady || ($0.available && $0.missingKey != nil) }
+        let marks = marks(choice)
+        let usable = ready && marks.pickable
         let several = context != nil && options.count > 1
+        let note = note(choice, marks: marks, selected: selected, current: currentOption, several: several, ready: ready)
         VStack(alignment: .leading, spacing: 0) {
             ModelPickerRow(
                 name: choice.name,
-                note: note(choice, selected: selected, current: currentOption, several: several, usable: usable),
-                context: choice.contextLimit.map { Format.tokens($0) },
+                note: note?.text,
+                noteIsWarning: note?.tone == .warning,
+                // A local model's real context when its runtime says, else the engine's; 32768 reads "32k".
+                context: (marks.context ?? choice.contextLimit).map(LocalModelText.tokens),
                 selected: selected, usable: usable, shortcut: shortcut,
                 digitShortcut: searchFocused || searching || keyEntry != nil ? nil : shortcut,
                 payButton: several, payOpen: optionsFor == choice.id,
-                help: helpText(choice),
+                help: helpText(choice, marks: marks),
                 onPick: { pick(choice, options: options) },
                 onPay: { withAnimation(.easeOut(duration: 0.15)) { optionsFor = optionsFor == choice.id ? nil : choice.id } })
             if optionsFor == choice.id, context != nil {
@@ -287,19 +386,27 @@ struct ModelPickerView: View {
         }
     }
 
-    /// Under the name, only when it matters: how the selected model is paid for, "Free", or "Not set up".
-    private func note(_ choice: ModelChoice, selected: Bool, current: ModelAccessOption?, several: Bool, usable: Bool) -> String? {
-        if !usable { return "Not set up" }
-        if selected, several, let current { return current.title }
-        if let route = choice.primary, route.billing == .free, choice.routes.allSatisfy({ $0.billing == .free }) { return "Free" }
+    /// Under the name, only when it matters: why the model cannot be picked ("Ollama is not running", "No tool calling",
+    /// "Not set up"), a warning ("8k context"), how the selected model is paid for, or "Free".
+    private func note(_ choice: ModelChoice, marks: ModelPickerMarks, selected: Bool, current: ModelAccessOption?, several: Bool,
+                      ready: Bool) -> ModelPickerNote? {
+        if !marks.pickable, let note = marks.note { return note }
+        if !ready { return ModelPickerNote("Not set up") }
+        if let note = marks.note { return note }
+        if selected, several, let current { return ModelPickerNote(current.title) }
+        if let route = choice.primary, route.billing == .free, choice.routes.allSatisfy({ $0.billing == .free }) { return ModelPickerNote("Free") }
         return nil
     }
 
-    private func helpText(_ choice: ModelChoice) -> String {
+    /// The name, the context, who runs it, then what the store says: a local model's size and real context, why it
+    /// cannot do the job, and where to raise a small context.
+    private func helpText(_ choice: ModelChoice, marks: ModelPickerMarks) -> String {
         var parts = [choice.name]
-        if let limit = choice.contextLimit { parts.append("\(Format.tokens(limit)) context") }
+        if marks.context == nil, let limit = choice.contextLimit { parts.append("\(Format.tokens(limit)) context") }
         parts.append(contentsOf: choice.routes.map(\.providerName))
-        return parts.joined(separator: ", ")
+        let first = parts.joined(separator: ", ")
+        guard !marks.help.isEmpty else { return first }
+        return ([first] + marks.help).map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }.joined(separator: ". ") + "."
     }
 
     @ViewBuilder private func optionRows(_ choice: ModelChoice, options: [ModelAccessOption], current: ModelAccessOption?) -> some View {
@@ -510,74 +617,68 @@ struct ModelPickerView: View {
                 .font(theme.font(size: 13))
                 .foregroundStyle(theme.textPrimary)
             Spacer(minLength: theme.z(8))
-            if isSnapshot {
-                effortLabel(current)
-            } else {
-                Menu {
-                    ForEach(levels, id: \.self) { level in
-                        Button {
+            // The app's own menu, opened over the picker; Escape closes only the menu.
+            EffortChip(label: current?.label ?? "Default", isOpen: showEffort) { showEffort.toggle() }
+                .appMenu(isPresented: $showEffort, width: 180) {
+                    [AppMenuSection(id: "effort", items: levels.map { level in
+                        AppMenuItem(id: level.rawValue, title: level.label, mark: level == current ? .check : .none) {
                             Task { await store.setEffort(level, for: session.id) }
-                        } label: {
-                            if level == current { Label(level.label, systemImage: "checkmark") } else { Text(level.label) }
                         }
-                    }
-                } label: {
-                    effortLabel(current)
+                    })]
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
+                .help("Effort: \(current?.label ?? "Default")")
                 .accessibilityLabel("Effort")
                 .accessibilityValue(current?.label ?? "Default")
-            }
         }
         .padding(.horizontal, theme.z(10))
         .frame(height: theme.z(30))
-    }
-
-    private func effortLabel(_ level: EffortLevel?) -> some View {
-        HStack(spacing: theme.z(4)) {
-            Text(level?.label ?? "Default")
-                .font(theme.font(size: 12.5))
-            Image(systemName: "chevron.up.chevron.down")
-                .font(theme.font(size: 8.5, weight: .semibold))
-        }
-        .foregroundStyle(theme.textSecondary)
-        .padding(.horizontal, theme.z(8))
-        .frame(height: theme.z(24))
-        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(theme.raisedFill))
     }
 
     private func fastRow(store: SessionStore, session: SessionModel) -> some View {
-        HStack(spacing: theme.z(8)) {
-            Image(systemName: session.fastMode ? "bolt.fill" : "bolt")
-                .font(theme.font(size: 12))
-                .foregroundStyle(session.fastMode ? theme.accent : theme.textSecondary)
-                .frame(width: theme.z(16))
-            Text("Fast mode")
-                .font(theme.font(size: 13))
-                .foregroundStyle(theme.textPrimary)
-            Spacer(minLength: theme.z(8))
-            if isSnapshot {
-                // Switches are platform views, which snapshots cannot draw.
-                Capsule()
-                    .fill(session.fastMode ? theme.accent : theme.textTertiary.opacity(0.35))
-                    .frame(width: theme.z(26), height: theme.z(15))
-                    .overlay(alignment: session.fastMode ? .trailing : .leading) {
-                        Circle().fill(Color.white).padding(theme.z(1.5))
-                    }
-            } else {
-                Toggle("Fast mode", isOn: Binding(get: { session.fastMode },
-                                                  set: { on in Task { await store.setFastMode(on, for: session.id) } }))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .labelsHidden()
-                    .tint(theme.accent)
+        // The app's own small switch, which snapshots draw too.
+        Toggle(isOn: Binding(get: { session.fastMode }, set: { on in Task { await store.setFastMode(on, for: session.id) } })) {
+            HStack(spacing: theme.z(8)) {
+                Image(systemName: session.fastMode ? "bolt.fill" : "bolt")
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(session.fastMode ? theme.accent : theme.textSecondary)
+                    .frame(width: theme.z(16))
+                Text("Fast mode")
+                    .font(theme.font(size: 13))
+                    .foregroundStyle(theme.textPrimary)
             }
         }
+        .toggleStyle(CompactSwitchStyle())
         .padding(.horizontal, theme.z(10))
         .frame(height: theme.z(30))
+    }
+}
+
+/// The Effort row's chip: the current level and a chevron. It opens the effort menu.
+private struct EffortChip: View {
+    let label: String
+    let isOpen: Bool
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: theme.z(4)) {
+                Text(label)
+                    .font(theme.font(size: 12.5))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(theme.font(size: 8.5, weight: .semibold))
+            }
+            .foregroundStyle(theme.textSecondary)
+            .padding(.horizontal, theme.z(8))
+            .frame(height: theme.z(24))
+            .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                .fill(hovering || isOpen ? theme.raisedSelection : theme.raisedFill))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering = $0 }
     }
 }
 
@@ -586,6 +687,8 @@ struct ModelPickerView: View {
 private struct ModelPickerRow: View {
     let name: String
     let note: String?
+    /// The note is a warning ("8k context"), drawn in the warning colour.
+    var noteIsWarning = false
     let context: String?
     let selected: Bool
     let usable: Bool
@@ -611,7 +714,7 @@ private struct ModelPickerRow: View {
                         if let note {
                             Text(note)
                                 .font(theme.font(size: 11))
-                                .foregroundStyle(theme.textTertiary)
+                                .foregroundStyle(noteIsWarning ? theme.warning : theme.textTertiary)
                                 .lineLimit(1)
                         }
                     }

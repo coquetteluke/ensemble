@@ -71,6 +71,12 @@ public final class PreviewEngine: OpenCodeAPI, Sendable {
 
     // MARK: - Sessions
 
+    /// The model a session made without one runs on: the first that is set up and not known to lack tool calling
+    /// (agents need it), else the first that is set up.
+    static func fallbackModel(in models: [ModelInfo]) -> ModelRef? {
+        (models.first { $0.available && $0.supportsTools != false } ?? models.first(where: \.available))?.ref
+    }
+
     public func listSessions() async throws -> [EngineSession] {
         state.withLock { Array($0.sessions.values) }.sorted { $0.updated > $1.updated }
     }
@@ -81,7 +87,7 @@ public final class PreviewEngine: OpenCodeAPI, Sendable {
             s.counter += 1
             let id = "ses_new_\(s.counter)_\(UUID().uuidString.prefix(6).lowercased())"
             let session = EngineSession(id: id, parentID: parentID, title: "New session", directory: directory,
-                                        model: model ?? s.models.first(where: \.available)?.ref, agent: agent)
+                                        model: model ?? Self.fallbackModel(in: s.models), agent: agent)
             s.sessions[id] = session
             s.transcripts[id] = []
             s.modes[id] = permissionMode

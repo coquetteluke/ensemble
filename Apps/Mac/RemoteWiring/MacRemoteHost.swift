@@ -38,6 +38,9 @@ final class MacRemoteHost: RemoteHost {
     /// Tracks reasoning item ids already announced via `.transcriptUpsert`, keyed by primary session id.
     private var seenReasoningItems: [String: Set<String>] = [:]
     private let attachmentInbox = RemoteAttachmentInbox()
+    /// The engines' billing map, for the phone's model list, with the model list it was read for. Read again only when
+    /// that list changes.
+    private var billingCache: (models: [ModelRef], map: [String: ModelBilling])?
 
     init(store: SessionStore, rooms: RoomsController? = nil) {
         self.store = store
@@ -76,25 +79,22 @@ final class MacRemoteHost: RemoteHost {
         )
     }
 
-    private func availableModelOptions() -> [RemoteModelOption] {
-        let folders = ModelCatalog.folders(store.models, billing: nil)
-        var out: [RemoteModelOption] = []
-        var seen = Set<String>()
-        for folder in folders {
-            for choice in folder.all where choice.available {
-                guard let route = choice.primary else { continue }
-                let key = "\(route.ref.providerID)/\(route.ref.id)"
-                guard seen.insert(key).inserted else { continue }
-                out.append(RemoteModelOption(
-                    providerID: route.ref.providerID,
-                    modelID: route.ref.id,
-                    name: choice.name,
-                    makerName: folder.maker.name,
-                    engineLabel: route.providerName
-                ))
-            }
+    /// The phone's model list: the picker's folders with who pays for each model, so models on this Mac are filed under
+    /// "On this Mac", and without the local models a session cannot use now (`SessionStore.phoneModelOptions`).
+    private func availableModelOptions() async -> [RemoteModelOption] {
+        store.phoneModelOptions(billing: await modelBilling())
+    }
+
+    /// The engines' billing map, from the cache while the model list is the same. Nil until an engine answers; the
+    /// catalog still files Ollama and LM Studio models under "On this Mac" without it.
+    private func modelBilling() async -> [String: ModelBilling]? {
+        let refs = store.models.map(\.ref)
+        if let billingCache, billingCache.models == refs { return billingCache.map }
+        guard let source = store.engine as? any EngineModelBilling, let map = try? await source.modelBilling() else {
+            return billingCache?.map
         }
-        return out
+        billingCache = (refs, map)
+        return map
     }
 
     private func isHiddenSession(_ id: String) -> Bool {
@@ -218,6 +218,8 @@ final class MacRemoteHost: RemoteHost {
     }
 
     func hubSnapshot() async -> RemoteHubSnapshot {
+        // First, so everything below is read in one go after the only wait.
+        let models = await availableModelOptions()
         let hidden = roomAgentSessionIDs
         let roots = store.sessions.filter { !$0.isSubagent && !isHiddenSession($0.id) && !hidden.contains($0.id) }
         var permissions = store.sessions
@@ -233,7 +235,7 @@ final class MacRemoteHost: RemoteHost {
         return RemoteHubSnapshot(
             sessions: roots.map(summary) + remoteRooms().map(\.row),
             permissions: permissions,
-            availableModels: availableModelOptions(),
+            availableModels: models,
             recentFolders: recentFolders()
         )
     }
@@ -347,12 +349,16 @@ final class MacRemoteHost: RemoteHost {
             let opinionsTask = Task { @MainActor [weak self] in
                 await self?.watchSecondOpinions { continuation.yield($0) }
             }
+            let modelsTask = Task { @MainActor [weak self] in
+                await self?.watchModelOptions { continuation.yield($0) }
+            }
             continuation.onTermination = { [weak self] _ in
                 Task { @MainActor in self?.updateContinuations[streamID] = nil }
                 eventTask.cancel()
                 permissionTask.cancel()
                 roomTask.cancel()
                 opinionsTask.cancel()
+                modelsTask.cancel()
             }
         }
     }
@@ -381,6 +387,28 @@ final class MacRemoteHost: RemoteHost {
             }
             last = next
         }
+    }
+
+    /// Sends the Hub again when the phone's model list changes: a runtime on this Mac started or stopped, a model was
+    /// pulled or removed, a key was added. Runs until the task is cancelled.
+    private func watchModelOptions(_ yield: @escaping @MainActor (RemoteUpdate) -> Void) async {
+        var last = await availableModelOptions()
+        while !Task.isCancelled {
+            await Self.waitForChange(timeout: .seconds(5)) { [weak self] in self?.readModelListInputs() }
+            // A reload brings the models and then the runtimes' answers: one update for both.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            let next = await availableModelOptions()
+            guard next != last else { continue }
+            last = next
+            yield(.hubUpdated(hub: await hubSnapshot()))
+        }
+    }
+
+    /// Reads what the phone's model list is made from, so a change to any of it wakes `watchModelOptions`.
+    private func readModelListInputs() {
+        _ = store.models
+        _ = store.localModels?.statuses
     }
 
     /// What the phone has of the rooms, to send only what changed.

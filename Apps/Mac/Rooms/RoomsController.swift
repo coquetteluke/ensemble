@@ -237,6 +237,7 @@ final class RoomsController {
         starterPrompt: String = ""
     ) async throws -> RoomEngine {
         let leadModel = session.info.model
+            ?? store.models.first(where: store.isUsable)?.ref
             ?? store.models.first(where: \.available)?.ref
             ?? ModelRef(providerID: "anthropic", id: "claude-sonnet-4")
         let leadInfo = store.models.first { $0.ref == leadModel }

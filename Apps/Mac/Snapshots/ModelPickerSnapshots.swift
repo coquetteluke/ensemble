@@ -82,8 +82,57 @@ enum ModelPickerSnapshots {
                     .padding(24)
             }
         }
+        written += renderLocal(to: directory, zoom: zoom, suffix: suffix)
         print("Rendered \(written.count) model picker snapshots:")
         for path in written { print(path) }
+        return written
+    }
+
+    /// Models on this Mac (`LocalModelSamples`: Ollama running with three models, LM Studio installed and not
+    /// running): grouped by runtime, greyed when the runtime is not running or the model has no tool calling, a warning
+    /// for a small context, and Start for LM Studio. As the new session page shows them (the job is a new agent
+    /// session), and as the composer shows them in a 46k-token conversation, where the models that cannot hold it are
+    /// marked. Then the Effort menu.
+    private static func renderLocal(to directory: URL, zoom: CGFloat, suffix: String) -> [String] {
+        var written: [String] = []
+        let opus = ModelRef(providerID: "claude-code", id: "opus")
+        let few = models.filter { $0.ref.providerID == "claude-code" && ["opus", "sonnet"].contains($0.ref.id) }
+            + LocalModelSamples.engineModels
+        var seed = PreviewData.seed()
+        seed.models = few
+        seed.providers = providers
+        if let index = seed.sessions.firstIndex(where: { $0.id == PreviewData.mainSessionID }) { seed.sessions[index].model = opus }
+        seed.contexts[PreviewData.mainSessionID] = ContextBreakdown(usedTokens: 46_000, limitTokens: 1_000_000, categories: [])
+        let store = SessionStore(engine: PickerSnapshotEngine(base: PreviewEngine(seed: seed, delayScale: 0.01)))
+        store.seed(seed)
+        store.watchLocalModels(LocalModelSamples.center())
+        Task { @MainActor in await store.loadModelOptions(for: opus) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        guard let session = store.session(PreviewData.mainSessionID) else { return [] }
+        let localBilling = billing.merging(["lmstudio": .local]) { kept, _ in kept }
+
+        for scheme in [ColorScheme.dark, .light] {
+            let tone = scheme == .dark ? "dark" : "light"
+            written += save("model-picker-local-\(tone)\(suffix)", to: directory, width: 360, zoom: zoom, scheme: scheme) {
+                card {
+                    ModelPickerView(models: few, billing: localBilling, current: opus, context: nil, notesStore: store,
+                                    initialOpen: [ModelMaker.local.id]) { _ in }
+                }
+            }
+            written += save("model-picker-local-session-\(tone)\(suffix)", to: directory, width: 360, zoom: zoom, scheme: scheme) {
+                card {
+                    ModelPickerView(models: few, billing: localBilling, current: opus, context: .init(store: store, session: session),
+                                    initialOpen: [ModelMaker.local.id]) { _ in }
+                }
+            }
+            written += save("model-picker-effort-menu-\(tone)\(suffix)", to: directory, width: 240, zoom: zoom, scheme: scheme) {
+                card {
+                    AppMenuList(sections: [AppMenuSection(id: "effort", items: EffortLevel.allCases.map { level in
+                        AppMenuItem(id: level.rawValue, title: level.label, mark: level == .high ? .check : .none) {}
+                    })], width: 180) { _ in }
+                }
+            }
+        }
         return written
     }
 
