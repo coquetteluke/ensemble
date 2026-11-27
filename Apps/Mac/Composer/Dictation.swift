@@ -405,7 +405,8 @@ struct DictationProblemRow: View {
                     .foregroundStyle(theme.textTertiary)
             }
             .buttonStyle(.plain)
-            .help("Dismiss")
+            .help("Hide this message")
+            .accessibilityLabel("Hide this message")
         }
         .padding(.horizontal, theme.z(10))
         .padding(.vertical, theme.z(7))

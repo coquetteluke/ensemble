@@ -686,6 +686,7 @@ private struct AgentDraftRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("Pick a role preset")
+                .accessibilityLabel("Pick a role preset")
                 .popover(isPresented: $choosingRole, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: theme.z(2)) {
                         ForEach(Self.rolePresets, id: \.title) { preset in
@@ -731,6 +732,8 @@ private struct AgentDraftRow: View {
             .opacity(canRemove ? 1 : 0)
             .disabled(!canRemove)
             .help("Remove \(agent.name)")
+            .accessibilityLabel("Remove \(agent.name)")
+            .accessibilityHidden(!canRemove)
         }
     }
 
@@ -752,13 +755,13 @@ private struct RoundStepper: View {
 
     var body: some View {
         HStack(spacing: theme.z(0)) {
-            stepButton("minus") { value = max(range.lowerBound, value - 1) }
+            stepButton("minus", label: "Decrease") { value = max(range.lowerBound, value - 1) }
                 .disabled(value <= range.lowerBound)
             Text("\(value)")
                 .font(theme.font(size: 13, weight: .medium).monospacedDigit())
                 .foregroundStyle(theme.textPrimary)
                 .frame(width: theme.z(30))
-            stepButton("plus") { value = min(range.upperBound, value + 1) }
+            stepButton("plus", label: "Increase") { value = min(range.upperBound, value + 1) }
                 .disabled(value >= range.upperBound)
         }
         .frame(height: theme.z(28))
@@ -766,7 +769,7 @@ private struct RoundStepper: View {
         .overlay(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).strokeBorder(theme.border))
     }
 
-    private func stepButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+    private func stepButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(theme.font(size: 10, weight: .semibold))
@@ -775,5 +778,8 @@ private struct RoundStepper: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(value)")
     }
 }
