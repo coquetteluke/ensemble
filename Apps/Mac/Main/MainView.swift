@@ -132,6 +132,15 @@ struct MainView: View {
             if let id, window.route == .session { window.registerTab(.session(id)) }
         }
         .navigationTitle(windowTitle)
+        // The centre column shows what went wrong. A side panel that fills the window covers it, so the same
+        // message is drawn over the panel, under the title row.
+        .overlay(alignment: .top) {
+            if sidePaneFillsWindow {
+                WindowErrorBanners(store: store, rooms: rooms)
+                    .frame(maxWidth: theme.z(720))
+                    .padding(.top, 46)
+            }
+        }
         .overlay(alignment: .top) {
             if !isSnapshot {
                 WindowTopBar(store: store, window: window, rooms: rooms, isFullScreen: isFullScreen) {
@@ -181,11 +190,6 @@ struct MainView: View {
             search.jump(to: itemID, in: sessionID)
         }
         .claudeImport(store: store)
-        .alert("Something went wrong", isPresented: errorShown, presenting: store.lastError) { _ in
-            Button("OK") { store.lastError = nil }
-        } message: { message in
-            Text(message)
-        }
         .alert(trustTitle, isPresented: trustShown, presenting: store.pendingFolderTrust) { pending in
             Button("Trust and Start") {
                 Task { await ModelSwitcher.trustAndRetry(pending, store: store, window: window) }
@@ -445,10 +449,6 @@ struct MainView: View {
         return Binding(get: { remote.isOn }, set: { on in Task { await remote.setEnabled(on) } })
     }
 
-    private var errorShown: Binding<Bool> {
-        Binding(get: { store.lastError != nil && !isSnapshot }, set: { if !$0 { store.lastError = nil } })
-    }
-
     private var actions: TranscriptActions {
         guard let session = store.selected else { return TranscriptActions(openSession: { [window, store] id in window.open(id, store: store) },
                                                                           historySupported: store.supportsHistory) }
@@ -522,6 +522,8 @@ struct CenterColumn: View {
             if !isSnapshot {
                 AttentionStripView(store: store, window: window, rooms: rooms)
             }
+            // What went wrong, in the window instead of in an alert.
+            WindowErrorBanners(store: store, rooms: rooms)
             switch window.route {
             case .session:
                 if showsSplit {
@@ -652,12 +654,12 @@ private struct SplitWindowSync: ViewModifier {
 }
 
 /// Room upkeep for the main window: the new room sheet, room agents' names and colours in the session list, the
-/// room route when its room goes away, room errors, and Keep awake for running rooms.
+/// room route when its room goes away, and Keep awake for running rooms. (Room errors are drawn by
+/// `WindowErrorBanners`.)
 private struct RoomsWindowSync: ViewModifier {
     let store: SessionStore
     @Bindable var window: WindowState
     let rooms: RoomsController?
-    @Environment(\.isSnapshot) private var isSnapshot
 
     func body(content: Content) -> some View {
         if let rooms {
@@ -672,20 +674,11 @@ private struct RoomsWindowSync: ViewModifier {
                 .onChange(of: rooms.selectedRoomID) { _, id in
                     if id == nil, window.route == .room { window.route = .session }
                 }
-                .alert("Something went wrong", isPresented: errorShown(rooms), presenting: rooms.lastError) { _ in
-                    Button("OK") { rooms.lastError = nil }
-                } message: { message in
-                    Text(message)
-                }
                 .powerRoomSync(working: Set(rooms.rooms.map(\.id).filter { rooms.isRunning($0) }),
                                existing: rooms.isLoaded ? Set(rooms.rooms.map(\.id)) : nil)
         } else {
             content
         }
-    }
-
-    private func errorShown(_ rooms: RoomsController) -> Binding<Bool> {
-        Binding(get: { rooms.lastError != nil && !isSnapshot }, set: { if !$0 { rooms.lastError = nil } })
     }
 }
 
@@ -698,6 +691,7 @@ struct CenterHeader: View {
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var showPromoteSheet = false
     @State private var promotingToRoom = false
+    @State private var hoveringZenExit = false
 
     private var activeRooms: RoomsController? {
         rooms ?? RoomsController.live ?? AgentToolsCenter.shared.rooms
@@ -726,8 +720,14 @@ struct CenterHeader: View {
                             }
                             .font(theme.font(size: 13))
                             .foregroundStyle(theme.textSecondary)
+                            .padding(.horizontal, theme.z(6))
+                            .frame(height: theme.z(24))
                         }
-                        .buttonStyle(.plain)
+                        // The hover fill reaches a little past the text; the text stays where it was.
+                        .buttonStyle(RowButtonStyle(cornerRadius: theme.z(6)))
+                        .padding(.horizontal, -theme.z(6))
+                        .help("Back to \(parent.title)")
+                        .accessibilityLabel("Back to \(parent.title)")
                         Text("/").foregroundStyle(theme.textTertiary)
                         Image(systemName: "person.2.fill")
                             .font(theme.font(size: 10))
@@ -795,10 +795,12 @@ struct CenterHeader: View {
                     .foregroundStyle(theme.accent)
                     .padding(.horizontal, theme.z(8))
                     .frame(height: theme.z(22))
-                    .background(Capsule().fill(theme.accent.opacity(0.14)))
-                    .overlay(Capsule().strokeBorder(theme.accent.opacity(0.35)))
+                    .background(Capsule().fill(theme.accent.opacity(hoveringZenExit ? 0.24 : 0.14)))
+                    .overlay(Capsule().strokeBorder(theme.accent.opacity(hoveringZenExit ? 0.55 : 0.35)))
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .onHover { hoveringZenExit = $0 }
                 .help("Exit Zen focus mode (Option-Command-Z)")
             }
                 // Room for the window's toolbar button when no pane is open on the right.
@@ -893,13 +895,11 @@ struct EmptySessionView: View {
                                             .font(theme.font(size: 12))
                                             .foregroundStyle(theme.textSecondary)
                                     }
-                                    .padding(.horizontal, theme.z(10))
-                                    .frame(height: theme.z(26))
-                                    .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(theme.elevated))
-                                    .overlay(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).strokeBorder(theme.border))
                                 }
-                                .buttonStyle(.plain)
+                                // The quiet bordered button: the same fill and border as before, plus its hover.
+                                .buttonStyle(SecondaryButtonStyle())
                                 .help("New session in \(Format.abbreviatedPath(project.directory))")
+                                .accessibilityLabel("New session in \(Format.folderName(project.directory))")
                             }
                         }
                     }
