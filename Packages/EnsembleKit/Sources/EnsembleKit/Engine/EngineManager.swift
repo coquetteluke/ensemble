@@ -32,6 +32,8 @@ public final class EngineManager {
     @ObservationIgnored private var clientKey: String?
     /// The check that is running now. A second caller waits for it instead of starting the service a second time.
     @ObservationIgnored private var checkInFlight: Task<Bool, Never>?
+    /// Set by `restartService()`: the next check restarts the service instead of connecting to the one running.
+    @ObservationIgnored private var restartRequested = false
     /// How many times, half a second apart, a freshly started service is asked whether it is up.
     @ObservationIgnored var startupAttempts = 40
 
@@ -100,44 +102,70 @@ public final class EngineManager {
     public func checkNow() async -> Bool {
         #if os(macOS)
         if let checkInFlight { return await checkInFlight.value }
-        let check = Task { await self.checkMac() }
+        let check = Task {
+            let healthy = await self.checkMac()
+            // Cleared before anyone waiting hears the answer, so a caller that waited can start a check of its own.
+            self.checkInFlight = nil
+            return healthy
+        }
         checkInFlight = check
-        let healthy = await check.value
-        checkInFlight = nil
-        return healthy
+        return await check.value
         #else
         publish(.failed("The OpenCode engine runs on the Mac."))
         return false
         #endif
     }
 
+    /// Restarts the background service so it runs the `opencode` that is on disk now, then checks it. For after an
+    /// update: a service started by the old version keeps running the old version until it is restarted. Only ever
+    /// called because the person pressed a button, since a restart ends the turns running in the service.
+    @discardableResult
+    public func restartService() async -> Bool {
+        #if os(macOS)
+        restartRequested = true
+        // A check that is running now began before the request. Let it finish, then run one that restarts.
+        if let checkInFlight { _ = await checkInFlight.value }
+        return await checkNow()
+        #else
+        return await checkNow()
+        #endif
+    }
+
     #if os(macOS)
     private func checkMac() async -> Bool {
-        if executableURL == nil {
-            executableURL = Self.locate(in: searchPaths)
-            installedVersion = nil
+        // A request to restart is used up by this check, whatever it finds, so no later check restarts unasked.
+        let restart = restartRequested
+        restartRequested = false
+        // A copy found too old may have been updated since: look for it and ask its version again. (What was known
+        // stays in place until the new answer is in, so a screen that shows it does not flicker.)
+        let lookAgain = if case .tooOld = status { true } else { false }
+        if executableURL == nil || lookAgain {
+            let located = Self.locate(in: searchPaths)
+            if located != executableURL { installedVersion = nil }
+            executableURL = located
         }
         guard let executable = executableURL else {
             client = nil
             publish(.notInstalled)
             return false
         }
-        if installedVersion == nil {
+        if installedVersion == nil || lookAgain {
             guard let result = await Self.run(executable, ["--version"], timeout: 20), result.status == 0,
                   let version = EngineVersion(result.output) else {
                 executableURL = nil
+                installedVersion = nil
                 publish(.failed("Could not run \(executable.path) --version"))
                 return false
             }
-            installedVersion = version
+            if installedVersion != version { installedVersion = version }
         }
         if let installed = installedVersion, installed < .minimum {
             publish(.tooOld(found: installed.description, required: EnsembleKit.minimumEngineVersion))
             return false
         }
 
-        // Already running?
-        if let running = await connectToRunningService() {
+        // Already running? (Not asked when a restart was requested: the running one is the one to replace.)
+        if !restart, let running = await connectToRunningService() {
             unhealthyChecks = 0
             publish(running)
             return true
@@ -147,7 +175,9 @@ public final class EngineManager {
         let file = try? ServiceFile.read(from: serviceFileURL)
         let processAlive = file?.pid.map(Self.processIsAlive) ?? false
         let arguments: [String]
-        if processAlive {
+        if restart {
+            arguments = ["service", "restart"]
+        } else if processAlive {
             unhealthyChecks += 1
             // Give a busy but alive service a few chances before restarting it.
             guard unhealthyChecks >= 3 else {
