@@ -93,13 +93,15 @@ public struct MessageRecall: Equatable, Sendable {
         return .show(move(to: 0, attached: attached, history: history))
     }
 
-    /// Command-Down while recalling: the newer message, and after the newest the empty box again.
+    /// Command-Down while recalling: the newer message, and after the newest the empty box again. `history` may be
+    /// shorter than at the last key press (messages can go away in between).
     public mutating func newer(draft: String, attached: [URL], history: [SentMessage]) -> Step {
         guard isRecalling(draft: draft, attached: attached), let position else {
             reset()
             return .notHandled
         }
-        guard position > 0 else {
+        // Past the newest message, or with every message gone since (the conversation was rewound): the empty box.
+        guard position > 0, !history.isEmpty else {
             let change = Change(text: "", removeFiles: stillAttached(broughtFiles, in: attached))
             reset()
             return .show(change)

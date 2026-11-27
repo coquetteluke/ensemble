@@ -112,8 +112,10 @@ struct ComposerView: View {
         }
         .background { sideQuestionShortcut }
         // Session > Stop is a bare Escape, and menu shortcuts are tried before the message field sees the key: with
-        // a menu open here, Escape closes the menu and the agent keeps working.
-        .background(EscapeKeyMonitor(isActive: !slashMatches.isEmpty || mentionMenuOpen, onEscape: { _ = handleKey(.escape) }))
+        // a menu open here and the keyboard in the message field, Escape closes the menu and the agent keeps working.
+        .background(ComposerEscapeMonitor(isActive: !slashMatches.isEmpty || mentionMenuOpen, sessionID: session.id,
+                                          fieldHasKeyboard: { textEditor.hasKeyboard(in: $0) },
+                                          onEscape: { _ = handleKey(.escape) }))
         .task(id: MentionSearch(typed: mention.query?.text, folder: session.directory)) { await searchMentionFiles() }
         .task(id: session.info.model?.description) { await store.loadModelOptions(for: session.info.model) }
         .task(id: session.directory) { await store.loadCommands(directory: session.directory) }
@@ -285,8 +287,10 @@ struct ComposerView: View {
     private func handleKey(_ key: ComposerKey) -> Bool {
         let matches = slashMatches
         if key == .recallOlder || key == .recallNewer {
-            // With a menu open the box holds typed text: the keys move the cursor as usual.
-            guard matches.isEmpty, !mentionMenuOpen else { return false }
+            // A recalled message that is a bare command ("/compact") opens the command menu, and the keys still walk
+            // on from it. With a menu open for text you typed, they move the cursor as usual.
+            let recalling = recall.isRecalling(draft: draft.wrappedValue, attached: attachments)
+            guard recalling || (matches.isEmpty && !mentionMenuOpen) else { return false }
             return recallMessage(older: key == .recallOlder)
         }
         if matches.isEmpty, mentionMenuOpen { return handleMentionKey(key) }

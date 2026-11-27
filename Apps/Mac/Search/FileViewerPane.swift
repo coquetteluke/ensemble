@@ -133,7 +133,7 @@ struct FileViewerPane: View {
             }
             .help(link.path)
             Spacer(minLength: theme.z(6))
-            if let onAttach {
+            if let onAttach, canAttach {
                 IconButton(attached ? "checkmark" : "paperclip", help: attached ? "Attached" : "Attach to message", size: 26) {
                     onAttach(link.path)
                     attached = true
@@ -158,6 +158,12 @@ struct FileViewerPane: View {
         .padding(.leading, theme.z(14))
         .padding(.trailing, theme.z(8))
         .frame(height: theme.z(46))
+    }
+
+    /// A file that could not be opened (it is gone, or may not be read) has nothing to attach.
+    private var canAttach: Bool {
+        if case .unreadable = content?.kind { return false }
+        return true
     }
 
     /// "Sources/App" relative to the session folder, or the abbreviated folder when outside it.

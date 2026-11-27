@@ -56,6 +56,12 @@ enum ComposerMentionSnapshots {
                             scheme: scheme) {
                 FileViewerPane(link: link, base: root, onClose: {}, topInset: 0, content: content, onAttach: { _ in })
             }
+            // A file that is gone cannot be attached: its bar has no "Attach to message".
+            written += save("file-viewer-missing-\(tone)", to: directory, width: FileViewerPane.width, height: 240, zoom: zoom,
+                            scheme: scheme) {
+                FileViewerPane(link: link, base: root, onClose: {}, topInset: 0,
+                               content: FileViewerContent(kind: .unreadable("This file could not be opened.")), onAttach: { _ in })
+            }
         }
         written += checkLiveComposer(directory: directory)
         print("Rendered \(written.count) message box snapshots:")
@@ -102,6 +108,8 @@ enum ComposerMentionSnapshots {
             seed.sessions[index].directory = root
         }
         seed.transcripts[PreviewData.mainSessionID] = [
+            .user(id: "check-0", text: "/compact", date: Date(timeIntervalSince1970: 0)),
+            .notice(id: "check-0a", text: "Compacted the conversation"),
             .user(id: "check-1", text: "First message", date: Date(timeIntervalSince1970: 1)),
             .agentText(id: "check-2", text: "Done.", agentID: nil, streaming: false),
             .user(id: "check-3", text: "Second message", date: Date(timeIntervalSince1970: 2)),
@@ -152,8 +160,12 @@ enum ComposerMentionSnapshots {
         let last = draft() == "Second message" && textView.string == "Second message"
         press(up)
         let before = draft() == "First message"
+        // The oldest message is a bare command, so the command menu opens on it. The keys still walk on from there.
         press(up)
-        let oldestStays = draft() == "First message"
+        press(up)
+        let oldestStays = draft() == "/compact"
+        press(down)
+        let pastCommand = draft() == "First message"
         press(down)
         let forward = draft() == "Second message"
         press(down)
@@ -165,6 +177,41 @@ enum ComposerMentionSnapshots {
         textView.undoManager?.undo()
         textView.undoManager?.undo()
         spin(0.2)
+        textView.selectAll(nil)
+        textView.delete(nil)
+        spin(0.2)
+
+        // Escape is the command menu's only while the message box has the keyboard. Both halves are read from what
+        // Tab does next: with the menu closed it types a tab, with the menu open it completes the command. (The key
+        // cannot be followed further here: a window that is never shown gets no keys, and key monitors are not asked
+        // in a dependable order, so a second monitor cannot tell whether the first let a key through.)
+        func pressEscape() {
+            if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: offscreen.windowNumber, context: nil, characters: "\u{1B}",
+                                             charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) {
+                NSApp.sendEvent(escape)
+            }
+            spin(0.3)
+        }
+        type("/")
+        spin(0.3)
+        pressEscape()
+        press(#selector(NSResponder.insertTab(_:)))
+        let menuTakesEscape = draft() == "/\t"
+        textView.selectAll(nil)
+        textView.delete(nil)
+        spin(0.2)
+        // The keyboard is elsewhere (the terminal, a search field): the menu must not take the key, or a `/` left in
+        // the message box would swallow Escape for the rest of the app.
+        type("/c")
+        spin(0.3)
+        offscreen.makeFirstResponder(nil)
+        spin(0.3)
+        pressEscape()
+        offscreen.makeFirstResponder(textView)
+        spin(0.2)
+        press(#selector(NSResponder.insertTab(_:)))
+        let escapeLeftAlone = draft() == "/compact "
         textView.selectAll(nil)
         textView.delete(nil)
         spin(0.2)
@@ -200,6 +247,20 @@ enum ComposerMentionSnapshots {
         window.attachments[session.id] = []
         spin(0.2)
 
+        // The menu closes when the message box loses the keyboard: back in the box, Tab types a tab and picks no file.
+        type("see @Upl")
+        spin(1.0)
+        offscreen.makeFirstResponder(nil)
+        spin(0.3)
+        offscreen.makeFirstResponder(textView)
+        spin(0.2)
+        press(#selector(NSResponder.insertTab(_:)))
+        let closesWithoutKeyboard = draft() == "see @Upl\t" && (window.attachments[session.id] ?? []).isEmpty
+        textView.selectAll(nil)
+        textView.delete(nil)
+        window.attachments[session.id] = []
+        spin(0.2)
+
         // Escape with the menu open, while the agent works: the menu closes, the agent goes on, and Return then
         // queues the text as it stands.
         Task { @MainActor in await store.send("Start a long turn", to: session.id) }
@@ -207,12 +268,7 @@ enum ComposerMentionSnapshots {
         let working = session.isWorking
         type("ping @Upl")
         spin(1.0)
-        if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                         windowNumber: offscreen.windowNumber, context: nil, characters: "\u{1B}",
-                                         charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) {
-            NSApp.sendEvent(escape)
-        }
-        spin(0.3)
+        pressEscape()
         let stillWorking = session.isWorking
         press(#selector(NSResponder.insertNewline(_:)))
         let escapeClosed = store.queue(for: session.id).map(\.text) == ["ping @Upl"] && (window.attachments[session.id] ?? []).isEmpty
@@ -222,6 +278,8 @@ enum ComposerMentionSnapshots {
         attach?(root + "/Sources/notes.md")
         attach?(root + "/Sources/notes.md")
         let paneAttaches = (window.attachments[session.id] ?? []).map(\.lastPathComponent) == ["notes.md"]
+        attach?(root + "/Sources/gone.md")
+        let missingRefused = (window.attachments[session.id] ?? []).map(\.lastPathComponent) == ["notes.md"]
         window.route = .hub
         let noButtonElsewhere = AttachToMessage.action(store: store, window: window) == nil
         window.route = .session
@@ -229,11 +287,16 @@ enum ComposerMentionSnapshots {
         spin(0.4)
 
         print("Message box check: Command-Up recalls the last message \(last), again the one before \(before), "
-              + "the oldest stays \(oldestStays), Command-Down goes forward \(forward), ends on the empty box \(endsEmpty), "
-              + "typing leaves recall \(typingLeaves), @ lists files and Return picks \(picked), cursor after the file \(cursorAfter), "
+              + "the oldest stays \(oldestStays), Command-Down walks on from a recalled command \(pastCommand), "
+              + "goes forward \(forward), ends on the empty box \(endsEmpty), "
+              + "typing leaves recall \(typingLeaves), the command menu takes Escape \(menuTakesEscape), "
+              + "and leaves it alone with the keyboard elsewhere \(escapeLeftAlone), "
+              + "@ lists files and Return picks \(picked), cursor after the file \(cursorAfter), "
               + "file attached \(attached), nothing sent \(notSent), same file attached once \(once), "
+              + "the @ menu closes without the keyboard \(closesWithoutKeyboard), "
               + "agent working \(working), Escape leaves it working \(stillWorking), Escape closes the menu \(escapeClosed), "
-              + "Attach to message adds once \(paneAttaches), no button outside a session \(noButtonElsewhere)")
+              + "Attach to message adds once \(paneAttaches), a missing file is not attached \(missingRefused), "
+              + "no button outside a session \(noButtonElsewhere)")
         return written
     }
 

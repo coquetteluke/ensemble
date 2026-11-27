@@ -14,9 +14,11 @@ enum AttachToMessage {
     }
 
     /// Adds the file to the session's message box and moves the keyboard there. A file that is already attached is
-    /// not added twice. False when nothing was added.
+    /// not added twice, and a file that is gone (the viewer can show a path whose file was removed since) is not
+    /// added at all. False when nothing was added.
     @discardableResult
     static func attach(_ path: String, to sessionID: String, window: WindowState) -> Bool {
+        guard FileManager.default.fileExists(atPath: path) else { return false }
         let before = window.attachments[sessionID] ?? []
         let after = ComposerAttachments.adding([URL(fileURLWithPath: path)], to: before)
         window.composerFocusToken &+= 1

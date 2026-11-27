@@ -119,6 +119,37 @@ import Testing
         #expect(recall.position == 0)
     }
 
+    // MARK: A history that changes under the recall
+
+    @Test func commandDownAfterEveryMessageWentAwayEndsOnTheEmptyBox() {
+        let notes = url("notes.md")
+        let withFiles = [SentMessage(text: "third"), SentMessage(text: "second", files: [notes]), SentMessage(text: "first")]
+        var recall = MessageRecall()
+        _ = recall.older(draft: "", attached: [], history: withFiles)
+        _ = recall.older(draft: "third", attached: [], history: withFiles)
+        // The conversation was rewound to its start while "second" was in the box: there is no newer message left.
+        #expect(recall.newer(draft: "second", attached: [notes], history: []) == .show(.init(text: "", removeFiles: [notes])))
+        #expect(recall.position == nil)
+    }
+
+    @Test func commandDownInAShorterHistoryShowsItsNearestMessage() {
+        var recall = MessageRecall()
+        _ = recall.older(draft: "", attached: [], history: history)
+        _ = recall.older(draft: "third", attached: [], history: history)
+        _ = recall.older(draft: "second", attached: [], history: history)
+        // Two of the three messages are gone; the one left is the newest there is.
+        #expect(recall.newer(draft: "first", attached: [], history: [SentMessage(text: "third")]) == .show(.init(text: "third")))
+        #expect(recall.position == 0)
+    }
+
+    @Test func commandUpInAShorterHistoryStaysOnTheMessageShown() {
+        var recall = MessageRecall()
+        _ = recall.older(draft: "", attached: [], history: history)
+        _ = recall.older(draft: "third", attached: [], history: history)
+        #expect(recall.older(draft: "second", attached: [], history: []) == .unchanged)
+        #expect(recall.older(draft: "second", attached: [], history: [SentMessage(text: "third")]) == .unchanged)
+    }
+
     // MARK: Files
 
     @Test func aRecalledMessageBringsItsFilesAndTheNextOneTakesThemOut() {

@@ -367,4 +367,12 @@ final class ComposerTextEditor {
     func setText(_ text: String) -> Bool {
         coordinator?.setText(text) ?? false
     }
+
+    /// True while the message field has the keyboard. `keyWindow` is the window a key was pressed in: a key pressed
+    /// in another window (a popover, a second window) is not the field's.
+    func hasKeyboard(in keyWindow: NSWindow?) -> Bool {
+        guard let textView = coordinator?.textView, let window = textView.window else { return false }
+        if let keyWindow, keyWindow !== window { return false }
+        return window.firstResponder === textView
+    }
 }
