@@ -707,11 +707,13 @@ struct ComposerView: View {
         let helpText = staged != nil
             ? "Next message: \(name) (current: \(store.modelName(session.info.model)))"
             : "Model: \(name)"
+        // Why this model: a folder's default, the app default, or staged for another engine (`ModelPickReason`).
+        let why = store.modelPickReason(for: session).map { ". " + $0.line } ?? ""
         return ComposerChip(symbol: nil, title: name, tint: staged != nil ? theme.accent : nil,
                             badge: staged != nil ? "Next" : nil, maxTitleWidth: maxTitleWidth) {
             showModelMenu.toggle()
         }
-        .help(helpText)
+        .help(helpText + why)
         .accessibilityLabel("Model")
         .accessibilityValue(staged != nil ? "\(name), next message" : name)
         .contextMenu {
