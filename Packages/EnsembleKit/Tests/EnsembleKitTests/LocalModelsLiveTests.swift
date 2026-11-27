@@ -87,6 +87,15 @@ struct LocalModelsLiveTests {
             #expect(billing[ModelBilling.key(for: model.ref)] == .local, "\(model.id)")
         }
 
+        // Reading the list does not make the engine announce it again, so following its events cannot go round in a
+        // circle. Nothing announces that something did not happen, hence the fixed wait.
+        let quietFrom = seen.withLock { $0.count }
+        await store.refreshProviders()
+        try await Task.sleep(for: .seconds(4))
+        let after = seen.withLock { Array($0.dropFirst(quietFrom)) }.filter { SessionStore.modelListEventTypes.contains($0) }
+        #expect(after.isEmpty, "the engine sent \(after) after its model list was only read")
+        #expect(store.modelReloadTask == nil)
+
         // "Ollama" quits. The engine keeps listing its models; asked directly, it does not answer, and the model is
         // still in the list with its reason instead of being offered as usable.
         mock.stop()
