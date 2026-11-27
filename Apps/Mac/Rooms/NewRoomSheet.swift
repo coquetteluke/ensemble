@@ -110,14 +110,24 @@ struct NewRoomSheet: View {
     @State private var error: String?
     @State private var triedCreate = false
     @State private var selectedTemplate: RoomTemplate?
+    /// Who pays for each model and what the priced ones cost, for the cost line. Empty until the engine answers.
+    @State private var billing: [String: ModelBilling]
+    @State private var prices: [String: ModelTokenPrice]
     private let prefilled: Bool
+    /// Snapshots pass `billing` and `prices`; the app asks the engine.
+    private let costsGiven: Bool
 
-    init(controller: RoomsController, recentFolders: [String] = [], draft: NewRoomDraft? = nil, onCreated: @escaping (UUID) -> Void = { _ in }) {
+    init(controller: RoomsController, recentFolders: [String] = [], draft: NewRoomDraft? = nil,
+         billing: [String: ModelBilling]? = nil, prices: [String: ModelTokenPrice]? = nil,
+         onCreated: @escaping (UUID) -> Void = { _ in }) {
         self.controller = controller
         self.recentFolders = recentFolders
         self.onCreated = onCreated
         self._draft = State(initialValue: draft ?? NewRoomDraft())
+        self._billing = State(initialValue: billing ?? [:])
+        self._prices = State(initialValue: prices ?? [:])
         self.prefilled = draft != nil
+        self.costsGiven = billing != nil || prices != nil
     }
 
     var body: some View {
@@ -149,16 +159,8 @@ struct NewRoomSheet: View {
             }
 
             HStack(spacing: theme.z(10)) {
-                HStack(spacing: theme.z(6)) {
-                    Image(systemName: "chart.bar")
-                        .font(theme.font(size: 11))
-                        .foregroundStyle(theme.accentSecondary)
-                    Text(costEstimateLine)
-                        .font(theme.font(size: 11.5).monospacedDigit())
-                        .foregroundStyle(theme.textTertiary)
-                }
-                .help("Rough API spend for one typical run. Subscription plan models draw from your plan quota instead.")
-                Spacer()
+                RoomCostLine(summary: costSummary)
+                Spacer(minLength: 0)
                 Button("Cancel") { dismiss() }
                     .buttonStyle(SecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
@@ -177,6 +179,10 @@ struct NewRoomSheet: View {
             guard !isSnapshot else { return }
             await controller.loadModels(directory: draft.directory.isEmpty ? nil : draft.directory)
             fixModels()
+        }
+        .task {
+            guard !isSnapshot, !costsGiven else { return }
+            await loadCosts()
         }
     }
 
@@ -431,26 +437,21 @@ struct NewRoomSheet: View {
             .foregroundStyle(theme.textTertiary)
     }
 
-    private var costEstimateLine: String {
-        let count = max(1, draft.activeAgents.count)
-        let perAgentLow: Double
-        let perAgentHigh: Double
-        switch draft.mode {
-        case .solo:
-            perAgentLow = 0.08; perAgentHigh = 0.30
-        case .debate:
-            let rounds = Double(max(1, draft.debateRounds))
-            perAgentLow = 0.04 * rounds; perAgentHigh = 0.14 * rounds
-        case .team:
-            perAgentLow = 0.18; perAgentHigh = 0.65
-        case .compete:
-            perAgentLow = 0.20; perAgentHigh = 0.70
-        case .roundTable:
-            perAgentLow = 0.15; perAgentHigh = 0.55
+    /// What the picked models cost, as far as the engine says: dollars only for API-key models with a price, the plan
+    /// or this Mac where that is who runs them, and nothing for a model whose billing or price is not known.
+    private var costSummary: RoomCostEstimate.Summary {
+        RoomCostEstimate.summary(mode: draft.mode, debateRounds: draft.debateRounds,
+                                 models: draft.activeAgents.map { ModelRef(string: $0.modelID) }, billing: billing, prices: prices)
+    }
+
+    /// Asks the engine who pays for each model and what the priced ones cost. A failed answer leaves the line empty.
+    private func loadCosts() async {
+        if let source = controller.baseAPI as? any EngineModelBilling, let map = try? await source.modelBilling() {
+            billing = map
         }
-        let low = perAgentLow * Double(count)
-        let high = perAgentHigh * Double(count)
-        return String(format: "Est. API run: ~$%.2f to $%.2f (%d %@)", low, high, count, count == 1 ? "agent" : "agents")
+        if let source = controller.baseAPI as? any EngineSafetyCheckSupport, let list = try? await source.safetyCheckModels() {
+            prices = RoomCostEstimate.prices(from: list)
+        }
     }
 
     private func fillDefaults() {

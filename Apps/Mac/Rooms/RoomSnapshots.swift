@@ -46,9 +46,25 @@ enum RoomSnapshots {
             if CGImageDestinationFinalize(destination) { written.append(url.path) }
         }
 
+        // The cost line under the agents: three API-key models with prices, then a plan agent, an API-key agent and one
+        // on this Mac (the line wraps), then every wording side by side.
+        let recent = [seed.folder, NSHomeDirectory() + "/Developer/portfolio-site"]
         save("new-room-sheet", width: 680, height: nil, grows: true) {
-            NewRoomSheet(controller: controller, recentFolders: [seed.folder, NSHomeDirectory() + "/Developer/portfolio-site"],
-                         draft: seed.newRoomDraft)
+            NewRoomSheet(controller: controller, recentFolders: recent, draft: seed.newRoomDraft,
+                         billing: RoomCostSamples.billing, prices: RoomCostSamples.prices)
+        }
+        save("new-room-sheet-light", width: 680, height: nil, scheme: .light, grows: true) {
+            NewRoomSheet(controller: controller, recentFolders: recent, draft: seed.newRoomDraft,
+                         billing: RoomCostSamples.billing, prices: RoomCostSamples.prices)
+        }
+        save("new-room-sheet-mixed", width: 680, height: nil, grows: true) {
+            NewRoomSheet(controller: controller, recentFolders: recent, draft: RoomCostSamples.mixedDraft(from: seed.newRoomDraft),
+                         billing: RoomCostSamples.billing, prices: RoomCostSamples.prices)
+        }
+        for scheme in [ColorScheme.dark, .light] {
+            save("new-room-cost-lines-\(scheme == .dark ? "dark" : "light")", width: 680, height: nil, scheme: scheme, grows: true) {
+                RoomCostLinesSample()
+            }
         }
         save("room-team", width: 1180, height: 900) {
             RoomView(controller: controller, engine: seed.team)
@@ -88,6 +104,89 @@ enum RoomSnapshots {
         print("Rendered \(written.count) room snapshots:")
         for path in written { print(path) }
         return written
+    }
+}
+
+/// Who pays for the sample models and what the priced ones cost, for the new room page's cost line.
+@MainActor
+enum RoomCostSamples {
+    static let planOpus = ModelRef(providerID: "claude-code", id: "claude-opus-5-5")
+    static let gemini = ModelRef(providerID: "antigravity", id: "gemini-3-pro")
+    static let qwen = ModelRef(providerID: "ollama", id: "qwen2.5-coder:7b")
+    static let opus = ModelRef(providerID: "anthropic", id: "claude-opus-5-5")
+    static let gpt = ModelRef(providerID: "openai", id: "gpt-5.5")
+    static let haiku = ModelRef(providerID: "anthropic", id: "claude-haiku-5")
+
+    static let billing: [String: ModelBilling] = [
+        "anthropic": .apiKey, "openai": .apiKey, "xai": .apiKey, "claude-code": .subscription, "antigravity": .subscription,
+        "ollama": .local, "opencode": .free,
+    ]
+
+    static let prices: [String: ModelTokenPrice] = [
+        ModelBilling.key(for: opus): ModelTokenPrice(inputPerMillion: 10, outputPerMillion: 50),
+        ModelBilling.key(for: gpt): ModelTokenPrice(inputPerMillion: 2.5, outputPerMillion: 15),
+        ModelBilling.key(for: haiku): ModelTokenPrice(inputPerMillion: 1, outputPerMillion: 5),
+    ]
+
+    /// The seeded draft with its first agent on the Claude plan and its last on this Mac.
+    static func mixedDraft(from draft: NewRoomDraft) -> NewRoomDraft {
+        var mixed = draft
+        if let first = mixed.agents.indices.first { mixed.agents[first].modelID = planOpus.description }
+        if let last = mixed.agents.indices.last {
+            mixed.agents[last].modelID = qwen.description
+            mixed.agents[last].name = "Qwen"
+            mixed.agents[last].cap = ""
+        }
+        return mixed
+    }
+
+    static func summary(_ mode: RoomMode, _ models: [ModelRef?]) -> RoomCostEstimate.Summary {
+        RoomCostEstimate.summary(mode: mode, debateRounds: 3, models: models, billing: billing, prices: prices)
+    }
+}
+
+/// Every wording of the cost line, each under the room it stands for.
+private struct RoomCostLinesSample: View {
+    @Environment(\.theme) private var theme
+
+    private var rows: [(String, RoomCostEstimate.Summary)] {
+        let s = RoomCostSamples.self
+        return [
+            ("Team: Opus, GPT and Haiku on API keys", s.summary(.team, [s.opus, s.gpt, s.haiku])),
+            ("Debate, 3 rounds: Opus and GPT on API keys", s.summary(.debate, [s.opus, s.gpt])),
+            ("Team: three agents on the Claude plan", s.summary(.team, [s.planOpus, s.planOpus, s.planOpus])),
+            ("Debate: Claude plan and Google AI plan", s.summary(.debate, [s.planOpus, s.gemini])),
+            ("Team: two agents on Ollama", s.summary(.team, [s.qwen, s.qwen])),
+            ("Compete: two free models", s.summary(.compete, [ModelRef(providerID: "opencode", id: "big-pickle"),
+                                                                 ModelRef(providerID: "opencode", id: "big-pickle")])),
+            ("Team: plan, API key and this Mac", s.summary(.team, [s.planOpus, s.gpt, s.qwen])),
+            ("Team: plan and a model with no known price", s.summary(.team, [s.planOpus, ModelRef(providerID: "custom", id: "model-x")])),
+            ("Team: nothing known (the line is left out)", s.summary(.team, [ModelRef(providerID: "custom", id: "model-x"), nil])),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.z(14)) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                VStack(alignment: .leading, spacing: theme.z(5)) {
+                    Text(row.0)
+                        .font(theme.font(size: 11))
+                        .foregroundStyle(theme.textSecondary)
+                    // The width the line has on the page, beside Cancel and Create room.
+                    HStack(spacing: theme.z(10)) {
+                        RoomCostLine(summary: row.1)
+                        Spacer(minLength: 0)
+                        Button("Cancel") {}
+                            .buttonStyle(SecondaryButtonStyle())
+                        Button("Create room") {}
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
+                }
+            }
+        }
+        .padding(theme.z(22))
+        .frame(width: theme.z(680), alignment: .leading)
+        .background(theme.background)
     }
 }
 
