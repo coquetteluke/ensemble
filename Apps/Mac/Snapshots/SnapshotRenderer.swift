@@ -319,6 +319,7 @@ enum SnapshotRenderer {
         written += renderLiveWindows(outputDirectory: outputDirectory, seededStore: store)
         written += AttentionSnapshots.render(to: outputDirectory, zoom: zoom)
         ComposerQueueSnapshots.render(to: outputDirectory, zoom: zoom)
+        written += ComposerMentionSnapshots.render(to: outputDirectory, zoom: zoom)
         PlanQuestionSnapshots.render(to: outputDirectory, zoom: zoom)
         written += GitHubSnapshots.render(to: outputDirectory, zoom: zoom)
         written += SearchSnapshots.render(to: outputDirectory, zoom: zoom)

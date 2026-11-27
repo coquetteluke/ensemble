@@ -3,7 +3,8 @@ import EnsembleKit
 
 /// The Files tab of the side panel: the open file on the left (`FileViewerPane`), and the session folder's tree with
 /// a search field on the right. Click a file to open it; file paths in the conversation open here too. A panel too
-/// narrow for both shows one at a time, with a button to switch.
+/// narrow for both shows one at a time, with a button to switch. The open file's "Attach to message" button puts
+/// the file in the message box of the session the pane belongs to.
 struct FilesPane: View {
     /// The file shown, or nil when none is open yet.
     let link: FileLink?
@@ -13,6 +14,9 @@ struct FilesPane: View {
     let onClose: () -> Void
     /// Snapshots pass the file's content, since they cannot wait for the load.
     var snapshotContent: FileViewerContent?
+    /// Attaches the file at this path to the message box of the pane's session. Nil where there is no message box
+    /// to take it (a room), and then the viewer shows no "Attach to message" button.
+    var onAttach: ((String) -> Void)?
     @Environment(\.theme) private var theme
     @State private var showsTreeWhenNarrow = false
 
@@ -53,7 +57,7 @@ struct FilesPane: View {
 
     @ViewBuilder private var viewer: some View {
         if let link {
-            FileViewerPane(link: link, base: base, onClose: onClose, content: snapshotContent)
+            FileViewerPane(link: link, base: base, onClose: onClose, content: snapshotContent, onAttach: onAttach)
                 .id(link.path)
         } else {
             VStack(spacing: theme.z(8)) {
@@ -267,7 +271,7 @@ private struct FileTreeRow: View {
                     .foregroundStyle(theme.textTertiary)
                     .opacity(entry.isDirectory ? 1 : 0)
                     .frame(width: theme.z(10))
-                Image(systemName: symbol)
+                Image(systemName: entry.symbolName(isOpen: isOpen))
                     .font(theme.font(size: 11.5))
                     .foregroundStyle(entry.isDirectory ? theme.textSecondary : theme.textTertiary)
                     .frame(width: theme.z(16))
@@ -298,11 +302,14 @@ private struct FileTreeRow: View {
         .help(entry.path)
         .accessibilityLabel(entry.isDirectory ? "\(entry.name), folder" : entry.name)
     }
+}
 
-    private var symbol: String {
-        if entry.isLink { return "arrow.up.right.square" }
-        if entry.isDirectory { return isOpen ? "folder.fill" : "folder" }
-        switch (entry.name as NSString).pathExtension.lowercased() {
+extension FileTreeEntry {
+    /// The icon for a row that lists this entry (the Files pane's tree, the message box's `@` menu).
+    func symbolName(isOpen: Bool = false) -> String {
+        if isLink { return "arrow.up.right.square" }
+        if isDirectory { return isOpen ? "folder.fill" : "folder" }
+        switch (name as NSString).pathExtension.lowercased() {
         case "md", "markdown", "txt", "rtf": return "doc.plaintext"
         case "png", "jpg", "jpeg", "gif", "svg", "webp", "heic": return "photo"
         case "json", "yml", "yaml", "toml", "plist", "xml": return "curlybraces"

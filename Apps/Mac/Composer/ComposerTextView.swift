@@ -2,7 +2,8 @@ import SwiftUI
 import AppKit
 import EnsembleKit
 
-/// Multi-line message field. Return sends, Shift-Return inserts a new line, Shift-Tab cycles the permission mode.
+/// Multi-line message field. Return sends, Shift-Return inserts a new line, Shift-Tab cycles the permission mode,
+/// Command-Up and Command-Down walk through the messages already sent (when the composer takes them).
 /// Grows with its text up to `maxHeight`, then scrolls. Pasting or dropping files or a picture attaches them.
 struct ComposerTextView: NSViewRepresentable {
     @Binding var text: String
@@ -16,8 +17,13 @@ struct ComposerTextView: NSViewRepresentable {
     /// Option-Return: steer the running agent immediately instead of queuing.
     var onSteer: (() -> Void)? = nil
     var onCycleMode: () -> Void
-    /// Arrow keys, Tab, Return and Esc go here first (the slash menu uses them). Return true to consume.
+    /// Arrow keys, Tab, Return, Esc, Command-Up and Command-Down go here first (the composer's menus and message
+    /// recall use them). Return true to consume.
     var onKey: (ComposerKey) -> Bool = { _ in false }
+    /// The text was edited by hand, or the cursor moved (the `@` menu follows the word at the cursor).
+    var onCursor: (ComposerCursorEvent) -> Void = { _ in }
+    /// The composer's handle for changing the text through the text view (a picked file, a recalled message).
+    var editor: ComposerTextEditor?
     /// Voice dictation: its text goes in at the cursor (replacing the selection), updated as recognition improves.
     var dictation: DictationController?
     /// Files and pictures pasted or dropped into the field.
@@ -49,10 +55,13 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
+        context.coordinator.settingText = true
         textView.string = text
+        context.coordinator.settingText = false
         textView.setAccessibilityLabel("Message")
         context.coordinator.textView = textView
         context.coordinator.connect(dictation)
+        editor?.coordinator = context.coordinator
         (textView as? ComposerNSTextView)?.onAttach = { [weak coordinator = context.coordinator] urls in
             coordinator?.parent.onAttach(urls)
         }
@@ -66,11 +75,15 @@ struct ComposerTextView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.connect(dictation)
+        editor?.coordinator = context.coordinator
         guard let textView = scroll.documentView as? NSTextView else { return }
         if textView.string != text {
             // The draft was changed elsewhere (sent, edited from the queue): dictated text has no place to go now.
             if context.coordinator.dictationRange != nil { dictation?.cancel() }
+            // No cursor notice from here: this runs inside a view update, and the composer sees the new draft itself.
+            context.coordinator.settingText = true
             textView.string = text
+            context.coordinator.settingText = false
             context.coordinator.updateHeight()
         }
         textView.textColor = textColor
@@ -95,6 +108,10 @@ struct ComposerTextView: NSViewRepresentable {
         private var dictationNeedsSpace = false
         private var applyingDictation = false
         private weak var connectedDictation: DictationController?
+        /// The text is being set from the draft: no cursor notices.
+        var settingText = false
+        /// The composer is changing the text through `ComposerTextEditor`: it knows, so no cursor notices.
+        private var applyingEdit = false
 
         init(_ parent: ComposerTextView) {
             self.parent = parent
@@ -107,6 +124,53 @@ struct ComposerTextView: NSViewRepresentable {
             updateHeight()
             // Typing while dictating ends dictation; what was dictated stays.
             if !applyingDictation, dictationRange != nil { parent.dictation?.cancel() }
+            if !applyingDictation, !applyingEdit { notifyCursor(textView, edited: true) }
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !settingText, !applyingEdit, let textView = notification.object as? NSTextView else { return }
+            notifyCursor(textView, edited: false)
+        }
+
+        /// The field lost the keyboard: there is no cursor to follow. Told a moment later, since the field can lose
+        /// the keyboard in the middle of a view update.
+        func textDidEndEditing(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            let text = textView.string
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.textView?.window?.firstResponder !== self.textView else { return }
+                self.parent.onCursor(ComposerCursorEvent(text: text, cursor: nil, edited: false))
+            }
+        }
+
+        private func notifyCursor(_ textView: NSTextView, edited: Bool) {
+            let selection = textView.selectedRange()
+            parent.onCursor(ComposerCursorEvent(text: textView.string, cursor: selection.length == 0 ? selection.location : nil,
+                                                edited: edited))
+        }
+
+        // MARK: Edits from the composer
+
+        /// Replaces `range` with `string` as one step Undo takes back, and puts the cursor at `cursor`. False, with
+        /// nothing changed, when the range does not fit the text.
+        func replace(_ range: NSRange, with string: String, cursor: Int) -> Bool {
+            guard let textView, range.location >= 0, NSMaxRange(range) <= (textView.string as NSString).length,
+                  textView.shouldChangeText(in: range, replacementString: string) else { return false }
+            applyingEdit = true
+            textView.replaceCharacters(in: range, with: string)
+            textView.didChangeText()
+            let length = (textView.string as NSString).length
+            textView.setSelectedRange(NSRange(location: min(max(cursor, 0), length), length: 0))
+            applyingEdit = false
+            textView.scrollRangeToVisible(textView.selectedRange())
+            return true
+        }
+
+        /// Replaces the whole text and puts the cursor at its end.
+        func setText(_ string: String) -> Bool {
+            guard let textView else { return false }
+            return replace(NSRange(location: 0, length: (textView.string as NSString).length), with: string,
+                           cursor: (string as NSString).length)
         }
 
         // MARK: Dictation
@@ -166,6 +230,9 @@ struct ComposerTextView: NSViewRepresentable {
                 #selector(NSResponder.moveDown(_:)): .down,
                 #selector(NSResponder.insertTab(_:)): .tab,
                 #selector(NSResponder.cancelOperation(_:)): .escape,
+                // Command-Up and Command-Down. Not consumed, they move the cursor to the start or the end as usual.
+                #selector(NSResponder.moveToBeginningOfDocument(_:)): .recallOlder,
+                #selector(NSResponder.moveToEndOfDocument(_:)): .recallNewer,
             ]
             if let key = keys[selector], parent.onKey(key) { return true }
             if selector == #selector(NSResponder.insertBacktab(_:)) {
@@ -264,7 +331,38 @@ enum ComposerPasteboard {
     }
 }
 
-/// Keys the composer offers to its menus before handling them itself.
+/// Keys the composer offers to its menus and to message recall before handling them itself.
 enum ComposerKey {
     case up, down, tab, escape, submit
+    /// Command-Up: bring back the message sent before the one shown.
+    case recallOlder
+    /// Command-Down: the newer message again.
+    case recallNewer
+}
+
+/// What the message field tells the composer when its text is edited by hand or its cursor moves.
+struct ComposerCursorEvent: Equatable {
+    var text: String
+    /// The insertion point as a UTF-16 offset. Nil while text is selected, or when the field has lost the keyboard.
+    var cursor: Int?
+    /// True for an edit, false when only the cursor moved.
+    var edited: Bool
+}
+
+/// The composer's handle on its message field, for changes that belong in the field's own history: a picked file
+/// put where its `@word` was, a recalled message swapped in. Undo takes them back and the cursor lands where typing
+/// goes on. Both calls answer false, with nothing changed, while no field is on screen (snapshots).
+@MainActor
+final class ComposerTextEditor {
+    fileprivate weak var coordinator: ComposerTextView.Coordinator?
+
+    /// Replaces `range` (UTF-16 units) with `text` and puts the cursor at `cursor`.
+    func replace(_ range: NSRange, with text: String, cursor: Int) -> Bool {
+        coordinator?.replace(range, with: text, cursor: cursor) ?? false
+    }
+
+    /// Replaces the whole text and puts the cursor at its end.
+    func setText(_ text: String) -> Bool {
+        coordinator?.setText(text) ?? false
+    }
 }
