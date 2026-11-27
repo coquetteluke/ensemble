@@ -345,7 +345,12 @@ private final class OffscreenKeyHost {
         spin(0.4)
     }
 
+    /// Takes the view out of the window before closing it, so its views go away and remove their key monitors. AppKit
+    /// calls local key monitors in no fixed order, so a monitor left behind by a closed window can take a later check's
+    /// Escape in the same run, some runs and not others.
     func close() {
+        window.contentView = nil
+        spin(0.1)
         window.close()
         spin(0.1)
     }

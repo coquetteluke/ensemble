@@ -151,7 +151,12 @@ enum UIRefinementSnapshots {
         window.contentView = hosting
         hosting.frame = frame
         spin(0.6)
-        defer { window.close() }
+        // The views leave the window before it closes, so their key monitors go with them (`OffscreenKeyHost.close`).
+        defer {
+            window.contentView = nil
+            spin(0.1)
+            window.close()
+        }
 
         // The catchers in reading order: the link's, then the picture's.
         let catchers = findCatchers(in: hosting).sorted {
@@ -239,7 +244,12 @@ enum UIRefinementSnapshots {
         offscreen.isReleasedWhenClosed = false
         offscreen.contentView = hosting
         spin(0.5)
-        defer { offscreen.close() }
+        // The composer leaves the window before it closes, so its key monitors go with it (`OffscreenKeyHost.close`).
+        defer {
+            offscreen.contentView = nil
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            offscreen.close()
+        }
         guard let textView = findTextView(in: hosting) else {
             print("Message box undo check: text view not found")
             return
