@@ -25,6 +25,7 @@ struct ScheduledView: View {
     @State private var editor: ScheduleEditorRequest?
     @State private var expanded: Set<UUID>?
     @State private var typedQuery: String?
+    @State private var showSort = false
     @AppStorage("scheduleSort") private var sortRaw = ScheduleListing.Sort.created.rawValue
 
     private var query: String { typedQuery ?? initialQuery }
@@ -151,25 +152,19 @@ struct ScheduledView: View {
                     .foregroundStyle(theme.textTertiary)
             }
             Spacer(minLength: theme.z(8))
-            if isSnapshot {
-                sortLabel
-            } else {
-                Menu {
-                    Picker("Sort by", selection: $sortRaw) {
-                        ForEach(ScheduleListing.Sort.allCases) { sort in
-                            Text(sort.label).tag(sort.rawValue)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    sortLabel
-                }
-                .menuStyle(.button)
+            Button { showSort.toggle() } label: { sortLabel }
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Order of the list")
-            }
+                .accessibilityLabel("Sort by")
+                .accessibilityValue(sort.label)
+                .appMenu(isPresented: $showSort, width: 200) {
+                    [AppMenuSection(id: "sort", title: "Sort by", items: ScheduleListing.Sort.allCases.map { option in
+                        AppMenuItem(id: option.rawValue, title: option.label, mark: option == sort ? .check : .none) {
+                            sortRaw = option.rawValue
+                        }
+                    })]
+                }
         }
     }
 

@@ -169,22 +169,3 @@ struct PowerMenuButton: View {
         }
     }
 }
-
-/// The two switches as native menu items, for a sidebar row's context menu or a "..." menu.
-struct PowerMenuItems: View {
-    let holder: PowerHolderID
-    @Environment(PowerController.self) private var power: PowerController?
-
-    var body: some View {
-        if let power {
-            Toggle("Keep Mac Awake", isOn: Binding(
-                get: { power.level(for: holder).keepAwake },
-                set: { power.setKeepAwake($0, for: holder) }))
-            if power.hasLid {
-                Toggle("Keep Running with the Lid Closed", isOn: Binding(
-                    get: { power.level(for: holder).lidLock },
-                    set: { power.setLidLock($0, for: holder) }))
-            }
-        }
-    }
-}

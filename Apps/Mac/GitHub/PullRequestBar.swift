@@ -518,45 +518,50 @@ private struct NarrowBarRow<Leading: View, Detail: View, Trailing: View>: View {
     }
 }
 
-/// The pull request's "..." menu: Open on GitHub, Fix failing checks, Merge when ready, the auto-archive
-/// switch and Refresh.
-private struct PullRequestMenu: View {
+/// The pull request's "..." menu, in the app's own menu popover: Open on GitHub, Fix failing checks, Merge when ready,
+/// the auto-archive switch and Refresh.
+struct PullRequestMenu: View {
     @Bindable var controller: GitHubPullRequestController
     let pr: GitHubPullRequest
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.openURL) private var openURL
+    @State private var open = false
 
     var body: some View {
-        if isSnapshot {
-            label
-        } else {
-            Menu {
-                Button("Open on GitHub") { if let url = controller.pullRequestURL { openURL(url) } }
-                    .disabled(controller.pullRequestURL == nil)
-                Divider()
-                Button("Fix Failing Checks") { Task { await controller.fixFailingChecks() } }
-                    .disabled(!pr.isOpen || pr.failingChecks.isEmpty || controller.busy.contains(.fixing))
-                if pr.autoMergeEnabled {
-                    Button("Turn Off Auto-merge") { Task { await controller.disableAutoMerge() } }
-                        .disabled(controller.busy.contains(.merging))
-                } else {
-                    Button("Merge When Ready\u{2026}") { Task { await controller.requestMerge() } }
-                        .disabled(!pr.isOpen || pr.isDraft || controller.busy.contains(.merging))
-                }
-                Divider()
-                Toggle("Archive Session After Merge", isOn: $controller.autoArchive)
-                Divider()
-                Button("Refresh") { Task { await controller.refresh(force: true) } }
-            } label: {
-                label
-            }
-            .menuStyle(.button)
+        Button { open.toggle() } label: { label }
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("Pull request actions")
-        }
+            .accessibilityLabel("Pull request actions")
+            .appMenu(isPresented: $open, width: 290) { Self.sections(controller: controller, pr: pr, openURL: openURL) }
+    }
+
+    static func sections(controller: GitHubPullRequestController, pr: GitHubPullRequest, openURL: OpenURLAction) -> [AppMenuSection] {
+        let merge = pr.autoMergeEnabled
+            ? AppMenuItem(id: "merge", title: "Turn off auto-merge", symbol: "arrow.triangle.merge",
+                          enabled: !controller.busy.contains(.merging)) { Task { await controller.disableAutoMerge() } }
+            : AppMenuItem(id: "merge", title: "Merge when ready\u{2026}", symbol: "arrow.triangle.merge",
+                          enabled: pr.isOpen && !pr.isDraft && !controller.busy.contains(.merging)) { Task { await controller.requestMerge() } }
+        return [
+            AppMenuSection(id: "open", items: [
+                AppMenuItem(id: "github", title: "Open on GitHub", symbol: "arrow.up.right.square",
+                            enabled: controller.pullRequestURL != nil) { if let url = controller.pullRequestURL { openURL(url) } },
+            ]),
+            AppMenuSection(id: "act", items: [
+                AppMenuItem(id: "fix", title: "Fix failing checks", symbol: "wrench.and.screwdriver",
+                            enabled: pr.isOpen && !pr.failingChecks.isEmpty && !controller.busy.contains(.fixing)) {
+                    Task { await controller.fixFailingChecks() }
+                },
+                merge,
+            ]),
+            AppMenuSection(id: "archive", items: [
+                AppMenuItem(id: "archive", title: "Archive session after merge", symbol: "archivebox",
+                            mark: .toggle(controller.autoArchive)) { controller.autoArchive.toggle() },
+            ]),
+            AppMenuSection(id: "refresh", items: [
+                AppMenuItem(id: "refresh", title: "Refresh", symbol: "arrow.clockwise") { Task { await controller.refresh(force: true) } },
+            ]),
+        ]
     }
 
     private var label: some View {

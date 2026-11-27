@@ -397,33 +397,26 @@ private struct AddressField: View {
     }
 }
 
-/// Phone, tablet or full width.
+/// Phone, tablet or full width, in the app's own menu popover.
 private struct DeviceWidthMenu: View {
     @Bindable var page: BrowserPage
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var open = false
 
     var body: some View {
-        if isSnapshot {
-            label
-        } else {
-            Menu {
-                Picker("Width", selection: $page.device) {
-                    ForEach(BrowserDeviceWidth.allCases) { width in
-                        Label(width.label, systemImage: width.symbol).tag(width)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } label: {
-                label
-            }
-            .menuStyle(.button)
+        Button { open.toggle() } label: { label }
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("Page width: \(page.device.label)")
-        }
+            .accessibilityLabel("Page width")
+            .accessibilityValue(page.device.label)
+            .appMenu(isPresented: $open, width: 200) {
+                [AppMenuSection(id: "width", title: "Page width", items: BrowserDeviceWidth.allCases.map { width in
+                    AppMenuItem(id: width.label, title: width.label, symbol: width.symbol, mark: width == page.device ? .check : .none) {
+                        page.device = width
+                    }
+                })]
+            }
     }
 
     private var label: some View {
@@ -447,32 +440,27 @@ struct SendToAgentMenu: View {
     let enabled: Bool
     let send: (Item) -> Void
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var open = false
 
     var body: some View {
-        if isSnapshot {
-            label
-        } else {
-            let errors = page.errorCount
-            Menu {
-                Button { send(.screenshot) } label: { Label("Screenshot of the page", systemImage: "camera") }
-                    .disabled(!page.hasPage)
-                Button { send(.consoleErrors) } label: {
-                    Label(errors == 0 ? "Console errors (none)" : "Console errors (\(errors))", systemImage: "exclamationmark.bubble")
-                }
-                .disabled(errors == 0)
-                Button { send(.pickElement) } label: { Label("Pick an element", systemImage: "cursorarrow.rays") }
-                    .disabled(!page.hasPage)
-            } label: {
-                label
-            }
-            .menuStyle(.button)
+        Button { open.toggle() } label: { label }
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .disabled(!enabled)
             .help("Send to agent")
-        }
+            .accessibilityLabel("Send to agent")
+            .appMenu(isPresented: $open, width: 240) { sections }
+    }
+
+    /// A screenshot, the console errors (greyed out when there are none), or an element picked on the page.
+    private var sections: [AppMenuSection] {
+        let errors = page.errorCount
+        return [AppMenuSection(id: "send", title: "Send to agent", items: [
+            AppMenuItem(id: "screenshot", title: "Screenshot of the page", symbol: "camera", enabled: page.hasPage) { send(.screenshot) },
+            AppMenuItem(id: "errors", title: errors == 0 ? "Console errors (none)" : "Console errors (\(errors))",
+                        symbol: "exclamationmark.bubble", enabled: errors > 0) { send(.consoleErrors) },
+            AppMenuItem(id: "pick", title: "Pick an element", symbol: "cursorarrow.rays", enabled: page.hasPage) { send(.pickElement) },
+        ])]
     }
 
     private var label: some View {

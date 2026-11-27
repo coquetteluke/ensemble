@@ -3,7 +3,7 @@ import EnsembleKit
 
 /// "Rooms" section for the app sidebar, styled like its Pinned and Sessions sections: each room with its mode icon,
 /// agent colour dots, and a needs-you badge, running spinner, paused icon or age. The header collapses the section
-/// and its + opens the new room sheet.
+/// and its + opens the New room screen. A secondary click on a room opens its menu (`RoomRowMenu`).
 struct RoomsSidebarSection: View {
     let controller: RoomsController
     /// The sidebar's search text: only rooms whose title, folder or agent names match are listed.
@@ -16,8 +16,6 @@ struct RoomsSidebarSection: View {
     var onToggle: () -> Void = {}
 
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
-    @State private var deleting: RoomState?
     @State private var newHovering = false
 
     var body: some View {
@@ -47,13 +45,7 @@ struct RoomsSidebarSection: View {
                                    needsYou: controller.needsYouCount(room.id)) {
                         onSelect(room.id)
                     }
-                    .contextMenu {
-                        Button("Show Folder in Finder") { revealInFinder(room.spec.directory) }
-                        Divider()
-                        PowerMenuItems(holder: .room(room.id))
-                        Divider()
-                        Button("Delete Room", role: .destructive) { deleting = room }
-                    }
+                    .modifier(RoomRowMenu(room: room, controller: controller))
                 }
                 if controller.rooms.isEmpty && search.isEmpty {
                     Button(action: onNewRoom) {
@@ -76,18 +68,6 @@ struct RoomsSidebarSection: View {
                 }
             }
         }
-        .confirmationDialog("Delete this room?", isPresented: deleteShown, presenting: deleting) { room in
-            Button("Delete \"\(room.spec.title)\"", role: .destructive) {
-                controller.delete(room.id)
-                deleting = nil
-            }
-        } message: { _ in
-            Text("The board and the room's settings are removed. The agents' sessions stay in the session list.")
-        }
-    }
-
-    private var deleteShown: Binding<Bool> {
-        Binding(get: { deleting != nil && !isSnapshot }, set: { if !$0 { deleting = nil } })
     }
 
     /// Rooms whose title, folder name or an agent's name contains `search` (all of them when it is empty).
@@ -98,6 +78,108 @@ struct RoomsSidebarSection: View {
             ([room.spec.title, Format.folderName(room.spec.directory)] + room.spec.agents.map(\.name))
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
+    }
+}
+
+/// A sidebar room's menu on a secondary click: Show folder in Finder, the two Keep awake switches, and Delete room,
+/// which asks in the same popover. Up, Down and Return work while it is open; Return answers the question.
+struct RoomRowMenu: ViewModifier {
+    let room: RoomState
+    let controller: RoomsController
+    @Environment(PowerController.self) private var power: PowerController?
+    /// The rows have given way to "Delete this room?".
+    @State private var confirmingDelete = false
+    @State private var keys = AppMenuKeys()
+
+    static let deleteID = "delete"
+
+    func body(content: Content) -> some View {
+        content.secondaryClickMenu("Room menu", onKey: { key, dismiss in
+            if confirmingDelete {
+                // Return deletes and Escape (taken by the popover) backs out; nothing else reaches the window.
+                if QuestionKeys.answer(for: key) == .confirm { delete(dismiss) }
+                return true
+            }
+            if MenuNavigation.move(for: key) == .activate, keys.highlighted == Self.deleteID {
+                confirmingDelete = true
+                return true
+            }
+            return keys.handle(key, sections: Self.sections(room, power: power, onDelete: {}), dismiss: dismiss)
+        }, onOpen: {
+            // The menu always opens on its rows, never on a question left from last time.
+            confirmingDelete = false
+            keys.highlighted = nil
+        }) { dismiss in
+            // One container around both, so it goes only when the popover closes, not when the rows give way.
+            VStack(spacing: 0) {
+                if confirmingDelete {
+                    QuestionCard(question: Self.deleteQuestion(room), width: 260,
+                                 onCancel: { dismiss() }, onConfirm: { delete(dismiss) })
+                } else {
+                    RoomMenuRows(room: room, power: power, keys: keys) { item in
+                        if item.id == Self.deleteID {
+                            confirmingDelete = true
+                        } else {
+                            AppMenuKeys.pick(item, dismiss: dismiss)
+                        }
+                    }
+                }
+            }
+            .onDisappear { confirmingDelete = false }
+        }
+    }
+
+    private func delete(_ dismiss: MenuDismiss) {
+        dismiss()
+        controller.delete(room.id)
+    }
+
+    /// The rows: the folder, the switches (the lid one only on a Mac with a lid), and Delete room.
+    static func sections(_ room: RoomState, power: PowerController?, onDelete: @escaping () -> Void) -> [AppMenuSection] {
+        let holder = PowerHolderID.room(room.id)
+        var switches: [AppMenuItem] = []
+        if let power {
+            let level = power.level(for: holder)
+            switches.append(AppMenuItem(id: "awake", title: "Keep Mac awake", symbol: "cup.and.saucer", mark: .toggle(level.keepAwake)) {
+                power.setKeepAwake(!power.level(for: holder).keepAwake, for: holder)
+            })
+            if power.hasLid {
+                switches.append(AppMenuItem(id: "lid", title: "Run with lid closed", symbol: "laptopcomputer", mark: .toggle(level.lidLock),
+                                            help: "Keep running with the lid closed") {
+                    power.setLidLock(!power.level(for: holder).lidLock, for: holder)
+                })
+            }
+        }
+        return [
+            AppMenuSection(id: "folder", items: [
+                AppMenuItem(id: "reveal", title: "Show folder in Finder", symbol: "folder") { revealInFinder(room.spec.directory) },
+            ]),
+            AppMenuSection(id: "power", items: switches),
+            AppMenuSection(id: "delete", items: [
+                AppMenuItem(id: deleteID, title: "Delete room\u{2026}", symbol: "trash", destructive: true, action: onDelete),
+            ]),
+        ]
+    }
+
+    /// "Delete this room?": the board and settings go, the agents' sessions stay.
+    static func deleteQuestion(_ room: RoomState) -> AppQuestion {
+        AppQuestion(title: "Delete this room?",
+                    message: "\u{201C}\(room.spec.title)\u{201D}: the board and the room's settings are removed. "
+                        + "The agents' sessions stay in the session list.",
+                    confirmTitle: "Delete room", destructive: true)
+    }
+}
+
+/// The room menu's rows, read inside the popover so a switch flipped there redraws there.
+struct RoomMenuRows: View {
+    let room: RoomState
+    let power: PowerController?
+    let keys: AppMenuKeys
+    let onPick: (AppMenuItem) -> Void
+
+    var body: some View {
+        AppMenuList(sections: RoomRowMenu.sections(room, power: power, onDelete: {}), width: 240, highlighted: keys.highlighted,
+                    onPick: onPick)
     }
 }
 

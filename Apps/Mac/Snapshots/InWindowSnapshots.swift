@@ -86,6 +86,10 @@ enum InWindowSnapshots {
             save("in-window-schedule-editor-\(tone)\(suffix)", width: 1000, height: 760, scheme: scheme) {
                 ScheduledEditorPage(store: store)
             }
+            // The app's own menus that replaced the last stock context menus and menus.
+            save("in-window-menus-\(tone)\(suffix)", width: 1240, scheme: scheme) {
+                MenuSheet(room: rooms.rooms.first)
+            }
             // Window > Pair iPhone: Settings > Remote with the pairing code shown on the page.
             if let path = capturePairingSettings(store: store, zoom: zoom, scheme: scheme,
                                                  to: directory.appendingPathComponent("in-window-pairing-\(tone)\(suffix).png")) {
@@ -215,6 +219,46 @@ enum InWindowSnapshots {
         print("In-window keys check: Return answers a window question \(returnConfirms), Escape cancels it \(escapeCancels), "
               + "the question's Escape goes no further \(escapeStops), Escape goes back from a page \(pageCloses), "
               + "the page's Escape goes no further \(pageStops)")
+    }
+}
+
+/// Menus as their popovers draw them: a sidebar room's menu and its Delete question, the pull request's "..." menu,
+/// and the transcript view menu.
+private struct MenuSheet: View {
+    let room: RoomState?
+    @Environment(\.theme) private var theme
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        HStack(alignment: .top, spacing: theme.z(24)) {
+            if let room {
+                caption("Sidebar room, secondary click") {
+                    AppMenuList(sections: RoomRowMenu.sections(room, power: SnapshotRenderer.power, onDelete: {}), width: 240,
+                                highlighted: "reveal") { _ in }
+                }
+                caption("Delete room") {
+                    QuestionCard(question: RoomRowMenu.deleteQuestion(room), width: 260, onCancel: {}, onConfirm: {})
+                }
+            }
+            caption("Pull request, \u{2026}") {
+                let pr = GitHubSnapshots.pr(.open, checks: [.pass, .fail])
+                AppMenuList(sections: PullRequestMenu.sections(controller: .preview(state: .pullRequest(pr)), pr: pr, openURL: openURL),
+                            width: 290) { _ in }
+            }
+            caption("Transcript view") {
+                AppMenuList(sections: TranscriptViewModeMenu.sections(current: .normal) { _ in }, width: 260) { _ in }
+            }
+        }
+        .padding(theme.z(24))
+    }
+
+    private func caption<Content: View>(_ text: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: theme.z(8)) {
+            Text(text)
+                .font(theme.font(size: 11.5, weight: .medium))
+                .foregroundStyle(theme.textTertiary)
+            InWindowSnapshotCard { content() }
+        }
     }
 }
 
