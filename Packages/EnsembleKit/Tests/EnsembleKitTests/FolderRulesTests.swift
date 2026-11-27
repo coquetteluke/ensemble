@@ -243,6 +243,10 @@ import Testing
         #expect(url.lastPathComponent == "folder-rules.json")
         #expect(url.deletingLastPathComponent().lastPathComponent == "Ensemble")
         #expect(FolderRules.defaultURL(isPreview: true, bundle: app) == nil)
+        // A snapshot render is the app on sample data: its stores on wrapping engines are not "preview", and must
+        // still never read the real file or move it aside.
+        #expect(FolderRules.defaultURL(isPreview: false, bundle: app, sampleData: true) == nil)
+        #expect(FolderRules.defaultURL(isPreview: false, bundle: app, sampleData: false) != nil)
     }
 
     @Test func aStoreInATestRunnerKeepsItsRulesInMemory() {
