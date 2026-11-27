@@ -71,7 +71,11 @@ final class ReviewCenter {
                 let directory = store.session(sessionID)?.directory ?? ""
                 return try await store.draftCommitMessage(sessionID: sessionID, directory: directory, files: files)
             },
-            isAgentWorking: { [weak store] _ in store?.session(sessionID)?.isWorking ?? false }
+            isAgentWorking: { [weak store] _ in store?.session(sessionID)?.isWorking ?? false },
+            messageTrace: { [weak store] _ in
+                guard let store else { return nil }
+                return store.commitMessageTrace(sessionID: sessionID, directory: store.session(sessionID)?.directory ?? "")?.label
+            }
         )
     }
 
@@ -109,6 +113,11 @@ final class ReviewCenter {
             isAgentWorking: { [weak room] agentID in
                 guard let room, let id = agentFor(agentID) else { return false }
                 return room.activity[id] == .working || room.activity[id] == .waitingForPermission
+            },
+            messageTrace: { [weak room, weak store] agentID in
+                guard let room, let store else { return nil }
+                let sessionID = agentFor(agentID).flatMap { room.sessionID(for: $0) }
+                return store.commitMessageTrace(sessionID: sessionID, directory: room.state.spec.directory)?.label
             }
         )
     }

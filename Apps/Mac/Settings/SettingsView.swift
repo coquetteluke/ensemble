@@ -17,10 +17,11 @@ struct SettingsView: View {
     }
 }
 
-/// Default model for new sessions.
+/// Default model for new sessions, folder defaults, task routing and the list of models.
 struct ModelsSettingsView: View {
     let store: SessionStore
     @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
     @AppStorage("defaultModel") private var defaultModel = ""
     @State private var modelBilling: [String: ModelBilling]?
 
@@ -43,20 +44,8 @@ struct ModelsSettingsView: View {
                     .foregroundStyle(theme.textTertiary)
             }
             FolderDefaultsSection(store: store)
-            Section("Available models") {
-                ForEach(folders.flatMap(\.all)) { choice in
-                    if let route = ModelCatalog.pickerRoute(for: choice, selected: selectedRef) {
-                        HStack {
-                            Text(choice.name)
-                            Spacer()
-                            Text(route.ref.description)
-                                .font(theme.font(size: 11.5, design: .monospaced))
-                                .foregroundStyle(theme.textTertiary)
-                            StatusDot(choice.available ? theme.success : theme.textTertiary.opacity(0.5))
-                        }
-                    }
-                }
-            }
+            TaskRoutingSettingsSection(store: store, billing: modelBilling, loadsModels: !isSnapshot)
+            ModelListSection(store: store, folders: folders, selected: selectedRef)
         }
         .settingsControls()
         .zoomedForm()
@@ -81,6 +70,64 @@ struct ModelsSettingsView: View {
             }
         }
         return options
+    }
+}
+
+/// Settings > Models > Models: every model the engine lists, once per maker's route, with whether it can run now in
+/// words as well as colour. Before the engine answered it says so; with no models it says where they come from.
+struct ModelListSection: View {
+    let store: SessionStore
+    let folders: [ModelFolder]
+    let selected: ModelRef?
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let choices = folders.flatMap(\.all).compactMap { choice in
+            ModelCatalog.pickerRoute(for: choice, selected: selected).map { (choice: choice, route: $0) }
+        }
+        Section {
+            if choices.isEmpty {
+                if store.isLoaded {
+                    Text("No models yet. Add an account under Accounts, or start a model server on this Mac.")
+                        .foregroundStyle(theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: theme.z(8)) {
+                        Spinner(size: 10)
+                        Text("Loading models")
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                }
+            }
+            ForEach(choices, id: \.choice.id) { entry in
+                HStack(spacing: theme.z(8)) {
+                    Text(entry.choice.name)
+                        .foregroundStyle(entry.choice.available ? theme.textPrimary : theme.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: theme.z(8))
+                    Text(entry.route.ref.description)
+                        .font(theme.font(size: 11.5, design: .monospaced))
+                        .foregroundStyle(theme.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: theme.z(5)) {
+                        StatusDot(entry.choice.available ? theme.success : theme.textTertiary.opacity(0.5))
+                        Text(entry.choice.available ? "Ready" : "Not set up")
+                            .font(theme.font(size: 11.5))
+                            .foregroundStyle(entry.choice.available ? theme.textSecondary : theme.textTertiary)
+                    }
+                    .frame(width: theme.z(84), alignment: .leading)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        } header: {
+            Text("Models")
+        } footer: {
+            Text("Every model the engine lists. Not set up means its provider has no key or sign-in yet (add one under Accounts), or its server on this Mac is not running.")
+                .font(theme.font(size: 11.5))
+                .foregroundStyle(theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

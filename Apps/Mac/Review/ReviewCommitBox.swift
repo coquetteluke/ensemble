@@ -118,6 +118,13 @@ struct ReviewCommitBox: View {
                     .truncationMode(.middle)
             }
             messageField
+            if let writer = model.messageWriterLine {
+                Text(writer)
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textTertiary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: theme.z(8)) {
                 Button {
                     Task { await model.writeMessage() }

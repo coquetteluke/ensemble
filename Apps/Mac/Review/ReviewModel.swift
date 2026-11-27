@@ -13,6 +13,8 @@ struct ReviewEnvironment {
     var draftMessage: @MainActor ([ReviewFileDiff], UUID?) async throws -> String
     /// True while the agent that would get `send` is working.
     var isAgentWorking: @MainActor (UUID?) -> Bool
+    /// "Written by <model>" for the newest message `draftMessage` wrote (`RoutedJobTrace.label`), or nil.
+    var messageTrace: @MainActor (UUID?) -> String? = { _ in nil }
 
     /// Does nothing; for snapshots.
     static func inert(_ target: ReviewTarget) -> ReviewEnvironment {
@@ -63,6 +65,9 @@ final class ReviewModel {
     private(set) var sentNote: String?
 
     var commitMessage = ""
+    /// Which model wrote the message in the box, while it is the one Write message put there.
+    private(set) var messageWriter: String?
+    private var writtenMessage: String?
     private(set) var isWritingMessage = false
     private(set) var isCommitting = false
     private(set) var lastCommit: String?
@@ -350,10 +355,18 @@ final class ReviewModel {
         defer { isWritingMessage = false }
         do {
             commitMessage = try await environment.draftMessage(described, focusedAgentID)
+            writtenMessage = commitMessage
+            messageWriter = environment.messageTrace(focusedAgentID)
             actionError = nil
         } catch {
             actionError = "Could not write a message: \(error.localizedDescription)"
         }
+    }
+
+    /// "Written by <model>" while the box still holds the message Write message put there; nil once it is edited.
+    var messageWriterLine: String? {
+        guard let messageWriter, let writtenMessage, writtenMessage == commitMessage, !commitMessage.isEmpty else { return nil }
+        return messageWriter
     }
 
     // MARK: Comments

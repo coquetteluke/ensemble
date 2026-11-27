@@ -61,7 +61,8 @@ public enum RoutedTask: String, Codable, CaseIterable, Sendable, Identifiable {
         case .describePictures:
             "When a session's model cannot read pictures, this model describes the attached pictures and the description is sent in their place."
         case .reviewEachTurn:
-            "After each turn that changed files, this model reviews the changes and its notes appear under the reply."
+            "After each turn that changed files, this model reviews the changes and its notes appear under the reply. "
+                + "Sessions already on this model are not reviewed."
         }
     }
 
@@ -69,8 +70,7 @@ public enum RoutedTask: String, Codable, CaseIterable, Sendable, Identifiable {
     /// tasks in `offered`, so no row promises something that does not happen.
     public var isImplemented: Bool {
         switch self {
-        case .imageGeneration, .secondOpinion, .sessionTitles, .commitAndPullRequestText, .describePictures: true
-        case .reviewEachTurn: false
+        case .imageGeneration, .secondOpinion, .sessionTitles, .commitAndPullRequestText, .describePictures, .reviewEachTurn: true
         }
     }
 
@@ -85,6 +85,16 @@ public enum RoutedTask: String, Codable, CaseIterable, Sendable, Identifiable {
         case chat
         /// Chat models that read pictures.
         case chatReadingPictures
+    }
+
+    /// The task always runs in a hidden engine session, whose turns carry the engine's tool list: a model the engine
+    /// says cannot call tools fails there and is not offered. Titles and commit text on a model OpenCode serves are
+    /// one stateless call instead, and every Claude and Gemini model calls tools.
+    public var needsToolCalling: Bool {
+        switch self {
+        case .secondOpinion, .describePictures, .reviewEachTurn: true
+        case .imageGeneration, .sessionTitles, .commitAndPullRequestText: false
+        }
     }
 
     public var modelKind: ModelKind {
@@ -172,6 +182,10 @@ public final class TaskRoutingStore {
     @ObservationIgnored var titledSessionIDs: Set<String> = []
     /// Title runs in flight, by session (tests await them).
     @ObservationIgnored var titleTasks: [String: Task<Void, Never>] = [:]
+    /// Replies already handed over for review (`TaskRoutingReview.swift`), so each is reviewed once.
+    @ObservationIgnored var reviewedReplyIDs: Set<String> = []
+    /// Runs a review of a turn (`RoutedTask.reviewEachTurn`). Set by the app; nil drops the request.
+    @ObservationIgnored public var onReviewTurn: ((TurnReviewRequest) -> Void)?
 
     public static let imagesPerDayRange = 1...500
 
@@ -236,11 +250,16 @@ public final class TaskRoutingStore {
             return imageModels.map { list in list.filter(\.available).map(\.ref) }
         case .chat:
             guard !chatModels.isEmpty else { return nil }
-            return chatModels.filter(\.available).map(\.ref)
+            return chatModels.filter { $0.available && Self.fits(task, $0) }.map(\.ref)
         case .chatReadingPictures:
             guard !chatModels.isEmpty else { return nil }
-            return chatModels.filter { $0.available && $0.inputKinds?.contains("image") == true }.map(\.ref)
+            return chatModels.filter { $0.available && $0.inputKinds?.contains("image") == true && Self.fits(task, $0) }.map(\.ref)
         }
+    }
+
+    /// False for a model the task cannot run on (`RoutedTask.needsToolCalling`).
+    nonisolated static func fits(_ task: RoutedTask, _ model: ModelInfo) -> Bool {
+        !task.needsToolCalling || SecondOpinionModels.canActAsAgent(model)
     }
 
     // MARK: Changes

@@ -70,11 +70,14 @@ public enum SessionTitles {
 }
 
 extension SessionStore {
-    /// Called for every applied event: a turn that ended well may be a session's first.
+    /// The store's hook for the routed tasks that follow a turn, called for every applied event. A turn that ended
+    /// well may be a session's first (a routed title) or may have changed files (a review, `TaskRoutingReview.swift`).
     func routedTitleDidApply(_ event: EngineEvent) {
         guard case .executionEnded(let sessionID, let outcome, let error) = event,
               error?.isEmpty != false, outcome != "failed", outcome != "interrupted" else { return }
-        startRoutedTitle(for: primarySessionID(for: sessionID))
+        let primaryID = primarySessionID(for: sessionID)
+        startRoutedTitle(for: primaryID)
+        startTurnReview(for: primaryID)
     }
 
     /// What a routed title run needs, or nil when the session gets none: no model is routed, the session is not a

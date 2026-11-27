@@ -652,14 +652,19 @@ public enum SecondOpinionModels {
         return options(from: models, current: current).first { $0.ref.isSameModel(as: routed) }
     }
 
+    /// The models a second opinion, a review of a turn or "Continue on another model" can use, other makers first.
+    ///
+    /// Left out: models that cannot run now, the session's own model (whatever effort variant the session runs it
+    /// with), and models the engine says cannot call tools (`ModelFit`, as an agent session). A second opinion is a
+    /// hidden engine session too, and engines send their tool list with every turn, so such a model fails there as it
+    /// would in a session it continues.
     public static func options(from models: [ModelInfo], current: ModelRef?) -> [SecondOpinionModelOption] {
-        let available = models.filter(\.available)
+        let available = models.filter { $0.available && canActAsAgent($0) }
         let currentMaker = current.flatMap { ref in
             models.first { $0.ref.isSameModel(as: ref) }.flatMap { ModelCatalog.identity(of: $0).maker }
         }
         var otherMakers: [SecondOpinionModelOption] = []
         var sameMaker: [SecondOpinionModelOption] = []
-        // The session's own model is never offered, whatever effort variant the session runs it with.
         for model in available where !model.ref.isSameModel(as: current) {
             let identity = ModelCatalog.identity(of: model)
             let maker = identity.maker
@@ -674,6 +679,11 @@ public enum SecondOpinionModels {
             if isOther { otherMakers.append(option) } else { sameMaker.append(option) }
         }
         return otherMakers + sameMaker
+    }
+
+    /// False when the engine says the model cannot call tools. Unknown counts as able.
+    static func canActAsAgent(_ model: ModelInfo) -> Bool {
+        !ModelFit.problems(for: model, sending: ModelFitRequest(use: .agentSession)).contains(.noTools)
     }
 }
 
@@ -701,6 +711,30 @@ public struct SecondOpinion: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// Who asked for it.
+    public enum Kind: Equatable, Sendable {
+        /// The user pressed Second opinion.
+        case secondOpinion
+        /// Task routing's "Review each turn": the routed model reviewed a turn that changed files.
+        case turnReview
+
+        /// The card's title.
+        public var title: String {
+            switch self {
+            case .secondOpinion: "Second opinion"
+            case .turnReview: "Review of this turn"
+            }
+        }
+
+        /// The card's line while the model works.
+        public func workingLine(modelName: String) -> String {
+            switch self {
+            case .secondOpinion: "Getting a second opinion from \(modelName)"
+            case .turnReview: "\(modelName) is reviewing the changes of this turn"
+            }
+        }
+    }
+
     public let id: UUID
     public let sessionID: String
     public let itemID: String
@@ -708,6 +742,7 @@ public struct SecondOpinion: Identifiable, Equatable, Sendable {
     public let model: ModelRef
     public let modelName: String
     public let makerName: String
+    public let kind: Kind
     public var status: Status
     public var verdict: Verdict
     public var summary: String
@@ -723,6 +758,7 @@ public struct SecondOpinion: Identifiable, Equatable, Sendable {
         model: ModelRef,
         modelName: String,
         makerName: String,
+        kind: Kind = .secondOpinion,
         status: Status = .loading,
         verdict: Verdict = .note,
         summary: String = "",
@@ -737,6 +773,7 @@ public struct SecondOpinion: Identifiable, Equatable, Sendable {
         self.model = model
         self.modelName = modelName
         self.makerName = makerName
+        self.kind = kind
         self.status = status
         self.verdict = verdict
         self.summary = summary
@@ -864,7 +901,8 @@ public final class SecondOpinionStore {
         replyText: String,
         model: ModelRef,
         modelName: String,
-        makerName: String
+        makerName: String,
+        kind: SecondOpinion.Kind = .secondOpinion
     ) -> SecondOpinion {
         let entry = SecondOpinion(
             sessionID: sessionID,
@@ -873,6 +911,7 @@ public final class SecondOpinionStore {
             model: model,
             modelName: modelName,
             makerName: makerName,
+            kind: kind,
             status: .loading
         )
         itemsBySession[sessionID, default: [:]][itemID, default: []].append(entry)

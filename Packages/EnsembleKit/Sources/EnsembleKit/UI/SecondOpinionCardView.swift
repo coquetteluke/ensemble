@@ -34,7 +34,7 @@ public struct SecondOpinionCardView: View {
             case .loading:
                 HStack(spacing: theme.z(8)) {
                     Spinner(size: 11, color: theme.accent)
-                    Text("Getting a second opinion from \(opinion.modelName)")
+                    Text(opinion.kind.workingLine(modelName: opinion.modelName))
                         .font(theme.font(size: 12.5))
                         .foregroundStyle(theme.textSecondary)
                 }
@@ -79,7 +79,7 @@ public struct SecondOpinionCardView: View {
                 .font(theme.font(size: 11.5, weight: .medium))
                 .foregroundStyle(theme.accent)
 
-            Text("Second opinion")
+            Text(opinion.kind.title)
                 .font(theme.font(size: 12, weight: .medium))
                 .foregroundStyle(theme.textSecondary)
 
