@@ -393,6 +393,29 @@ final class ImageToolApp {
         #expect(hidden.text.contains("hidden files or folders"))
     }
 
+    /// A card that had no model checked nothing else. Choosing a model for it must not pay for a picture that cannot
+    /// be saved where the agent asked: the path is checked first, as for a new call.
+    @Test func choosingAModelForACardChecksItsPathBeforeAnythingIsSent() async throws {
+        let app = try ImageToolApp()
+        defer { app.cleanUp() }
+        app.add("A", mode: .bypass)
+        app.route = .notSet
+        let coordinator = app.coordinator()
+        _ = await coordinator.handle(Self.call(path: "../outside.png"), caller: Self.caller)
+        let card = try #require(coordinator.imageCards(for: "A").first)
+        #expect(card.status == .needsModel)
+
+        app.route = .route(ImageRoute(model: ImageToolApp.mock, name: "Mock Image 1", providerName: "Mock images", billing: .apiKey))
+        await coordinator.retryImage(card.id)
+        #expect(app.requests.isEmpty && app.costs.isEmpty)
+        #expect(coordinator.imageCards(for: "A").first?.status == .failed(GeneratedImagePathProblem.outside("../outside.png").message))
+        #expect(coordinator.imageCards(for: "A").first?.sentToProvider == false)
+
+        // A good path still makes the picture on the same card.
+        _ = await coordinator.handle(Self.call("An owl", path: "owl.png"), caller: Self.caller)
+        #expect(app.requests.count == 1)
+    }
+
     @Test func failuresSayWhatToDoAndTryAgainRunsTheSameRequest() async throws {
         let app = try ImageToolApp()
         defer { app.cleanUp() }

@@ -177,6 +177,13 @@ extension AgentToolsCoordinator {
             return .refused(message)
         }
         guard let session = environment.session(card.sessionID) else { return fail("The session this picture was for is gone.") }
+        // The path is checked before anything is sent, here too: a card that had no model when the call came was never
+        // checked, and the folder can change while a card waits.
+        if case .failure(let problem) = GeneratedImageFiles.destination(
+            requested: card.requestedPath, sessionFolder: session.directory, rootSessionID: card.sessionID, prompt: card.prompt,
+            fileExtension: "png", supportFolder: environment.generatedImagesFolder(), now: now(), calendar: calendar) {
+            return fail(problem.message)
+        }
         // Counted here, after any approval, so a denied card uses none of the allowance.
         let day = imageDayKey()
         imageLimiter.seed(day: day, count: images.sentCount(onDayOf: now(), calendar: calendar))

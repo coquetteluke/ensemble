@@ -53,6 +53,58 @@ import Testing
         #expect(GeneratedPictureRows.row(for: Self.saved(anchor: nil), in: items, taken: ["t3", "t2"]) == "t0")
     }
 
+    /// Two calls in one reply: engines show both rows before either call reaches Ensemble, so both cards anchor on the
+    /// newer row. Each picture still hangs on the row that asked for it, whichever is saved first: the row's prompt
+    /// tells them apart.
+    @Test func callsMadeTogetherEachGetTheRowThatAskedForThem() {
+        let items: [TranscriptItem] = [
+            .user(id: "u1", text: "Draw a fox and an owl", date: Date()),
+            Self.tool("t1", "mcp__ensemble__generate_image", input: #"{"prompt": "A fox", "path": "fox.png"}"#),
+            Self.tool("t2", "mcp__ensemble__generate_image", input: #"{"prompt": "  An owl\n", "path": "owl.png"}"#),
+        ]
+        let fox = Self.saved(id: "fox", anchor: "t2")
+        var owl = Self.saved(id: "owl", anchor: "t2")
+        owl.prompt = "An owl"
+        // The owl is saved first, then the fox.
+        #expect(GeneratedPictureRows.row(for: owl, in: items, taken: []) == "t2")
+        #expect(GeneratedPictureRows.row(for: fox, in: items, taken: ["t2"]) == "t1")
+        // The fox is saved first, then the owl.
+        #expect(GeneratedPictureRows.row(for: fox, in: items, taken: []) == "t1")
+        #expect(GeneratedPictureRows.row(for: owl, in: items, taken: ["t1"]) == "t2")
+        // A row another card already took is never taken twice, even with the same prompt, and a row that asked for
+        // another picture is not this one's.
+        #expect(GeneratedPictureRows.row(for: fox, in: items, taken: ["t1", "t2"]) == nil)
+        #expect(GeneratedPictureRows.row(for: fox, in: items, taken: ["t1"]) == nil)
+        // agy's generic MCP call carries the prompt in its arguments, as an object or as JSON text.
+        let agy: [TranscriptItem] = [
+            .user(id: "u1", text: "Draw", date: Date()),
+            Self.tool("g1", "call_mcp_tool", input: #"{"ServerName": "ensemble", "ToolName": "generate_image", "Arguments": {"prompt": "A fox"}}"#),
+            Self.tool("g2", "call_mcp_tool", input: #"{"ServerName": "ensemble", "ToolName": "generate_image", "Arguments": "{\"prompt\": \"An owl\"}"}"#),
+        ]
+        #expect(GeneratedPictureRows.row(for: owl, in: agy, taken: []) == "g2")
+        #expect(GeneratedPictureRows.row(for: fox, in: agy, taken: ["g2"]) == "g1")
+    }
+
+    /// The same through the store: two pictures saved in the opposite order to their calls land on their own rows.
+    @Test func picturesSavedOutOfOrderLandOnTheirOwnRows() throws {
+        let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
+        store.seed(StoreSeed(sessions: [EngineSession(id: "s1", title: "Pictures", directory: "/tmp/p")],
+                             transcripts: ["s1": [
+                                .user(id: "u1", text: "Draw a fox and an owl", date: Date()),
+                                Self.tool("t1", "ensemble_generate_image", input: #"{"prompt": "A fox"}"#),
+                                Self.tool("t2", "ensemble_generate_image", input: #"{"prompt": "An owl"}"#),
+                             ]]))
+        var owl = Self.saved(id: "owl", anchor: "t2", path: "/tmp/pics/owl.png")
+        owl.prompt = "An owl"
+        store.generatedImages.add(owl)
+        store.generatedImages.add(Self.saved(id: "fox", anchor: "t2"))
+        #expect(store.attachGeneratedPicture("owl"))
+        #expect(store.attachGeneratedPicture("fox"))
+        let session = try #require(store.session("s1"))
+        #expect(session.attachments["t1"]?.map(\.id) == ["generated-fox"])
+        #expect(session.attachments["t2"]?.map(\.id) == ["generated-owl"])
+    }
+
     /// agy's generic MCP call is a picture's row only when it names Ensemble's server and the image tool.
     @Test func aGenericMCPCallMustNameEnsemblesServerAndTheImageTool() {
         func row(_ input: String) -> Bool {

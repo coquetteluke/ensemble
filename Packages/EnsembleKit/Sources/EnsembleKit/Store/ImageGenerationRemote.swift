@@ -48,18 +48,44 @@ public enum GeneratedPictureRows {
             && EnsembleToolPassThrough.claimsEnsembleName(server)
     }
 
-    /// The first image tool row from the card's anchor on (the newest row when the call arrived, which engines show
-    /// before they call the tool) that no other card uses. Without an anchor in `items`, the newest such row. Nil when
-    /// there is none, for example for a call made by a subagent, whose row is in its own session.
+    /// The image tool row that asked for the card's picture and no other card uses. Engines show a call's row before
+    /// they make the call, so the row is at or before the card's anchor (the newest row when the call arrived), and
+    /// two calls made together are both shown before either arrives: the row whose prompt is the card's is taken
+    /// first, searched from the start of the anchor's turn, else the newest row with that prompt. Rows whose prompt
+    /// cannot be read fall back to the first free image row from the anchor on, or the newest without an anchor in
+    /// `items`. Nil when there is none, for example for a call made by a subagent, whose row is in its own session.
     public static func row(for card: GeneratedImage, in items: [TranscriptItem], taken: Set<String>) -> String? {
-        func candidate(_ item: TranscriptItem) -> String? {
+        func candidate(_ item: TranscriptItem) -> ToolCallInfo? {
             guard case .tool(let tool) = item, isImageToolRow(tool), !taken.contains(tool.id) else { return nil }
-            return tool.id
+            return tool
         }
-        if let anchor = card.anchorItemID, let start = items.firstIndex(where: { $0.id == anchor }) {
-            return items[start...].lazy.compactMap(candidate).first
+        let anchorIndex = card.anchorItemID.flatMap { anchor in items.firstIndex { $0.id == anchor } }
+        let wanted = card.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        func asksForThisPicture(_ tool: ToolCallInfo) -> Bool { !wanted.isEmpty && prompt(of: tool) == wanted }
+        if let anchorIndex {
+            let turnStart = items[...anchorIndex].lastIndex { if case .user = $0 { true } else { false } } ?? items.startIndex
+            if let match = items[turnStart...].lazy.compactMap(candidate).first(where: asksForThisPicture) { return match.id }
         }
-        return items.reversed().lazy.compactMap(candidate).first
+        if let match = items.reversed().lazy.compactMap(candidate).first(where: asksForThisPicture) { return match.id }
+        if let anchorIndex {
+            return items[anchorIndex...].lazy.compactMap(candidate).first { prompt(of: $0) == nil }?.id
+        }
+        return items.reversed().lazy.compactMap(candidate).first { prompt(of: $0) == nil }?.id
+    }
+
+    /// The prompt a `generate_image` row sent, cleaned as the tool cleans it (`AgentToolCall.parse`): the Claude and
+    /// OpenCode calls carry it in their input, agy's generic call in its arguments (an object, or JSON text). Nil when
+    /// the input holds none yet.
+    static func prompt(of tool: ToolCallInfo) -> String? {
+        guard let input = try? JSONDecoder().decode(JSONValue.self, from: Data(tool.inputJSON.utf8)) else { return nil }
+        var arguments: JSONValue? = input
+        if tool.name == "call_mcp_tool" {
+            arguments = input["Arguments"]
+            if let text = arguments?.stringValue { arguments = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) }
+        }
+        guard let raw = arguments?["prompt"]?.stringValue else { return nil }
+        let cleaned = AgentToolText.clean(raw, limit: .max, multiline: true).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 }
 
