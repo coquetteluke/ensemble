@@ -136,6 +136,12 @@ final class AttentionCenter {
         return arrangement(store: store, search: search).visibleOrder(collapsed: collapsed).compactMap { store.session($0.id) }
     }
 
+    /// Every session in the sidebar's order, whether or not it has a row right now: folds and the sidebar's search do
+    /// not count. Open in Split picks from these, since a session can be opened beside another without its row showing.
+    func sessionOrder(store: SessionStore) -> [SessionModel] {
+        arrangement(store: store).order.compactMap { store.session($0.id) }
+    }
+
     // MARK: Actions
 
     /// Brings Ensemble forward and opens the session.

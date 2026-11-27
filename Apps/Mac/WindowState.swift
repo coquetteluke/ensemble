@@ -767,7 +767,9 @@ final class WindowState {
     /// Opens the most recent session that is not on screen beside the others (the palette's Open in Split).
     func openNextBeside(store: SessionStore) {
         let shown = Set(split.panes.map(\.sessionID) + [store.selectedSessionID].compactMap { $0 })
-        guard let next = AttentionCenter.shared.sidebarOrder(store: store).first(where: { !shown.contains($0.id) }) else { return }
+        // From every session, not only the sidebar's rows: a folded folder or a sidebar search must not leave the
+        // command with nothing to open.
+        guard let next = AttentionCenter.shared.sessionOrder(store: store).first(where: { !shown.contains($0.id) }) else { return }
         openBeside(next.id, store: store)
     }
 

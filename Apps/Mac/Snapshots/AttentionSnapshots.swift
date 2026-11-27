@@ -32,12 +32,15 @@ enum AttentionSnapshots {
             && searching.allSatisfy { id in store.session(id).map { $0.title.localizedCaseInsensitiveContains(wanted.title) } ?? false }
         window.searchText = "no session has this in its title 7f3a"
         let noMatchOK = center.sidebarOrder(store: store, window: window).isEmpty
+        // Open in Split picks from every session, whatever the sidebar shows.
+        let splitOK = center.sessionOrder(store: store).map(\.id) == all
 
         window.searchText = ""
         window.collapsedProjects = []
         let restoredOK = center.sidebarOrder(store: store, window: window).map(\.id) == all
         return "Command number check: a folded group is left out \(foldOK), a search counts its matches only \(searchOK), "
-            + "no match counts nothing \(noMatchOK), unfolding brings all \(all.count) back \(restoredOK)"
+            + "no match counts nothing \(noMatchOK), Open in Split still has every session \(splitOK), "
+            + "unfolding brings all \(all.count) back \(restoredOK)"
     }
 
     @discardableResult
