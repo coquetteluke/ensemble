@@ -585,7 +585,8 @@ struct CenterColumn: View {
                          leadingInset: window.showSidebar ? 0 : 110,
                          trailingInset: window.showContextPanel ? 0 : MainView.toolbarButtonsWidth,
                          showsSidePanel: window.contextPanelVisible,
-                         openSession: { id in window.open(id, store: store) })
+                         openSession: { id in window.open(id, store: store) },
+                         openSettings: { window.openSettings() })
                     .environment(\.interactionStore, store)
                     .id(engine.state.id)
             } else {

@@ -755,10 +755,17 @@ public struct RemoteSecondOpinion: Codable, Hashable, Sendable, Identifiable {
     public var concerns: [String]
     public var details: String?
     public var error: String?
+    /// Who asked for it: `"secondOpinion"` (the user pressed Second opinion) or `"turnReview"` (task routing's
+    /// "Review each turn"). Added after protocol 3 shipped: older Macs send none, which means a second opinion, and
+    /// older phones ignore it.
+    public var kind: String?
+
+    public static let secondOpinionKind = "secondOpinion"
+    public static let turnReviewKind = "turnReview"
 
     public init(id: UUID = UUID(), itemID: String, modelName: String, makerName: String, status: String,
                 verdict: String? = nil, summary: String? = nil, concerns: [String] = [],
-                details: String? = nil, error: String? = nil) {
+                details: String? = nil, error: String? = nil, kind: String? = nil) {
         self.id = id
         self.itemID = itemID
         self.modelName = modelName
@@ -769,10 +776,24 @@ public struct RemoteSecondOpinion: Codable, Hashable, Sendable, Identifiable {
         self.concerns = concerns
         self.details = details
         self.error = error
+        self.kind = kind
     }
 
+    public var isTurnReview: Bool { kind == Self.turnReviewKind }
+
+    /// The card's title, the same as on the Mac (`SecondOpinion.Kind.title`).
+    public var title: String { isTurnReview ? "Review of this turn" : "Second opinion" }
+
+    /// The card's line while the model works, the same as on the Mac (`SecondOpinion.Kind.workingLine`).
+    public var workingLine: String {
+        isTurnReview ? "\(modelName) is reviewing the changes of this turn" : "Getting a second opinion from \(modelName)"
+    }
+
+    /// The card's line when it failed without a reason.
+    public var failedLine: String { isTurnReview ? "The review of this turn failed." : "Second opinion failed." }
+
     private enum CodingKeys: String, CodingKey {
-        case id, itemID, modelName, makerName, status, verdict, summary, concerns, details, error
+        case id, itemID, modelName, makerName, status, verdict, summary, concerns, details, error, kind
     }
 
     public init(from decoder: any Decoder) throws {
@@ -787,6 +808,7 @@ public struct RemoteSecondOpinion: Codable, Hashable, Sendable, Identifiable {
         concerns = try c.decodeIfPresent([String].self, forKey: .concerns) ?? []
         details = try c.decodeIfPresent(String.self, forKey: .details)
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
     }
 }
 

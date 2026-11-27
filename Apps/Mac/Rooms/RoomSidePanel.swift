@@ -662,6 +662,17 @@ struct AgentSessionPanel: View {
     var following = false
     let onClose: () -> Void
     @Environment(\.theme) private var theme
+    @Environment(\.transcriptActions) private var roomActions
+    @Environment(\.interactionStore) private var store
+
+    /// The room's actions with this agent's picture cards (`generate_image`), placed under the rows that asked for
+    /// them, as in a session (ConversationView).
+    private var panelActions: TranscriptActions {
+        var actions = roomActions
+        actions.currentSessionID = sessionID
+        actions.generatedImages = store?.generatedImages.images(for: sessionID) ?? []
+        return actions
+    }
 
     var body: some View {
         let transcript = controller.transcripts[sessionID]
@@ -704,6 +715,7 @@ struct AgentSessionPanel: View {
                     if let transcript, transcript.loaded, !transcript.items.isEmpty {
                         TranscriptList(items: transcript.items, resolutions: transcript.resolutions,
                                        agents: Dictionary(engine.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
+                            .environment(\.transcriptActions, panelActions)
                     } else if transcript?.loaded != true {
                         HStack(spacing: theme.z(8)) {
                             Spinner(size: 11)

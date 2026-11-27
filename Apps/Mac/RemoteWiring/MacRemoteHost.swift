@@ -154,7 +154,8 @@ final class MacRemoteHost: RemoteHost {
                 summary: opinion.summary.isEmpty ? nil : opinion.summary,
                 concerns: opinion.concerns,
                 details: opinion.fullText.isEmpty ? nil : opinion.fullText,
-                error: error
+                error: error,
+                kind: opinion.kind == .turnReview ? RemoteSecondOpinion.turnReviewKind : RemoteSecondOpinion.secondOpinionKind
             )
         }
     }
@@ -349,6 +350,14 @@ final class MacRemoteHost: RemoteHost {
             let opinionsTask = Task { @MainActor [weak self] in
                 await self?.watchSecondOpinions { continuation.yield($0) }
             }
+            // A generated picture reaches an open phone chat the moment it is saved: the phone gets a session's
+            // attachments only with its whole transcript.
+            let picturesTask = Task { @MainActor [weak self] in
+                await self?.store.followGeneratedPictures { [weak self] sessionID in
+                    guard let self, let s = self.session(sessionID), !self.isHiddenSession(s.id) else { return }
+                    continuation.yield(.transcriptUpdated(transcript: self.remoteTranscript(for: s)))
+                }
+            }
             let modelsTask = Task { @MainActor [weak self] in
                 await self?.watchModelOptions { continuation.yield($0) }
             }
@@ -358,6 +367,7 @@ final class MacRemoteHost: RemoteHost {
                 permissionTask.cancel()
                 roomTask.cancel()
                 opinionsTask.cancel()
+                picturesTask.cancel()
                 modelsTask.cancel()
             }
         }

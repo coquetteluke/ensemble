@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import EnsembleKit
 
 /// What the room's main column shows.
@@ -55,6 +56,8 @@ struct RoomView: View {
     var showsSidePanel = true
     /// Opens an agent's session in the app's normal session view.
     var openSession: (@MainActor @Sendable (String) -> Void)?
+    /// Opens Settings in the window (a picture card's "Open task routing in Settings").
+    var openSettings: (@MainActor @Sendable () -> Void)?
     /// Snapshots set these.
     var initialTab: RoomTab = .summary
     var initialAgentID: UUID?
@@ -64,6 +67,7 @@ struct RoomView: View {
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.interactionStore) private var store
     @State private var tab: RoomTab?
     @State private var selectedAgentID: UUID?
     @State private var agentSelectionSet = false
@@ -220,10 +224,39 @@ struct RoomView: View {
     private var actions: TranscriptActions {
         let controller = controller
         let openSession = openSession
-        return TranscriptActions(
+        let openSettings = openSettings
+        var actions = TranscriptActions(
             openSession: { id in openSession?(id) },
             replyPermission: { request, decision in Task { await controller.reply(to: request, decision: decision) } }
         )
+        // What the picture cards of room agents (`generate_image`) can do, the same as in a session
+        // (ConversationView). The cards come from the board's asking cards (`RoomPermissionCards`) and from the
+        // agent panel, which adds its session's cards (`AgentSessionPanel`).
+        actions.imageModels = store?.taskRouting.imageModels ?? []
+        actions.answerImage = { cardID, answer in
+            AgentToolsCenter.shared.coordinator?.answerImage(cardID, answer)
+        }
+        actions.retryImage = { cardID in
+            guard let coordinator = AgentToolsCenter.shared.coordinator else { return }
+            Task { await coordinator.retryImage(cardID) }
+        }
+        actions.dismissImage = { cardID in
+            AgentToolsCenter.shared.dismissImage(cardID)
+        }
+        actions.chooseImageModel = { cardID, ref in
+            AgentToolsCenter.shared.chooseImageModel(ref, for: cardID)
+        }
+        actions.openImageSettings = {
+            UserDefaults.standard.set(SettingsSection.models.rawValue, forKey: CustomizationsFocus.tabKey)
+            openSettings?()
+        }
+        actions.revealFile = { path in
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+        actions.copyPicture = { path in
+            PictureClipboard.copy(path)
+        }
+        return actions
     }
 
     private var availableTabs: [RoomTab] {
@@ -460,26 +493,56 @@ struct RoomPermissionCards: View {
     let controller: RoomsController
     let engine: RoomEngine
     @Environment(\.theme) private var theme
+    @Environment(\.interactionStore) private var store
 
     var body: some View {
         let pending = controller.pendingPermissions(in: engine)
-        if !pending.isEmpty {
+        let pictures = askingPictures
+        if !pending.isEmpty || !pictures.isEmpty {
             VStack(alignment: .leading, spacing: theme.z(12)) {
                 ForEach(pending, id: \.request.id) { item in
                     VStack(alignment: .leading, spacing: theme.z(6)) {
-                        HStack(spacing: theme.z(6)) {
-                            AgentDot(hex: item.agent.colorHex, size: 8)
-                            Text(item.agent.name)
-                                .font(theme.font(size: 12.5, weight: .semibold))
-                                .foregroundStyle(theme.textPrimary)
-                            Text("asks")
-                                .font(theme.font(size: 12))
-                                .foregroundStyle(theme.textTertiary)
-                        }
+                        asksLine(item.agent)
                         PermissionCardView(request: item.request)
                     }
                 }
+                // A picture a room agent asked for (`generate_image`) that waits on you: without it here, the card
+                // would only be seen in the agent's panel and would be refused when nobody answered in time.
+                ForEach(pictures, id: \.image.id) { item in
+                    VStack(alignment: .leading, spacing: theme.z(6)) {
+                        asksLine(item.agent)
+                        GeneratedImageCardView(image: item.image)
+                    }
+                }
             }
+        }
+    }
+
+    private func asksLine(_ agent: AgentSpec) -> some View {
+        HStack(spacing: theme.z(6)) {
+            AgentDot(hex: agent.colorHex, size: 8)
+            Text(agent.name)
+                .font(theme.font(size: 12.5, weight: .semibold))
+                .foregroundStyle(theme.textPrimary)
+            Text("asks")
+                .font(theme.font(size: 12))
+                .foregroundStyle(theme.textTertiary)
+        }
+    }
+
+    /// The room agents' picture cards that wait for an answer or a model, oldest first.
+    private var askingPictures: [(agent: AgentSpec, image: GeneratedImage)] {
+        guard let store else { return [] }
+        var agentBySession: [String: AgentSpec] = [:]
+        for agent in engine.agents {
+            if let sid = engine.sessionID(for: agent.id) { agentBySession[sid] = agent }
+        }
+        guard !agentBySession.isEmpty else { return [] }
+        return store.generatedImages.records.compactMap { image in
+            guard image.status == .waitingForApproval || image.status == .needsModel else { return nil }
+            let root = controller.roomSession(for: image.sessionID) ?? image.sessionID
+            guard let agent = agentBySession[root] else { return nil }
+            return (agent, image)
         }
     }
 }

@@ -970,7 +970,7 @@ struct RemoteSecondOpinionCard: View {
                 Image(systemName: "text.bubble")
                     .font(RemoteTheme.font(size: 11.5, weight: .medium, relativeTo: .caption))
                     .foregroundStyle(RemoteTheme.accent)
-                Text("Second opinion")
+                Text(opinion.title)
                     .font(RemoteTheme.font(size: 12, weight: .medium, relativeTo: .caption))
                     .foregroundStyle(RemoteTheme.secondaryText)
                 Text(opinion.modelName)
@@ -986,7 +986,7 @@ struct RemoteSecondOpinionCard: View {
             if opinion.status == "running" {
                 HStack(spacing: 8) {
                     Spinner(size: 11, color: RemoteTheme.accent)
-                    Text("Getting a second opinion from \(opinion.modelName)...")
+                    Text("\(opinion.workingLine)...")
                         .font(RemoteTheme.font(size: 13, relativeTo: .footnote))
                         .foregroundStyle(RemoteTheme.secondaryText)
                 }
@@ -995,7 +995,7 @@ struct RemoteSecondOpinionCard: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(RemoteTheme.font(size: 11.5, relativeTo: .caption))
-                        Text(opinion.error ?? "Second opinion failed.")
+                        Text(opinion.error ?? opinion.failedLine)
                             .font(RemoteTheme.font(size: 13, relativeTo: .footnote))
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
