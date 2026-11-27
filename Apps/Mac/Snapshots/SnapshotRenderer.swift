@@ -23,12 +23,24 @@ enum SnapshotRenderer {
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
+    /// `--only <prefix>`: render only the snapshots whose file name starts with `prefix`, for example `settings`,
+    /// `settings-page-models` or `model-picker`. Nil renders everything. `parity` is the one value that is not a file
+    /// name: it renders the screens in `ParitySnapshots`.
+    static var requestedPrefix: String? {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: "--only"), index + 1 < arguments.count, !arguments[index + 1].isEmpty else { return nil }
+        return arguments[index + 1]
+    }
+
     /// A power controller that is never started, so the Keep awake button draws in its off state.
     static let power = PowerController(backend: MacPowerBackend(), defaults: UserDefaults(suiteName: "ensemble-snapshots") ?? .standard)
 
     static func run(outputDirectory: URL) {
         let zoom = requestedZoom
         _ = NSApplication.shared
+        // Windows made from here on keep the side pane's open state in memory: a snapshot run never reads or changes
+        // the real `showContextPanel` setting.
+        WindowState.panelDefaults = InMemoryDefaults()
         // Snapshots draw the default fonts, whatever is chosen on this Mac, and never read added fonts.
         // `--chat-font <id>` and `--interface-font <id>` draw every snapshot in another built-in font.
         FontStore.shared = .temporary()
@@ -46,8 +58,8 @@ enum SnapshotRenderer {
         }
 
         // `--only parity` renders just the screens in `ParitySnapshots`, for a quick look while working on them.
-        if let index = CommandLine.arguments.firstIndex(of: "--only"), index + 1 < CommandLine.arguments.count,
-           CommandLine.arguments[index + 1] == "parity" {
+        let only = requestedPrefix
+        if only == "parity" {
             ParitySnapshots.render(to: outputDirectory, zoom: zoom)
             return
         }
@@ -71,6 +83,8 @@ enum SnapshotRenderer {
         var written: [String] = []
         func save<V: View>(_ name: String, width baseWidth: CGFloat, height baseHeight: CGFloat?, scheme: ColorScheme = .dark,
                            @ViewBuilder _ view: () -> V) {
+            // With `--only`, a snapshot with another name is not built at all.
+            if let only, !name.hasPrefix(only) { return }
             // Whole windows keep their size and zoom their content; single views grow with the zoom.
             let isWindow = baseWidth == 1440
             let width = isWindow ? baseWidth : baseWidth * zoom
@@ -316,40 +330,115 @@ enum SnapshotRenderer {
             }
         }
 
-        written += renderLiveWindows(outputDirectory: outputDirectory, seededStore: store)
-        written += AttentionSnapshots.render(to: outputDirectory, zoom: zoom)
-        ComposerQueueSnapshots.render(to: outputDirectory, zoom: zoom)
-        PlanQuestionSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += GitHubSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += SearchSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += RoomSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += ReviewSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += ImportSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += TrustSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += BackgroundSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += RewindSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += ScheduleSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += CustomizationsSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += HubSplitSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += BrowserSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += TerminalSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += PhoneAlertsSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += NarrowPaneSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += SafetyCheckSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += SwarmSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += AgentToolsSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += ModelPickerSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += ConstellationSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += PlanUsageSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += RelaySnapshots.render(to: outputDirectory, zoom: zoom)
-        written += ParitySnapshots.render(to: outputDirectory, zoom: zoom)
-        written += FontSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += LinkedSessionsSnapshots.render(to: outputDirectory, zoom: zoom)
-        written += TranscriptParitySnapshots.render(to: outputDirectory, zoom: zoom)
-        written += SettingsSnapshots.render(to: outputDirectory, zoom: zoom)
+        // Every other snapshot file, in the order they have always run. Each entry lists what that file's names start
+        // with, which is how `--only` finds it: a new snapshot whose name starts differently needs its name added here.
+        let groups: [SnapshotGroup] = [
+            SnapshotGroup(["main-window-live"]) { directory, _ in renderLiveWindows(outputDirectory: directory, seededStore: store) },
+            SnapshotGroup(["sidebar-attention", "main-window-attention", "menu-bar-icon", "settings-alerts"]) {
+                AttentionSnapshots.render(to: $0, zoom: $1)
+            },
+            SnapshotGroup(["composer-queue", "composer-side-question", "composer-dictation"]) {
+                ComposerQueueSnapshots.render(to: $0, zoom: $1)
+                return []
+            },
+            SnapshotGroup(["plan-card", "question-", "iphone-question", "mode-menu-plan"]) {
+                PlanQuestionSnapshots.render(to: $0, zoom: $1)
+                return []
+            },
+            SnapshotGroup(["github-", "settings-github"]) { GitHubSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["search-overlay", "command-palette", "shortcut-overlay", "file-viewer", "main-window-file-viewer", "file-link",
+                           "transcript-thinking", "transcript-verbose", "conversation-scrolled-to-match"]) {
+                SearchSnapshots.render(to: $0, zoom: $1)
+            },
+            SnapshotGroup(["new-room-sheet", "room-", "rooms-sidebar-section"]) { RoomSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["review-"]) { ReviewSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["import-"]) { ImportSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["trust-"]) { TrustSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["background-popover", "background-context-panel", "plan-ring", "limit-card"]) {
+                BackgroundSnapshots.render(to: $0, zoom: $1)
+            },
+            SnapshotGroup(["rewind-", "worktree-", "usage-popover-show-all"]) { RewindSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["scheduled-window", "scheduled-history", "schedule-editor", "usage-window", "background-scheduled", "usage-full"]) {
+                ScheduleSnapshots.render(to: $0, zoom: $1)
+            },
+            SnapshotGroup(["customizations-"]) { CustomizationsSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["hub-", "split-"]) { HubSplitSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["browser-", "main-window-browser"]) { BrowserSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["terminal-", "main-window-terminal"]) { TerminalSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["settings-alerts-ntfy"]) { PhoneAlertsSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["narrow-"]) { NarrowPaneSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["safety-check", "settings-safety-check"]) { SafetyCheckSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["swarm-"]) { SwarmSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["agent-"]) { AgentToolsSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["model-picker", "model-change-offer"]) { ModelPickerSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["constellation-"]) { ConstellationSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["usage-popover-gemini", "usage-popover-claude", "status-line-plans", "usage-screen-plans"]) {
+                PlanUsageSnapshots.render(to: $0, zoom: $1)
+            },
+            SnapshotGroup(["relay-"]) { RelaySnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["next-step", "scheduled-templates", "side-tabs", "schedule-monthly", "about", "files-tab", "outline", "search-start",
+                           "background-finished", "context-compact", "title-menu"]) {
+                ParitySnapshots.render(to: $0, zoom: $1)
+            },
+            SnapshotGroup(["settings-chat-font", "settings-interface-font", "chat-font-", "main-window-interface"]) {
+                FontSnapshots.render(to: $0, zoom: $1)
+            },
+            SnapshotGroup(["sidebar-linked-sessions"]) { LinkedSessionsSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["task-list-running", "message-pictures", "composer-pictures"]) { TranscriptParitySnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["settings-page"]) { SettingsSnapshots.render(to: $0, zoom: $1) },
+        ]
+        // Files a group wrote under a name its list above does not cover: `--only` would not find them.
+        var unlisted: [String] = []
+        for group in groups {
+            guard let only else {
+                let paths = group.render(outputDirectory, zoom)
+                unlisted += paths.map { ($0 as NSString).lastPathComponent }.filter { !group.lists($0) }
+                written += paths
+                continue
+            }
+            guard group.mayWrite(only) else { continue }
+            written += renderFiltered(group, only: only, to: outputDirectory, zoom: zoom, unlisted: &unlisted)
+        }
 
+        if only == nil || !unlisted.isEmpty {
+            print("Snapshot names check: every file starts with a name its group lists \(unlisted.isEmpty)"
+                  + (unlisted.isEmpty ? "" : ", not listed: " + unlisted.joined(separator: ", ")))
+        }
+        if let only, written.isEmpty {
+            print("No snapshot file name starts with \"\(only)\". A new name must be in its group's list in SnapshotRenderer.run.")
+        }
         print("Rendered \(written.count) snapshots:")
         for path in written { print(path) }
+    }
+
+    /// `--only`: runs one group into a scratch folder and moves the files whose names start with `only` into
+    /// `directory`. A snapshot file renders all of its snapshots or none, so this is what keeps the others out.
+    private static func renderFiltered(_ group: SnapshotGroup, only: String, to directory: URL, zoom: CGFloat,
+                                       unlisted: inout [String]) -> [String] {
+        let files = FileManager.default
+        let scratch = files.temporaryDirectory.appendingPathComponent("ensemble-snapshots-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try files.createDirectory(at: scratch, withIntermediateDirectories: true)
+        } catch {
+            print("Could not create \(scratch.path): \(error.localizedDescription)")
+            return []
+        }
+        defer { try? files.removeItem(at: scratch) }
+        _ = group.render(scratch, zoom)
+        var kept: [String] = []
+        for name in ((try? files.contentsOfDirectory(atPath: scratch.path)) ?? []).sorted() {
+            if !group.lists(name) { unlisted.append(name) }
+            guard name.hasPrefix(only) else { continue }
+            let target = directory.appendingPathComponent(name)
+            try? files.removeItem(at: target)
+            do {
+                try files.moveItem(at: scratch.appendingPathComponent(name), to: target)
+                kept.append(target.path)
+            } catch {
+                print("Failed to write \(name)")
+            }
+        }
+        return kept
     }
 
     /// Live captures: the seeded window, then a started store streaming a real turn through
@@ -397,13 +486,29 @@ enum SnapshotRenderer {
     }
 }
 
+/// The snapshots one file renders, for `--only`.
+@MainActor
+private struct SnapshotGroup {
+    /// What the file names start with. `--only <prefix>` runs the group only when one of these could match.
+    let names: [String]
+    /// Renders into a folder at a zoom and returns the paths it wrote.
+    let render: (URL, CGFloat) -> [String]
+
+    init(_ names: [String], _ render: @escaping (URL, CGFloat) -> [String]) {
+        self.names = names
+        self.render = render
+    }
+
+    func mayWrite(_ prefix: String) -> Bool { names.contains { $0.hasPrefix(prefix) || prefix.hasPrefix($0) } }
+    func lists(_ fileName: String) -> Bool { names.contains { fileName.hasPrefix($0) } }
+}
+
 /// The context panel, the file viewer and the review pane share the window's one side pane: opening one replaces the
 /// other, and closing a file or the review brings the context panel back only if it was open.
 @MainActor
 private func checkSidePane() {
-    // Option-Command-I saves the panel's state; keep the user's saved choice as it was.
-    let saved = UserDefaults.standard.object(forKey: "showContextPanel")
-    defer { UserDefaults.standard.set(saved, forKey: "showContextPanel") }
+    // Option-Command-I saves the panel's state. `run` gave windows a store kept in memory (`WindowState.panelDefaults`),
+    // so the user's saved choice is never touched.
     let window = WindowState()
     window.showContextPanel = true
     let search = SearchCenter()

@@ -122,7 +122,11 @@ final class WindowState {
         set { if let host { host.showSidebar = newValue } else { showSidebarValue = newValue } }
     }
 
-    private var showContextPanelValue: Bool = UserDefaults.standard.object(forKey: "showContextPanel") as? Bool ?? true
+    /// Where the side pane's open state (`showContextPanel`) is saved. A snapshot run swaps in a store kept in memory
+    /// before it makes any window, so rendering never reads or changes the real setting.
+    static var panelDefaults: UserDefaults = .standard
+
+    private var showContextPanelValue: Bool = WindowState.panelDefaults.object(forKey: "showContextPanel") as? Bool ?? true
     /// Whether the right-hand pane is open. Option-Command-I opens and closes it with the context panel in it.
     var showContextPanel: Bool {
         get { host?.showContextPanel ?? showContextPanelValue }
@@ -333,7 +337,7 @@ final class WindowState {
                 sidePane = .context
             }
         }
-        UserDefaults.standard.set(showContextPanel, forKey: "showContextPanel")
+        Self.panelDefaults.set(showContextPanel, forKey: "showContextPanel")
     }
 
     /// Opens a file or review pane on the right, in place of the context panel.
