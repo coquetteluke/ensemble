@@ -58,8 +58,30 @@ public final class LocalRuntimeProbe: LocalRuntimeProbing, Sendable {
         switch server.runtime.listing {
         case .ollama: return await ollama(server)
         case .lmStudio: return await lmStudio(server)
+        case .llamaCpp: return await llamaCpp(server)
+        case .koboldCpp: return await koboldCpp(server)
+        case .vllm: return await vllm(server)
+        case .textGenWebUI: return await textGenWebUI(server)
         case .openAICompatible: return await openAICompatible(server)
         }
+    }
+
+    /// What a typed address is: each of `LocalRuntime.typedAddressCandidates` in turn, the first whose shape matches.
+    /// When none matches, the most telling failure: a key is asked for, macOS blocked the request, nothing listens,
+    /// another program answers.
+    public func identify(root: URL) async -> (runtime: LocalRuntime, answer: LocalProbeAnswer) {
+        var failures: [LocalProbeAnswer] = []
+        for runtime in LocalRuntime.typedAddressCandidates {
+            let answer = await answer(from: LocalServer(runtime, root: root, origin: .added))
+            switch answer {
+            case .running: return (runtime, answer)
+            // Nothing there, or nothing may be asked: every other runtime would get the same.
+            case .refused, .timedOut, .addressNotAllowed, .blockedByTransportSecurity: return (LocalRuntime.custom, answer)
+            case .needsKey, .otherProgram: failures.append(answer)
+            }
+        }
+        if failures.contains(.needsKey) { return (LocalRuntime.custom, .needsKey) }
+        return (LocalRuntime.custom, failures.last ?? .otherProgram(nil))
     }
 
     // MARK: Ollama
@@ -209,6 +231,7 @@ public final class LocalRuntimeProbe: LocalRuntimeProbing, Sendable {
         }
         if case .refused = current { return .refused }
         if case .timedOut = current { return .timedOut }
+        if case .blocked = current { return .blockedByTransportSecurity }
         // LM Studio before 0.4 only has this list.
         let older = await fetch(server.url("/api/v0/models"))
         if let list = Self.decode(LMStudioWire.OlderList.self, older),
@@ -248,14 +271,111 @@ public final class LocalRuntimeProbe: LocalRuntimeProbing, Sendable {
             isChatModel: entry.type == "llm" || entry.type == "vlm")
     }
 
-    // MARK: OpenAI-compatible
+    // MARK: OpenAI-compatible servers
+
+    /// The OpenAI-compatible list (`GET /v1/models`) and its entries, or nil entries and the failure to report.
+    private func openAIList(_ server: LocalServer) async -> (entries: [OpenAIWire.Model]?, fetched: Fetched) {
+        let fetched = await fetch(server.url("/v1/models"))
+        guard let list = Self.decode(OpenAIWire.List.self, fetched) else { return (nil, fetched) }
+        // A model id with `#` cannot be named to the engine: `#` marks a variant there.
+        return (Self.entries(list.data, valid: { !$0.id.isEmpty && !$0.id.contains("#") }), fetched)
+    }
 
     private func openAICompatible(_ server: LocalServer) async -> LocalProbeAnswer {
-        let fetched = await fetch(server.url("/v1/models"))
-        guard let list = Self.decode(OpenAIWire.List.self, fetched), let entries = Self.entries(list.data, valid: { !$0.id.isEmpty }) else {
+        let (entries, fetched) = await openAIList(server)
+        guard let entries else { return Self.failure(fetched) }
+        let tools = server.runtime.toolsForEveryModel ?? .unknown
+        return .running(version: nil, models: entries.map { LocalModel(serverID: server.id, modelID: $0.id, tools: tools) },
+                        defaultContext: nil)
+    }
+
+    /// llama.cpp's server. Its list names it (`owned_by: "llamacpp"`, a `meta` with the trained context and size) and
+    /// `/props` says the context it was started with. Shapes from llama.cpp's server documentation.
+    private func llamaCpp(_ server: LocalServer) async -> LocalProbeAnswer {
+        async let listAnswer = openAIList(server)
+        async let propsAnswer = fetch(server.url("/props"))
+        let ((entries, fetched), propsFetched) = await (listAnswer, propsAnswer)
+        guard let entries else { return Self.failure(fetched) }
+        let props = Self.decode(LlamaCppWire.Props.self, propsFetched)
+        guard props != nil || entries.contains(where: { $0.ownedBy == "llamacpp" || $0.meta != nil }) else {
+            return .otherProgram(Self.program(fetched))
+        }
+        // `/props` describes the server's one model; with several, it is not clear which.
+        let started = entries.count == 1 ? props : nil
+        let models = entries.map { entry in
+            LocalModel(serverID: server.id, modelID: entry.id, name: Self.fileName(entry.id),
+                       parameterSize: entry.meta?.parameters.map(Self.parameters),
+                       format: entry.id.lowercased().hasSuffix(".gguf") ? "gguf" : nil, sizeBytes: entry.meta?.size,
+                       trainedContext: Self.positive(entry.meta?.trainedContext), runningContext: Self.positive(started?.context),
+                       loaded: started != nil, tools: .unknown, vision: LocalCapability(started?.vision))
+        }
+        return .running(version: props?.build, models: models, defaultContext: nil)
+    }
+
+    /// KoboldCpp. `/api/extra/version` names it and `/api/extra/true_max_context_length` is the context it was
+    /// started with. Shapes from KoboldCpp's API documentation.
+    private func koboldCpp(_ server: LocalServer) async -> LocalProbeAnswer {
+        async let versionAnswer = fetch(server.url("/api/extra/version"))
+        async let listAnswer = openAIList(server)
+        async let contextAnswer = fetch(server.url("/api/extra/true_max_context_length"))
+        let (versionFetched, (entries, fetched), contextFetched) = await (versionAnswer, listAnswer, contextAnswer)
+        guard let version = Self.decode(KoboldWire.Version.self, versionFetched), version.result.lowercased().contains("kobold") else {
+            if entries != nil { return .otherProgram(Self.program(fetched)) }
             return Self.failure(fetched)
         }
-        return .running(version: nil, models: entries.map { LocalModel(serverID: server.id, modelID: $0.id) }, defaultContext: nil)
+        let context = Self.positive(Self.decode(KoboldWire.Value.self, contextFetched)?.value)
+        let models = (entries ?? []).map { entry in
+            LocalModel(serverID: server.id, modelID: entry.id,
+                       name: entry.id.hasPrefix("koboldcpp/") ? String(entry.id.dropFirst("koboldcpp/".count)) : nil,
+                       runningContext: context, loaded: true)
+        }
+        return .running(version: version.version, models: models, defaultContext: nil)
+    }
+
+    /// vLLM. Its list names it (`owned_by: "vllm"`) and gives the context it serves each model with. Shape from the
+    /// engine's own vLLM discovery and vLLM's documentation.
+    private func vllm(_ server: LocalServer) async -> LocalProbeAnswer {
+        async let listAnswer = openAIList(server)
+        async let versionAnswer = fetch(server.url("/version"))
+        let ((entries, fetched), versionFetched) = await (listAnswer, versionAnswer)
+        guard let entries else { return Self.failure(fetched) }
+        guard !entries.isEmpty, entries.allSatisfy({ $0.ownedBy == "vllm" }) else { return .otherProgram(Self.program(fetched)) }
+        let models = entries.map { entry in
+            LocalModel(serverID: server.id, modelID: entry.id, trainedContext: Self.positive(entry.maxModelLength),
+                       runningContext: Self.positive(entry.maxModelLength), loaded: true)
+        }
+        return .running(version: Self.decode(OllamaWire.Version.self, versionFetched)?.version, models: models, defaultContext: nil)
+    }
+
+    /// text-generation-webui. `/v1/internal/model/info` names the loaded model. Shape from its API documentation.
+    private func textGenWebUI(_ server: LocalServer) async -> LocalProbeAnswer {
+        async let infoAnswer = fetch(server.url("/v1/internal/model/info"))
+        async let listAnswer = openAIList(server)
+        let (infoFetched, (entries, fetched)) = await (infoAnswer, listAnswer)
+        guard let info = Self.decode(TextGenWire.Info.self, infoFetched) else {
+            if entries != nil { return .otherProgram(Self.program(fetched)) }
+            return Self.failure(fetched)
+        }
+        var ids = (entries ?? []).map(\.id)
+        let loaded = info.modelName.flatMap { $0.isEmpty || $0 == "None" ? nil : $0 }
+        if let loaded, !ids.contains(loaded) { ids.insert(loaded, at: 0) }
+        let models = ids.map { LocalModel(serverID: server.id, modelID: $0, loaded: $0 == loaded) }
+        return .running(version: nil, models: models, defaultContext: nil)
+    }
+
+    /// The last part of a model file's path without `.gguf`: `../models/Llama-3.1-8B-Q4_K_M.gguf` is
+    /// `Llama-3.1-8B-Q4_K_M`. Nil for an id that is not a path or a file name.
+    static func fileName(_ id: String) -> String? {
+        guard id.contains("/") || id.lowercased().hasSuffix(".gguf") else { return nil }
+        var name = id.split(separator: "/").last.map(String.init) ?? id
+        if name.lowercased().hasSuffix(".gguf") { name.removeLast(5) }
+        return name.isEmpty ? nil : name
+    }
+
+    /// A parameter count the way runtimes write it: 8030261312 is "8.0B", 494032768 is "494M".
+    static func parameters(_ count: Int64) -> String {
+        if count >= 1_000_000_000 { return String(format: "%.1fB", Double(count) / 1_000_000_000) }
+        return "\(Int((Double(count) / 1_000_000).rounded()))M"
     }
 
     // MARK: Requests
@@ -266,6 +386,8 @@ public final class LocalRuntimeProbe: LocalRuntimeProbing, Sendable {
         case timedOut
         /// Something is there and it does not speak HTTP, or its answer never ends.
         case garbled
+        /// macOS would not send the request without encryption.
+        case blocked
     }
 
     private func fetch(_ url: URL, post body: Data? = nil) async -> Fetched {
@@ -290,6 +412,7 @@ public final class LocalRuntimeProbe: LocalRuntimeProbing, Sendable {
         } catch let error as URLError {
             switch error.code {
             case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet: return .refused
+            case .appTransportSecurityRequiresSecureConnection: return .blocked
             case .timedOut, .cancelled: return .timedOut
             default: return .garbled
             }
@@ -318,8 +441,24 @@ public final class LocalRuntimeProbe: LocalRuntimeProbing, Sendable {
         case .refused: .refused
         case .timedOut: .timedOut
         case .garbled: .otherProgram(nil)
-        case .answer(_, _, let program): .otherProgram(program.flatMap { $0.isEmpty ? nil : $0 })
+        case .blocked: .blockedByTransportSecurity
+        case .answer(let status, let data, _): asksForKey(status: status, data: data) ? .needsKey : .otherProgram(program(fetched))
         }
+    }
+
+    /// The name another program gives itself in its `Server` header, when it gives one.
+    static func program(_ fetched: Fetched) -> String? {
+        guard case .answer(_, _, let program) = fetched else { return nil }
+        return program.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// True when an answer says a key is needed: a 401, or a 403 whose JSON body talks about a key or authorisation.
+    /// AirPlay answers 403 with an empty body on port 5000, which is not that.
+    static func asksForKey(status: Int, data: Data) -> Bool {
+        if status == 401 { return true }
+        guard status == 403, (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { return false }
+        let text = String(decoding: data, as: UTF8.self).lowercased()
+        return ["api key", "api_key", "apikey", "unauthorized", "authorization", "authentication", "token"].contains { text.contains($0) }
     }
 
     static func positive(_ value: Int?) -> Int? {

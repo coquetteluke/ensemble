@@ -276,7 +276,8 @@ enum LMStudioWire {
     }
 }
 
-/// The OpenAI-compatible list, `GET /v1/models`: `{"object": "list", "data": [{"id": "..."}]}`.
+/// The OpenAI-compatible list, `GET /v1/models`: `{"object": "list", "data": [{"id": "..."}]}`. Some servers add
+/// their own fields: llama.cpp a `meta` and `owned_by: "llamacpp"`, vLLM `owned_by: "vllm"` and `max_model_len`.
 enum OpenAIWire {
     struct List: Decodable {
         let data: [Wire.Lossy<Model>]
@@ -284,5 +285,129 @@ enum OpenAIWire {
 
     struct Model: Decodable {
         let id: String
+        var ownedBy: String?
+        /// llama.cpp: what the model file says about itself.
+        var meta: LlamaCppWire.Meta?
+        /// vLLM: the context it serves the model with.
+        var maxModelLength: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case id, meta
+            case ownedBy = "owned_by"
+            case maxModelLength = "max_model_len"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            ownedBy = container.lenient(String.self, .ownedBy)
+            meta = container.lenient(LlamaCppWire.Meta.self, .meta)
+            maxModelLength = container.lenient(Int.self, .maxModelLength)
+        }
+    }
+}
+
+/// llama.cpp's `llama-server`, from its documentation (not captured here).
+enum LlamaCppWire {
+    /// `meta` in each `/v1/models` entry: `{"n_ctx_train": 131072, "n_params": 8030261312, "size": 4912898304, ...}`.
+    struct Meta: Decodable {
+        var trainedContext: Int?
+        var parameters: Int64?
+        var size: Int64?
+
+        enum CodingKeys: String, CodingKey {
+            case size
+            case trainedContext = "n_ctx_train"
+            case parameters = "n_params"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            trainedContext = container.lenient(Int.self, .trainedContext)
+            parameters = container.lenient(Int64.self, .parameters)
+            size = container.lenient(Int64.self, .size)
+        }
+    }
+
+    /// `GET /props`: `{"default_generation_settings": {"n_ctx": 4096, ...}, "model_path": "...", "modalities":
+    /// {"vision": false}, "build_info": "b6100-..."}`. An answer without `default_generation_settings` is not it.
+    struct Props: Decodable {
+        var context: Int?
+        var vision: Bool?
+        var build: String?
+
+        enum CodingKeys: String, CodingKey {
+            case modalities
+            case settings = "default_generation_settings"
+            case build = "build_info"
+        }
+
+        private struct Settings: Decodable {
+            var context: Int?
+            enum CodingKeys: String, CodingKey { case context = "n_ctx" }
+            init(from decoder: Decoder) throws {
+                context = try decoder.container(keyedBy: CodingKeys.self).lenient(Int.self, .context)
+            }
+        }
+
+        private struct Modalities: Decodable {
+            var vision: Bool?
+            enum CodingKeys: String, CodingKey { case vision }
+            init(from decoder: Decoder) throws {
+                vision = try decoder.container(keyedBy: CodingKeys.self).lenient(Bool.self, .vision)
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let settings = try container.decode(Settings.self, forKey: .settings)
+            context = settings.context
+            vision = container.lenient(Modalities.self, .modalities)?.vision
+            build = container.lenient(String.self, .build).flatMap { $0.isEmpty ? nil : $0 }
+        }
+    }
+}
+
+/// KoboldCpp, from its API documentation (not captured here).
+enum KoboldWire {
+    /// `GET /api/extra/version`: `{"result": "KoboldCpp", "version": "1.79.1"}`.
+    struct Version: Decodable {
+        let result: String
+        var version: String?
+
+        enum CodingKeys: String, CodingKey { case result, version }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            result = try container.decode(String.self, forKey: .result)
+            version = container.lenient(String.self, .version)
+        }
+    }
+
+    /// `GET /api/extra/true_max_context_length`: `{"value": 8192}`.
+    struct Value: Decodable {
+        let value: Int
+    }
+}
+
+/// text-generation-webui's OpenAI-compatible API, from its documentation (not captured here).
+enum TextGenWire {
+    /// `GET /v1/internal/model/info`: `{"model_name": "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "lora_names": []}`.
+    struct Info: Decodable {
+        var modelName: String?
+
+        enum CodingKeys: String, CodingKey {
+            case modelName = "model_name"
+            case loraNames = "lora_names"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            // The key has to be there, even as null: that is what makes the answer this program's.
+            guard container.contains(.modelName) else {
+                throw DecodingError.keyNotFound(CodingKeys.modelName, .init(codingPath: decoder.codingPath, debugDescription: "no model_name"))
+            }
+            modelName = container.lenient(String.self, .modelName)
+        }
     }
 }

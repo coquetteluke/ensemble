@@ -100,6 +100,10 @@ public enum LocalProbeAnswer: Hashable, Sendable {
     case otherProgram(String?)
     /// The address is not on this Mac or a private network, so nothing was asked.
     case addressNotAllowed
+    /// The server answers that it wants a key (401). Ensemble cannot send one yet.
+    case needsKey
+    /// macOS refused to send the request without encryption (App Transport Security), so the server was never asked.
+    case blockedByTransportSecurity
 }
 
 /// Asks servers for their models. `LocalRuntimeProbe` is the real one.
@@ -119,6 +123,10 @@ public struct LocalServerStatus: Hashable, Sendable, Identifiable {
         case otherProgram(String?)
         /// The address is public, so it was never asked.
         case addressNotAllowed
+        /// The server wants a key, which Ensemble cannot send yet.
+        case needsKey
+        /// macOS refused the unencrypted request before it was sent.
+        case blockedByTransportSecurity
     }
 
     public var server: LocalServer
@@ -151,6 +159,11 @@ public enum LocalModelProblem: Hashable, Sendable {
     case noToolCalling
     /// It is not a model that holds a conversation.
     case notAChatModel
+    /// The server was found and is not in the engine's config, so the engine does not know it.
+    case serverNotAdded
+    /// The server is in the engine's config, and this model is not in its entry: the server has it since the entry
+    /// was written.
+    case notInConfig
 
     /// The note a row shows.
     public var text: String {
@@ -160,6 +173,8 @@ public enum LocalModelProblem: Hashable, Sendable {
         case .notListedByEngine: "Not listed by the engine yet"
         case .noToolCalling: "No tool calling"
         case .notAChatModel: "Not a chat model"
+        case .serverNotAdded: "Not added to the engine"
+        case .notInConfig: "Not in OpenCode's config yet"
         }
     }
 }
