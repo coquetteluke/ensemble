@@ -46,6 +46,9 @@ struct ComposerView: View {
     @State private var mentionFound: [FileTreeEntry] = []
     @State private var mentionFoundFor: String?
     @State private var mentionSelection = 0
+    /// The file picked with the arrow keys since the text after the `@` last changed: a search answer that lands
+    /// after the key press keeps it highlighted.
+    @State private var mentionChoice: String?
     /// The pointer is over the `@` menu.
     @State private var mentionHovered = false
     /// Changes the text through the message field, so Undo and the cursor follow.
@@ -144,9 +147,13 @@ struct ComposerView: View {
         .onChange(of: draft.wrappedValue) {
             slashSelection = 0
             // A draft changed from outside the field (sent, a queued message taken back) has no `@word` to follow.
+            let typed = mention.query?.text
             mention.reconcile(with: draft.wrappedValue)
+            if mention.query?.text != typed {
+                mentionSelection = 0
+                mentionChoice = nil
+            }
         }
-        .onChange(of: mention.query?.text) { mentionSelection = 0 }
         .onChange(of: session.id) {
             liveDictation.cancel()
             recall.reset()
@@ -326,9 +333,15 @@ struct ComposerView: View {
             return true
         case .show(let change):
             liveDictation.cancel()
-            window.attachments[session.id] = ComposerAttachments.adding(
-                change.addFiles, to: ComposerAttachments.removing(change.removeFiles, from: attachments))
-            if !textEditor.setText(change.text) { draft.wrappedValue = change.text }
+            let before = attachments
+            let after = ComposerAttachments.adding(change.addFiles, to: ComposerAttachments.removing(change.removeFiles, from: before))
+            // Through the field, so Undo takes the files back with the text.
+            let sessionID = session.id
+            let setFiles: @MainActor ([URL]) -> Void = { [window] files in window.attachments[sessionID] = files }
+            if !textEditor.setText(change.text, files: after, previousFiles: before, setFiles: setFiles) {
+                window.attachments[session.id] = after
+                draft.wrappedValue = change.text
+            }
             mention.close()
             return true
         }
@@ -385,14 +398,16 @@ struct ComposerView: View {
         guard !Task.isCancelled else { return }
         mentionFound = found
         mentionFoundFor = typed
-        mentionSelection = 0
+        mentionSelection = FileMentions.selection(keeping: mentionChoice, in: found)
     }
 
     private func handleMentionKey(_ key: ComposerKey) -> Bool {
         let files = mentionFiles
         switch key {
-        case .up: mentionSelection = max(0, min(mentionSelection, files.count - 1) - 1)
-        case .down: mentionSelection = max(0, min(files.count - 1, mentionSelection + 1))
+        case .up, .down:
+            mentionSelection = key == .up ? max(0, min(mentionSelection, files.count - 1) - 1)
+                                          : max(0, min(files.count - 1, mentionSelection + 1))
+            mentionChoice = files.indices.contains(mentionSelection) ? files[mentionSelection].path : nil
         case .tab, .submit:
             // Still searching with nothing to offer: the key waits for the answer instead of sending the message.
             if !files.isEmpty { pickMention(files[min(mentionSelection, files.count - 1)]) }
@@ -426,6 +441,11 @@ struct ComposerView: View {
             next.textChanged(event.text, cursor: event.cursor)
         } else {
             next.cursorMoved(event.text, cursor: event.cursor)
+        }
+        // New text after the `@`: the menu starts again from its first row, before any later key press is handled.
+        if next.query?.text != mention.query?.text {
+            mentionSelection = 0
+            mentionChoice = nil
         }
         if next != mention { mention = next }
     }
@@ -522,18 +542,9 @@ struct ComposerView: View {
                                 .foregroundStyle(theme.textPrimary)
                                 .lineLimit(1)
                         }
-                        Button {
+                        AttachmentRemoveButton(label: "Remove \(attachment?.label ?? url.lastPathComponent)") {
                             window.attachments[session.id]?.removeAll { $0 == url }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(theme.font(size: 9, weight: .bold))
-                                .foregroundStyle(theme.textTertiary)
-                                .frame(width: theme.z(16), height: theme.z(16))
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .help("Remove \(attachment?.label ?? url.lastPathComponent)")
-                        .accessibilityLabel("Remove \(attachment?.label ?? url.lastPathComponent)")
                     }
                     .padding(.leading, theme.z(isPicture ? 4 : 8))
                     .padding(.trailing, theme.z(isPicture ? 4 : 8))
@@ -716,13 +727,8 @@ struct ComposerView: View {
         .help(helpText + why)
         .accessibilityLabel("Model")
         .accessibilityValue(staged != nil ? "\(name), next message" : name)
-        .contextMenu {
-            if staged != nil {
-                Button("Keep \(store.modelName(session.info.model))") {
-                    store.clearStagedModel(for: session.id)
-                }
-            }
-        }
+        // With a model staged for the next message, a secondary click offers to keep the current one.
+        .secondaryClickAppMenuWhenAny("Model actions", width: 260) { modelChipMenu }
         .popover(isPresented: $showModelMenu, arrowEdge: .bottom) {
             VStack(spacing: 0) {
                 ModelPickerView(models: store.models, billing: modelBilling, current: effective,
@@ -758,6 +764,17 @@ struct ComposerView: View {
         // Offered the row's room before the spacer, so the name is only cut when the row is short of room. Last, so
         // the row sees it.
         .layoutPriority(1)
+    }
+
+    /// The model chip's secondary-click menu: "Keep" the current model while another one is staged, else nothing.
+    private var modelChipMenu: [AppMenuSection] {
+        guard store.stagedModel(for: session.id) != nil else { return [] }
+        let sessionID = session.id
+        return [AppMenuSection(id: "staged", items: [
+            AppMenuItem(id: "keep", title: "Keep \(store.modelName(session.info.model))", symbol: "xmark") { [store] in
+                store.clearStagedModel(for: sessionID)
+            },
+        ])]
     }
 
     /// Effort for this model, when the engine offers it.
@@ -808,8 +825,9 @@ struct ComposerView: View {
                     .frame(width: theme.z(10), height: theme.z(10))
                     .frame(width: theme.z(30), height: theme.z(30))
                     .background(Circle().fill(theme.textPrimary))
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FilledHoverButtonStyle())
             .help("Stop (Esc)")
             .accessibilityLabel("Stop")
         } else {
@@ -821,12 +839,36 @@ struct ComposerView: View {
                     .foregroundStyle(hasText ? theme.onAccent : theme.textTertiary)
                     .frame(width: theme.z(30), height: theme.z(30))
                     .background(Circle().fill(hasText ? theme.accent : theme.raisedFill))
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FilledHoverButtonStyle(fill: .accent))
             .disabled(!hasText)
             .help(session.isWorking ? "Return queues, Option-Return steers now" : "Send (Return)")
             .accessibilityLabel(session.isWorking ? "Queue" : "Send")
         }
+    }
+}
+
+/// The small x on an attachment chip; it darkens under the pointer.
+private struct AttachmentRemoveButton: View {
+    let label: String
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(theme.font(size: 9, weight: .bold))
+                .foregroundStyle(hovering ? theme.textPrimary : theme.textTertiary)
+                .frame(width: theme.z(16), height: theme.z(16))
+                .background(Circle().fill(hovering ? theme.raisedHover : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
