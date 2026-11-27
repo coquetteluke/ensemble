@@ -21,7 +21,15 @@ enum PlanUsageSnapshots {
         let suffix = zoom == 1 ? "" : "-\(Int((zoom * 100).rounded()))"
         let now = Date()
         let store = SessionStore(engine: PreviewEngine())
-        store.seed(PreviewData.seed())
+        // The Claude plan's own models are listed too, so the session on that plan has a lighter one to be offered
+        // under the pace warning.
+        var seed = PreviewData.seed()
+        seed.models += [("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5")].map { id, name in
+            ModelInfo(ref: ModelRef(providerID: "claude-code", id: id), name: name, providerName: "Claude (your subscription)",
+                      contextLimit: 1_000_000)
+        }
+        seed.providers.append(ProviderInfo(id: "ollama", name: "Ollama", connected: true))
+        store.seed(seed)
         let window = WindowState()
         let tracker = UsageTracker(storage: InMemoryUsageStorage(), now: { now })
         tracker.attach(to: store, sampling: false)
@@ -62,7 +70,12 @@ enum PlanUsageSnapshots {
                 StatusLinePlans(store: store, window: window, now: now)
             }
             written += save("usage-screen-plans-\(tone)", to: directory, width: 900, zoom: zoom, scheme: scheme) {
-                UsageScreen(store: store, tracker: tracker, planLimits: claudeLimits, googlePlan: GooglePlanSamples.status(now: now))
+                UsageScreen(store: store, tracker: tracker, planLimits: claudeLimits, googlePlan: GooglePlanSamples.status(now: now),
+                            paceSession: claude)
+            }
+            // The pace hint alone: the offer side by side and stacked, and what it says once the button was pressed.
+            written += save("plan-pace-hint-\(tone)", to: directory, width: 420, zoom: zoom, scheme: scheme) {
+                PlanPaceHintSamples()
             }
         }
         print("Rendered \(written.count) plan usage snapshots:")

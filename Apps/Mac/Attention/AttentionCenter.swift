@@ -125,8 +125,20 @@ final class AttentionCenter {
                                           folderOrder: AttentionSettings.sidebarFolderOrder)
     }
 
-    /// Sessions in the order the sidebar shows them (for Command-1 to 9).
-    func sidebarOrder(store: SessionStore) -> [SessionModel] {
+    /// The sessions whose rows the sidebar shows, in its order (Command-1 to 9, next and previous session). A session
+    /// in a folded folder or under a folded parent has no row and is not counted. While the sidebar is searching it
+    /// lists the matches only and ignores folds, and so does this. `window` is the window whose sidebar is meant (the
+    /// attached one when nil).
+    func sidebarOrder(store: SessionStore, window shown: WindowState? = nil) -> [SessionModel] {
+        let window = shown ?? self.window
+        let search = window?.searchText ?? ""
+        let collapsed = search.isEmpty ? (window?.collapsedProjects ?? []) : []
+        return arrangement(store: store, search: search).visibleOrder(collapsed: collapsed).compactMap { store.session($0.id) }
+    }
+
+    /// Every session in the sidebar's order, whether or not it has a row right now: folds and the sidebar's search do
+    /// not count. Open in Split picks from these, since a session can be opened beside another without its row showing.
+    func sessionOrder(store: SessionStore) -> [SessionModel] {
         arrangement(store: store).order.compactMap { store.session($0.id) }
     }
 

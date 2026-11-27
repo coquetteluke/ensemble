@@ -976,6 +976,8 @@ public final class SessionStore {
             planSupport.removeValue(forKey: primaryID)
             let switchNoticeID = "notice-\(UUID().uuidString)"
             session.items.append(.notice(id: switchNoticeID, text: "Switched to \(modelName(targetModel)) for this message"))
+            // What the conversation used so far is counted for the model it ran on.
+            usageTracker?.sample()
             session.info.model = targetModel
             let modelEditTime = noteLocalEdit(primaryID, .model)
             pendingNextModel[primaryID] = nil
@@ -1089,6 +1091,8 @@ public final class SessionStore {
         let primaryID = session.id
         let targetID = backingSessionID(for: primaryID)
         let previous = session.info.model
+        // What the session used so far is counted for the model it ran on.
+        usageTracker?.sample()
         session.info.model = model
         let edit = noteLocalEdit(primaryID, .model)
         do {
@@ -1292,6 +1296,8 @@ public final class SessionStore {
     /// Removes a session. `remember` keeps its id so late events cannot bring it back (deletes);
     /// a session that is only missing from a list reload is not remembered.
     private func removeSession(_ sessionID: String, remember: Bool = true) {
+        // Counted one last time: a helper session is deleted the moment it answers, before the usage tracker's next look.
+        usageTracker?.sample()
         if remember { deletedSessionIDs.insert(sessionID) }
         localEdits[sessionID] = nil
         if let primaryID = threadLinks.primarySessionID(for: sessionID) {

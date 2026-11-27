@@ -194,7 +194,17 @@ public final class UsageTracker {
     public func report(_ range: UsageRange) -> UsageReport {
         ledger.report(range, now: now(), calendar: calendar,
                       billing: { [self] provider, model in billing(providerID: provider, modelID: model) },
-                      providerName: { [self] in providerName($0) })
+                      providerName: { [self] in providerName($0) },
+                      modelName: { [self] provider, model in modelName(providerID: provider, modelID: model) })
+    }
+
+    /// A model's name for its usage row: the name the store lists it under, else the name another provider lists the
+    /// same model id under, else the id (a model that is no longer listed).
+    public func modelName(providerID: String, modelID: String) -> String {
+        guard !modelID.isEmpty else { return "Default model" }
+        guard let store else { return modelID }
+        if let listed = store.model(for: ModelRef(providerID: providerID, id: modelID)) { return listed.name }
+        return store.models.first { $0.ref.id == modelID }?.name ?? modelID
     }
 
     /// Who pays for a model. Unknown models count as API-key billed, except the subscription engines' own providers.

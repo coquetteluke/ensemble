@@ -49,6 +49,9 @@ enum UsageSamples {
             agent: "Opus", input: 640_000, output: 31_000, cost: 9.40)
         add(0, "ses_design_room_gemini", title: "Design review, Gemini", folder: "Ensemble", provider: "antigravity", model: "gemini-3-pro",
             agent: "Gemini", input: 220_000, output: 12_500, cost: 0)
+        // The same session after it moved to a model on this Mac: one row per model.
+        add(0, "ses_sse_reconnect", title: "Fix SSE reconnect after sleep", folder: "Ensemble", provider: "ollama", model: "qwen2.5-coder:7b",
+            agent: "qwen2.5-coder:7b", input: 54_000, output: 3_300, cost: 0)
         // Earlier this week.
         add(2, "ses_astro", title: "Migrate to Astro 5", folder: "Developer/portfolio-site", provider: "openai", model: "gpt-5.5",
             agent: "GPT-5.5", input: 210_000, output: 12_000, cost: 1.47)
@@ -66,10 +69,26 @@ enum UsageSamples {
 
     static let billing: [String: ModelBilling] = [
         "anthropic": .apiKey, "openai": .apiKey, "openrouter": .apiKey, "xai": .apiKey,
-        "claude-code": .subscription, "antigravity": .subscription,
+        "claude-code": .subscription, "antigravity": .subscription, "ollama": .local,
     ]
 
     static let caps: [String: Double] = ["openai": 5, "anthropic": 20]
+
+    /// A scoreboard after a few Compete rooms and Debate votes, kept in memory.
+    @MainActor
+    static func scoreboard(now: Date) -> ModelScoreboardStore {
+        let board = ModelScoreboardStore(fileURL: nil)
+        let opus = (id: "anthropic/claude-opus-5-5", name: "Claude Opus 5.5")
+        let gpt = (id: "openai/gpt-5.5", name: "GPT-5.5")
+        let gemini = (id: "antigravity/gemini-3-pro", name: "Gemini 3 Pro")
+        for winner in [opus, opus, gpt, opus, gemini] {
+            board.recordCompeteResult(winner: winner, participants: [opus, gpt, gemini], now: now)
+        }
+        board.recordVote(modelID: gpt.id, modelName: gpt.name, now: now)
+        board.recordVote(modelID: gpt.id, modelName: gpt.name, now: now)
+        board.recordVote(modelID: gemini.id, modelName: gemini.name, now: now)
+        return board
+    }
 
     /// Five-hour window at 46%, weekly at 71% (decoded, since the window type has no public initialiser).
     static func planLimits(now: Date) -> ClaudePlanLimits? {

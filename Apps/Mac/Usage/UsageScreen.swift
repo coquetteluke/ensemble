@@ -2,7 +2,7 @@ import SwiftUI
 import EnsembleKit
 
 /// The Usage view (from the usage popover's Show all, or /usage): today, the last 7 days or the last 30 days, with totals
-/// per provider, per agent and per session. Costs are shown for models billed to API keys; every model shows tokens;
+/// per provider, per model, per agent and per session. Costs are shown for models billed to API keys; every model shows tokens;
 /// subscriptions show their plan limits. Below, the daily spending caps for API-key providers.
 struct UsageScreen: View {
     let store: SessionStore
@@ -15,6 +15,10 @@ struct UsageScreen: View {
     var initialRange: UsageRange = .today
     /// Snapshots open the full session list.
     var showAllSessions = false
+    /// Snapshots pass a sample scoreboard; the app shows its own.
+    var scoreboard: ModelScoreboardStore?
+    /// Snapshots pass the session the pace hint under a plan's limits acts on; the app uses the selected session.
+    var paceSession: SessionModel?
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
@@ -64,6 +68,7 @@ struct UsageScreen: View {
                         .padding(.vertical, theme.z(8))
                 } else {
                     UsageTable(title: "By provider", lines: report.providers)
+                    UsageTable(title: "By model", lines: report.models)
                     UsageTable(title: "By agent", lines: report.agents)
                     let sessions = (allSessions || showAllSessions) ? report.sessions : Array(report.sessions.prefix(Self.sessionPreview))
                     UsageTable(title: "By session", lines: sessions,
@@ -71,7 +76,7 @@ struct UsageScreen: View {
                                    ? nil : ("Show all \(report.sessions.count)", { allSessions = true }))
                 }
                 UsageCapsSection(tracker: tracker)
-                ModelScoreboardSection()
+                ModelScoreboardSection(scoreboard: scoreboard ?? .shared)
                 Text("Engines report running totals without dates, so use from before Ensemble opened counts on each session's "
                      + "last active day.")
                     .font(theme.font(size: 11.5))
@@ -120,18 +125,23 @@ struct UsageScreen: View {
                 ClaudePlanLimitsSection(store: store)
             }
         }
+        .planPaceHint(store: store, session: paceSession ?? store.selected, plan: .claude,
+                      snapshot: planLimits.map { PlanUsageSnapshot(plans: [.claude], claude: $0) }, namesSession: true)
         .modifier(PlanCardStyle())
     }
 
     private var googlePlanCard: some View {
-        VStack(alignment: .leading, spacing: theme.z(10)) {
-            if let googlePlan {
-                GooglePlanLimitsSection(store: store, snapshot: PlanUsageSnapshot(plans: [.googleAI], google: googlePlan,
-                                                                                    googleTokensToday: PlanEngines.googleTokensToday(store)))
+        let snapshot = googlePlan.map {
+            PlanUsageSnapshot(plans: [.googleAI], google: $0, googleTokensToday: PlanEngines.googleTokensToday(store))
+        }
+        return VStack(alignment: .leading, spacing: theme.z(10)) {
+            if let snapshot {
+                GooglePlanLimitsSection(store: store, snapshot: snapshot)
             } else {
                 GooglePlanLimitsSection(store: store)
             }
         }
+        .planPaceHint(store: store, session: paceSession ?? store.selected, plan: .googleAI, snapshot: snapshot, namesSession: true)
         .modifier(PlanCardStyle())
     }
 }
@@ -395,8 +405,8 @@ struct UsageCapRow: View {
 
 /// Local leaderboard of models that won Compete rooms or earned Debate votes.
 struct ModelScoreboardSection: View {
+    var scoreboard: ModelScoreboardStore = .shared
     @Environment(\.theme) private var theme
-    private let scoreboard = ModelScoreboardStore.shared
 
     var body: some View {
         let ranked = scoreboard.ranked

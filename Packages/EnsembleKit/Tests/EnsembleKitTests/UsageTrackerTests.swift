@@ -82,6 +82,148 @@ struct UsageLedgerTests {
         #expect(month.sessionCount == 3)
     }
 
+    @Test func aModelSwitchLeavesWhatTheFirstModelCostWithItsProvider() {
+        var ledger = UsageLedger()
+        let day = "2026-11-18"
+        ledger.record(sample("a", input: 1000, cost: 5.0), day: day)
+        // The session moves to another provider and spends two more dollars.
+        ledger.record(sample("a", provider: "anthropic", model: "claude-sonnet-5", agent: "Claude Sonnet 5", input: 1400, cost: 7.0), day: day)
+        #expect(ledger.spent(providerID: "openai", day: day) == 5.0, "the first provider keeps its spend, so its cap still holds")
+        #expect(ledger.spent(providerID: "anthropic", day: day) == 2.0)
+        #expect(ledger.entries.count == 2)
+        #expect(ledger.entries.first { $0.providerID == "openai" }?.usage.inputTokens == 1000)
+        #expect(ledger.entries.first { $0.providerID == "anthropic" }?.usage.inputTokens == 400)
+        #expect(ledger.entries.first { $0.providerID == "openai" }?.agentName == "GPT-5.5")
+
+        // Back on the first model: its own entry grows, no third entry.
+        ledger.record(sample("a", input: 1500, cost: 8.0), day: day)
+        #expect(ledger.entries.count == 2)
+        #expect(ledger.spent(providerID: "openai", day: day) == 6.0)
+        #expect(ledger.spent(providerID: "anthropic", day: day) == 2.0)
+
+        // Another model of the same provider is its own entry too.
+        ledger.record(sample("a", model: "gpt-5.5-mini", agent: "GPT-5.5 mini", input: 1600, cost: 8.5), day: day)
+        #expect(ledger.entries.count == 3)
+        #expect(ledger.spent(providerID: "openai", day: day) == 6.5)
+    }
+
+    @Test func everyEntryOfASessionThatDayCarriesItsNewestTitle() {
+        var ledger = UsageLedger()
+        var first = sample("a", input: 100)
+        first.title = "New session"
+        ledger.record(first, day: "2026-11-17")
+        var second = sample("a", provider: "anthropic", model: "claude-sonnet-5", input: 300)
+        second.title = "Fix the parser"
+        ledger.record(second, day: "2026-11-18")
+        #expect(ledger.entries.filter { $0.day == "2026-11-18" }.map(\.title) == ["Fix the parser"])
+        var third = sample("a", input: 500)
+        third.title = "Fix the parser and the lexer"
+        ledger.record(third, day: "2026-11-18")
+        #expect(ledger.entries.filter { $0.day == "2026-11-18" }.map(\.title)
+            == ["Fix the parser and the lexer", "Fix the parser and the lexer"])
+        #expect(ledger.entries.first { $0.day == "2026-11-17" }?.title == "New session", "earlier days are left as they were")
+    }
+
+    @Test func useBookedBeforeTheModelWasKnownGoesToTheModelOnceItIsKnown() {
+        var ledger = UsageLedger()
+        let day = "2026-11-18"
+        ledger.record(sample("a", provider: "", model: "", agent: "Default model", input: 100, cost: 0.2), day: day)
+        ledger.record(sample("a", input: 300, cost: 0.5), day: day)
+        #expect(ledger.entries.count == 1)
+        #expect(ledger.entries.first?.providerID == "openai")
+        #expect(ledger.entries.first?.modelID == "gpt-5.5")
+        #expect(ledger.entries.first?.agentName == "GPT-5.5")
+        #expect(ledger.spent(providerID: "openai", day: day) == 0.5)
+        // A named model is never renamed by a later one.
+        ledger.record(sample("a", provider: "xai", model: "grok-5", agent: "Grok 5", input: 400, cost: 0.6), day: day)
+        #expect(ledger.entries.map(\.providerID) == ["openai", "xai"])
+    }
+
+    @Test func aFileSavedWithOneEntryPerDayAndSessionStillReads() throws {
+        // The file as written before entries were kept per model: version 1, one entry for the day and session.
+        let saved = #"""
+        {"caps":{"openai":5},"ledger":{"counted":{"a":{"cacheReadTokens":0,"cacheWriteTokens":0,"costUSD":5,"inputTokens":1000,
+        "outputTokens":200,"reasoningTokens":0}},"entries":[{"agentName":"GPT-5.5","day":"2026-11-18","directory":"/tmp/app",
+        "modelID":"gpt-5.5","providerID":"openai","rootSessionID":"a","sessionID":"a","title":"Session a",
+        "usage":{"cacheReadTokens":0,"cacheWriteTokens":0,"costUSD":5,"inputTokens":1000,"outputTokens":200,"reasoningTokens":0}}]},
+        "version":1}
+        """#
+        let contents = try JSONDecoder().decode(UsageFileContents.self, from: Data(saved.utf8))
+        #expect(contents.version == 1)
+        #expect(contents.caps == ["openai": 5])
+        var ledger = contents.ledger
+        #expect(ledger.spent(providerID: "openai", day: "2026-11-18") == 5)
+
+        // The same session carries on with another model: the saved entry is left alone and a second one is added.
+        let changed = ledger.record(sample("a", provider: "anthropic", model: "claude-sonnet-5", agent: "Claude Sonnet 5",
+                                           input: 1300, output: 200, cost: 6.5), day: "2026-11-18")
+        #expect(changed)
+        #expect(ledger.spent(providerID: "openai", day: "2026-11-18") == 5)
+        #expect(ledger.spent(providerID: "anthropic", day: "2026-11-18") == 1.5)
+
+        // What is written now reads back the same, and through the storage type the app uses.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ensemble-usage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let storage = UsageFileStorage(url: folder.appendingPathComponent("usage.json"))
+        try Data(saved.utf8).write(to: storage.url)
+        #expect(try storage.load() == contents)
+        try storage.save(UsageFileContents(ledger: ledger, caps: contents.caps))
+        #expect(try storage.load()?.ledger == ledger)
+    }
+
+    @Test func reportsGroupByModelWithTheProviderAsDetail() {
+        var ledger = UsageLedger()
+        let day = "2026-11-18"
+        ledger.record(sample("api", input: 1000, output: 200, cost: 2.0), day: day)
+        ledger.record(sample("api", provider: "anthropic", model: "claude-opus-5-5", agent: "Claude Opus 5.5", input: 1500, output: 300,
+                             cost: 6.0), day: day)
+        ledger.record(sample("api-2", input: 300, cost: 0.5), day: day)
+        ledger.record(sample("plan", provider: "claude-code", model: "claude-opus-5-5", agent: "Opus", input: 9000, output: 900, cost: 4.0),
+                      day: day)
+        ledger.record(sample("local", provider: "ollama", model: "qwen2.5-coder:7b", agent: "qwen2.5-coder:7b", input: 20_000), day: day)
+        ledger.record(sample("unnamed", provider: "", model: "", agent: "Default model", input: 10), day: day)
+        ledger.record(sample("yesterday", provider: "xai", model: "grok-5", agent: "Grok 5", input: 50, cost: 0.1), day: "2026-11-17")
+
+        let billing: (String, String) -> ModelBilling = { provider, _ in
+            switch provider {
+            case "claude-code": .subscription
+            case "ollama": .local
+            default: .apiKey
+            }
+        }
+        let providers: (String) -> String = {
+            ["openai": "OpenAI", "anthropic": "Anthropic", "claude-code": "Claude subscription", "ollama": "Ollama", "": "Default model"][$0] ?? $0
+        }
+        let models: (String, String) -> String = { _, model in
+            ["gpt-5.5": "GPT-5.5", "claude-opus-5-5": "Claude Opus 5.5", "": "Default model"][model] ?? model
+        }
+        let today = ledger.report(.today, now: now, calendar: utc, billing: billing, providerName: providers, modelName: models)
+
+        // Most expensive first, then most tokens; rows that cost nothing on an API key say who pays instead.
+        #expect(today.models.map(\.name) == ["Claude Opus 5.5", "GPT-5.5", "qwen2.5-coder:7b", "Claude Opus 5.5", "Default model"])
+        #expect(today.models.map(\.detail) == ["Anthropic", "OpenAI", "Ollama", "Claude subscription", nil])
+        #expect(today.models.map(\.id) == ["model:anthropic/claude-opus-5-5", "model:openai/gpt-5.5", "model:ollama/qwen2.5-coder:7b",
+                                           "model:claude-code/claude-opus-5-5", "model:/"])
+        let opus = today.models[0]
+        #expect(opus.apiCostUSD == 4.0, "only what the session added after it moved to Opus")
+        #expect(opus.usage.inputTokens == 500)
+        let gpt = today.models[1]
+        #expect(gpt.apiCostUSD == 2.5, "two sessions on the same model are one row")
+        #expect(gpt.usage.inputTokens == 1300)
+        #expect(today.models[2].billingLabel == "This Mac")
+        #expect(today.models[2].hasAPICost == false)
+        #expect(today.models[3].billingLabel == "Plan")
+        #expect(today.models[3].apiCostUSD == 0)
+        // The model rows add up to the total.
+        #expect(today.models.reduce(0) { $0 + $1.tokens } == today.total.tokens)
+        #expect(abs(today.models.reduce(0) { $0 + $1.apiCostUSD } - today.total.apiCostUSD) < 0.0001)
+
+        let week = ledger.report(.week, now: now, calendar: utc, billing: billing, providerName: providers, modelName: models)
+        #expect(week.models.contains { $0.id == "model:xai/grok-5" && $0.name == "grok-5" }, "a model with no name shows its id")
+        #expect(week.models.count == 6)
+    }
+
     @Test func pruningKeepsRecentEntriesAndLiveSessions() {
         var ledger = UsageLedger()
         ledger.record(sample("gone", input: 10), day: "2026-08-01")
@@ -207,6 +349,129 @@ struct UsageTrackerTests {
         #expect(store.usageTracker == nil)
     }
 
+    static let anthropic = ModelRef(providerID: "anthropic", id: "claude-sonnet-5")
+
+    @Test func aSessionThatChangesModelKeepsTheFirstProvidersSpendAgainstItsCap() async {
+        let store = makeStore()
+        let tracker = makeTracker(store)
+        tracker.setBilling(["openai": .apiKey, "anthropic": .apiKey, ClaudeModels.subscriptionProviderID: .subscription])
+        tracker.setCap(0.5, for: "openai")
+        #expect(tracker.spentToday(providerID: "openai") == 0.75)
+        #expect(store.spendingCapRefusal(model: Self.openai) != nil)
+
+        // The session moves to Anthropic and spends more there.
+        await store.switchModel(Self.anthropic, for: "api")
+        #expect(store.session("api")?.info.model == Self.anthropic)
+        store.apply(.usageUpdated(sessionID: "api", Usage(inputTokens: 9000, outputTokens: 1500, costUSD: 2.75)))
+        #expect(tracker.sample())
+
+        #expect(tracker.spentToday(providerID: "openai") == 0.75, "what OpenAI was paid today did not move to Anthropic")
+        #expect(tracker.spentToday(providerID: "anthropic") == 2.0)
+        #expect(store.spendingCapRefusal(model: Self.openai) != nil, "the OpenAI cap still holds")
+        let today = tracker.report(.today)
+        #expect(today.providers.first { $0.id == "openai" }?.apiCostUSD == 0.75)
+        #expect(today.providers.first { $0.id == "anthropic" }?.apiCostUSD == 2.0)
+        #expect(today.sessions.first { $0.id == "api" }?.apiCostUSD == 2.75, "the session's own row has both")
+    }
+
+    @Test func useThatArrivedBeforeAModelSwitchIsCountedForTheModelItRanOn() async {
+        let store = makeStore()
+        let tracker = makeTracker(store)
+        tracker.setBilling(["openai": .apiKey, "anthropic": .apiKey])
+        // The last step's usage arrives, and the model is changed before the tracker's next look.
+        store.apply(.usageUpdated(sessionID: "api", Usage(inputTokens: 6000, outputTokens: 1200, costUSD: 1.25)))
+        await store.switchModel(Self.anthropic, for: "api")
+        #expect(tracker.spentToday(providerID: "openai") == 1.25)
+        #expect(tracker.spentToday(providerID: "anthropic") == 0)
+        #expect(!tracker.sample(), "nothing is left to count")
+    }
+
+    @Test func modelRowsUseTheNamesTheStoreListsThemUnder() {
+        let store = SessionStore(engine: RouterFakeEngine(name: "fake"))
+        store.seed(StoreSeed(
+            sessions: [
+                EngineSession(id: "api", title: "Fix the parser", directory: "/tmp/app", model: Self.openai,
+                              usage: Usage(inputTokens: 4000, costUSD: 0.75), updated: now),
+                EngineSession(id: "plan", title: "Design review", directory: "/tmp/app", model: Self.claude,
+                              usage: Usage(inputTokens: 50_000, costUSD: 12.0), updated: now),
+                EngineSession(id: "gone", title: "Old model", directory: "/tmp/app", model: ModelRef(providerID: "xai", id: "grok-3"),
+                              usage: Usage(inputTokens: 10), updated: now),
+                EngineSession(id: "default", title: "No model yet", directory: "/tmp/app", model: nil,
+                              usage: Usage(inputTokens: 5), updated: now),
+            ],
+            models: [
+                ModelInfo(ref: Self.openai, name: "GPT-5.5", providerName: "OpenAI"),
+                // The plan's Opus is listed by the API provider only: the same model id gives the name.
+                ModelInfo(ref: ModelRef(providerID: "anthropic", id: "claude-opus-5-5"), name: "Claude Opus 5.5", providerName: "Anthropic"),
+            ],
+            providers: [ProviderInfo(id: "openai", name: "OpenAI", connected: true)]
+        ))
+        store.background.timerEnabled = false
+        let tracker = makeTracker(store)
+        let models = tracker.report(.today).models
+        #expect(models.map(\.name) == ["GPT-5.5", "Claude Opus 5.5", "grok-3", "Default model"])
+        #expect(models.map(\.detail) == ["OpenAI", "Claude subscription", "xai", nil])
+        #expect(models.first?.apiCostUSD == 0.75)
+        #expect(models[1].billingLabel == "Plan")
+    }
+
+    @Test func aSessionDeletedBeforeTheNextLookIsCountedFirst() async throws {
+        let store = makeStore()
+        let tracker = makeTracker(store)
+        tracker.setBilling(["openai": .apiKey, "anthropic": .apiKey])
+        let before = tracker.report(.today).total
+
+        // A helper session (a second opinion, a commit message draft) is made, answers and is deleted between two looks.
+        let helper = EngineSession(id: "helper", title: "Second opinion", directory: "/tmp/app", model: Self.anthropic, updated: now)
+        store.apply(.sessionCreated(helper))
+        store.apply(.usageUpdated(sessionID: "helper", Usage(inputTokens: 3000, outputTokens: 400, costUSD: 0.4)))
+        store.apply(.sessionDeleted(sessionID: "helper"))
+        #expect(store.session("helper") == nil)
+
+        let after = tracker.report(.today)
+        #expect(abs(after.total.apiCostUSD - before.apiCostUSD - 0.4) < 0.0001, "the helper's cost is in today's total")
+        #expect(after.total.tokens - before.tokens == 3400)
+        #expect(tracker.spentToday(providerID: "anthropic") == 0.4, "and counts toward its provider's cap")
+        #expect(after.models.contains { $0.id == "model:anthropic/claude-sonnet-5" && $0.apiCostUSD == 0.4 })
+        #expect(after.sessions.contains { $0.name == "Second opinion" })
+        #expect(!tracker.sample(), "it is not counted twice")
+
+        // The same through the store's own delete (a session the user deletes right after a turn).
+        store.apply(.usageUpdated(sessionID: "api", Usage(inputTokens: 5000, outputTokens: 1000, costUSD: 1.0)))
+        await store.delete("api")
+        #expect(store.session("api") == nil)
+        #expect(tracker.spentToday(providerID: "openai") == 1.0)
+    }
+
+    #if os(macOS)
+    /// The real helper path: `OneShotPromptRunner` (second opinions, ask_agent) makes a session on the engine, sends one
+    /// prompt and deletes the session as soon as the turn ends. The store only sees the engine's events.
+    @Test func aOneShotHelperRunIsCountedAlthoughItsSessionIsDeletedAtOnce() async throws {
+        let engine = HelperUsageFakeEngine(name: "fake")
+        let store = SessionStore(engine: engine)
+        store.background.timerEnabled = false
+        await store.start()
+        defer { store.stopListening() }
+        let fixed = now
+        let tracker = UsageTracker(storage: InMemoryUsageStorage(), now: { fixed }, calendar: utc)
+        tracker.setBilling(["anthropic": .apiKey])
+        tracker.attach(to: store, sampling: false)
+        #expect(tracker.report(.today).total.usage == .zero)
+
+        let result = await OneShotPromptRunner.run(api: engine, directory: "/tmp/app", model: Self.anthropic, prompt: "Is this right?")
+        #expect(result == .answered("Looks right."))
+        let helperID = try #require(engine.helperSessionID)
+        #expect(engine.calls.contains("delete:\(helperID)"))
+        // Events reach the store in order, so once it has a session announced after the delete, the delete was applied.
+        engine.send(.sessionCreated(EngineSession(id: "after", title: "After", directory: "/tmp/app", model: Self.anthropic, updated: now)))
+        try await waitUntil("the store caught up with the engine's events") { store.session("after") != nil }
+
+        #expect(store.session(helperID) == nil)
+        #expect(tracker.spentToday(providerID: "anthropic") == 0.3)
+        #expect(tracker.report(.today).total.tokens == 2500)
+    }
+    #endif
+
     @Test func unknownProvidersCountAsAPIKeysExceptTheSubscriptionEngines() {
         let tracker = UsageTracker(storage: InMemoryUsageStorage(), now: { Date() }, calendar: utc)
         #expect(tracker.billing(providerID: "somewhere", modelID: "m") == .apiKey)
@@ -215,5 +480,33 @@ struct UsageTrackerTests {
         tracker.setBilling(["github-copilot/gpt-5.5": .subscription])
         #expect(tracker.billing(providerID: "github-copilot") == .subscription)
         #expect(tracker.billing(providerID: "github-copilot", modelID: "gpt-5.5") == .subscription)
+    }
+}
+
+/// An engine that behaves like a real one around a helper run: it announces the session it makes, answers a prompt
+/// with one line and its usage, and announces the delete.
+private final class HelperUsageFakeEngine: RouterFakeEngine, @unchecked Sendable {
+    var helperSessionID: String? { state.withLock { $0.sessions.last?.id } }
+
+    override func createSession(directory: String, model: ModelRef?, agent: String?, permissionMode: PermissionMode,
+                                parentID: String?) async throws -> EngineSession {
+        let session = try await super.createSession(directory: directory, model: model, agent: agent, permissionMode: permissionMode,
+                                                    parentID: parentID)
+        send(.sessionCreated(session))
+        return session
+    }
+
+    override func prompt(_ sessionID: String, text: String, files: [URL]) async throws {
+        try await super.prompt(sessionID, text: text, files: files)
+        send(.activity(sessionID: sessionID, .working))
+        send(.textEnded(sessionID: sessionID, itemID: "answer", text: "Looks right."))
+        send(.usageUpdated(sessionID: sessionID, Usage(inputTokens: 2000, outputTokens: 500, costUSD: 0.3)))
+        send(.activity(sessionID: sessionID, .idle))
+        send(.executionEnded(sessionID: sessionID, outcome: "completed", error: nil))
+    }
+
+    override func deleteSession(_ sessionID: String) async throws {
+        try await super.deleteSession(sessionID)
+        send(.sessionDeleted(sessionID: sessionID))
     }
 }

@@ -10,6 +10,39 @@ import EnsembleKit
 /// Uses its own marks in memory, never the user's saved ones.
 @MainActor
 enum AttentionSnapshots {
+    /// Command-1 to 9 count the rows the sidebar shows. Checked on the sample sessions through the same call the
+    /// shortcut makes (`AttentionCenter.sidebarOrder`), with a window of its own: a folded group leaves its sessions
+    /// out and the ones after it move up, a search counts the matches only and ignores folds, and clearing both brings
+    /// every session back.
+    static func commandNumberCheck(store: SessionStore, center: AttentionCenter) -> String {
+        let window = WindowState()
+        let all = center.sidebarOrder(store: store, window: window).map(\.id)
+        let groups = center.arrangement(store: store).groups
+        guard let folded = groups.first(where: { !$0.entries.isEmpty }), let wanted = all.last.flatMap({ store.session($0) }) else {
+            return "Command number check: no sample sessions"
+        }
+        let inGroup = Set(folded.entries.map(\.id))
+        window.collapsedProjects = [folded.id]
+        let withFold = center.sidebarOrder(store: store, window: window).map(\.id)
+        let foldOK = !inGroup.isEmpty && withFold == all.filter { !inGroup.contains($0) }
+
+        window.searchText = wanted.title
+        let searching = center.sidebarOrder(store: store, window: window).map(\.id)
+        let searchOK = searching.contains(wanted.id) && searching.count < all.count
+            && searching.allSatisfy { id in store.session(id).map { $0.title.localizedCaseInsensitiveContains(wanted.title) } ?? false }
+        window.searchText = "no session has this in its title 7f3a"
+        let noMatchOK = center.sidebarOrder(store: store, window: window).isEmpty
+        // Open in Split picks from every session, whatever the sidebar shows.
+        let splitOK = center.sessionOrder(store: store).map(\.id) == all
+
+        window.searchText = ""
+        window.collapsedProjects = []
+        let restoredOK = center.sidebarOrder(store: store, window: window).map(\.id) == all
+        return "Command number check: a folded group is left out \(foldOK), a search counts its matches only \(searchOK), "
+            + "no match counts nothing \(noMatchOK), Open in Split still has every session \(splitOK), "
+            + "unfolding brings all \(all.count) back \(restoredOK)"
+    }
+
     @discardableResult
     static func render(to directory: URL, zoom: CGFloat = 1) -> [String] {
         _ = NSApplication.shared
@@ -76,6 +109,7 @@ enum AttentionSnapshots {
             written.append(path)
         }
 
+        print(commandNumberCheck(store: store, center: center))
         print("Rendered \(written.count) attention snapshots:")
         for path in written { print(path) }
         return written

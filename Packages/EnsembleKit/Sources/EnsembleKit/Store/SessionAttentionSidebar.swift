@@ -188,9 +188,34 @@ public struct SidebarArrangement: Sendable {
 
     /// Pinned sessions in the order shown.
     public var pinned: [SidebarEntry] { pinnedRows.map(\.entry) }
-    /// Every session in the order the sidebar shows them, nested sessions included (Command-1 to 9).
+    /// Every session in the order the sidebar lists them, nested sessions included, whether or not its row is folded
+    /// away. Command-1 to 9 count `visibleOrder(collapsed:)` instead.
     public var order: [SidebarEntry] { pinned + groups.flatMap(\.entries) }
     public var isEmpty: Bool { pinnedRows.isEmpty && groups.isEmpty }
+
+    /// The fold key of the Pinned section.
+    public static let pinnedFoldKey = "pinned"
+    /// A session whose linked sessions are folded away has the fold key `linksFoldKeyPrefix` + its id. Group keys are
+    /// the group's `id` (a folder path, "state:...", "date:..."), so the two never meet.
+    public static let linksFoldKeyPrefix = "links:"
+
+    /// The sessions whose rows the sidebar shows, in order: the ones Command-1 to 9 and next and previous session count.
+    /// Left out are the sessions of a folded section or group and every session under a folded parent. `collapsed` holds
+    /// the fold keys: `pinnedFoldKey`, a group's `id`, and `linksFoldKeyPrefix` + a session id.
+    public func visibleOrder(collapsed: Set<String>) -> [SidebarEntry] {
+        guard !collapsed.isEmpty else { return order }
+        let foldedParents = Set(collapsed.compactMap { key in
+            key.hasPrefix(Self.linksFoldKeyPrefix) ? String(key.dropFirst(Self.linksFoldKeyPrefix.count)) : nil
+        })
+        var shown: [SidebarEntry] = []
+        if !collapsed.contains(Self.pinnedFoldKey) {
+            shown += SidebarTree.visible(pinnedRows, folded: foldedParents).map(\.entry)
+        }
+        for group in groups where !collapsed.contains(group.id) {
+            shown += SidebarTree.visible(group.rows, folded: foldedParents).map(\.entry)
+        }
+        return shown
+    }
 
     public init(pinned: [SidebarEntry] = [], groups: [SidebarGroup] = []) {
         self.init(pinnedRows: pinned.map { SidebarTreeRow(entry: $0) }, groups: groups)
