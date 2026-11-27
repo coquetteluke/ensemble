@@ -94,7 +94,12 @@ list the flavor's models instead of `mock-1`. Other paths ending in `/models` an
   `type` of `vlm`, `llm` or `embeddings`, `publisher`, `arch`, `compatibility_type`, `quantization`, `state`,
   `max_context_length`). **This shape was not captured from a running LM Studio.** Replace it with a real answer the
   first time LM Studio's server runs. `owned_by` in `/v1/models` is from memory as well.
-- OpenCode's own LM Studio discovery reads `GET /api/v1/models`, which the mock does not answer.
+- `GET /api/v1/models` answers the same three models in the newer shape, the list OpenCode's own LM Studio discovery
+  reads: `{"models": [...]}` with `type` (`llm` or `embedding`), `publisher`, `key`, `display_name`, `architecture`,
+  `quantization` (`name`, `bits_per_weight`), `size_bytes`, `params_string`, `loaded_instances` (always empty),
+  `max_context_length`, `format` and, for the two chat models, `capabilities` (`vision`, `trained_for_tool_use`). Only
+  `meta-llama-3.1-8b-instruct` is trained for tool use. The field names are the ones OpenCode 2.3.0 decodes plus
+  those in LM Studio's documentation. **Not captured from a running LM Studio either.**
 
 ## Registering it with OpenCode
 

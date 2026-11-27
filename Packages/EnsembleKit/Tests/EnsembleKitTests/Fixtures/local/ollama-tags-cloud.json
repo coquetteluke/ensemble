@@ -1,0 +1,51 @@
+{
+  "models": [
+    {
+      "name": "gpt-oss:120b-cloud",
+      "model": "gpt-oss:120b-cloud",
+      "remote_model": "gpt-oss:120b",
+      "remote_host": "https://ollama.com:443",
+      "modified_at": "2026-11-20T10:02:11.123456789-05:00",
+      "size": 384,
+      "digest": "569662207105a0a0b5a1e1e2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6",
+      "details": {
+        "parent_model": "",
+        "format": "",
+        "family": "gptoss",
+        "families": ["gptoss"],
+        "parameter_size": "116.8B",
+        "quantization_level": "MXFP4",
+        "context_length": 131072
+      },
+      "capabilities": ["completion", "tools", "thinking"]
+    },
+    {
+      "name": "glm-4.6:cloud",
+      "model": "glm-4.6:cloud",
+      "modified_at": "2026-11-20T10:05:44.5-05:00",
+      "size": 366,
+      "digest": "05277b76269fa1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394",
+      "details": { "parent_model": "", "format": "", "family": "", "families": null, "parameter_size": "", "quantization_level": "" },
+      "capabilities": ["completion", "tools"]
+    },
+    {
+      "name": "qwen2.5-coder:7b",
+      "model": "qwen2.5-coder:7b",
+      "modified_at": "2026-11-23T20:26:32.67602163-05:00",
+      "size": 4683087561,
+      "digest": "dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364",
+      "details": {
+        "parent_model": "",
+        "format": "gguf",
+        "family": "qwen2",
+        "families": ["qwen2"],
+        "parameter_size": "7.6B",
+        "quantization_level": "Q4_K_M",
+        "context_length": 32768,
+        "embedding_length": 3584,
+        "runner": "ggml"
+      },
+      "capabilities": ["completion", "tools", "insert"]
+    }
+  ]
+}
