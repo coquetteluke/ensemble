@@ -7,7 +7,8 @@ import EnsembleKit
 struct SidePaneTabStrip: View {
     @Bindable var window: WindowState
     @Environment(\.theme) private var theme
-    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var showAddMenu = false
+    @State private var addHovering = false
 
     var body: some View {
         let tabs = window.paneTabs.tabs
@@ -44,40 +45,37 @@ struct SidePaneTabStrip: View {
         }
     }
 
-    /// Panes that are not open yet.
+    /// Panes that are not open yet, in the app's own menu under the "+".
     @ViewBuilder private func addMenu(open: [SidePane.Kind]) -> some View {
         let closed: [SidePane.Kind] = [.review, .file, .browser, .terminal].filter { !open.contains($0) }
         if !closed.isEmpty {
-            if isSnapshot {
-                addLabel
-            } else {
-                Menu {
-                    ForEach(closed, id: \.self) { kind in
-                        Button {
-                            window.openSidePane(Self.pane(kind))
-                        } label: {
-                            Label(kind.title, systemImage: kind.symbol)
-                        }
-                    }
-                } label: {
-                    addLabel
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Open another pane")
-                .accessibilityLabel("Open another pane")
+            Button {
+                showAddMenu.toggle()
+            } label: {
+                Image(systemName: "plus")
+                    .font(theme.font(size: 12, weight: .medium))
+                    .foregroundStyle(addHovering || showAddMenu ? theme.textPrimary : theme.textSecondary)
+                    .frame(width: theme.z(24), height: theme.z(24))
+                    .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous)
+                        .fill(addHovering || showAddMenu ? theme.hover : .clear))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .onHover { addHovering = $0 }
+            .help("Open another pane")
+            .accessibilityLabel("Open another pane")
+            .appMenu(isPresented: $showAddMenu, width: 190) {
+                Self.addSections(closed: closed) { window.openSidePane(Self.pane($0)) }
             }
         }
     }
 
-    private var addLabel: some View {
-        Image(systemName: "plus")
-            .font(theme.font(size: 12, weight: .medium))
-            .foregroundStyle(theme.textSecondary)
-            .frame(width: theme.z(24), height: theme.z(24))
-            .contentShape(Rectangle())
+    /// One row per pane that is not open yet.
+    static func addSections(closed: [SidePane.Kind], open: @escaping (SidePane.Kind) -> Void) -> [AppMenuSection] {
+        [AppMenuSection(id: "panes", items: closed.map { kind in
+            AppMenuItem(id: kind.title, title: kind.title, symbol: kind.symbol) { open(kind) }
+        })]
     }
 
     private static func pane(_ kind: SidePane.Kind) -> SidePane {

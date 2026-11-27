@@ -131,9 +131,11 @@ struct SessionRowMenuContent: View {
                 }
                 .padding(.horizontal, theme.z(6))
                 .padding(.bottom, theme.z(6))
+                // The list above paints its own background; this part paints the same one once.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(theme.popover)
             }
         }
         .frame(width: theme.z(236))
-        .background(theme.popover)
     }
 }
