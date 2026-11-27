@@ -610,11 +610,15 @@ final class WindowState {
     }
 
     /// Opens the session after (step 1) or before (step -1) the selected one in sidebar order, wrapping at the ends
-    /// (Shift-Command-] and Shift-Command-[, Control-Tab and Control-Shift-Tab). In split view it shows in the
-    /// focused pane, like Command-1 to 9.
+    /// (Shift-Command-] and Shift-Command-[, Control-Tab and Control-Shift-Tab). It steps through the sidebar's rows;
+    /// when they offer no other session (every folder folded, or a search that shows only the open session) it steps
+    /// through every session, so the menu items never do nothing while they are enabled. In split view it shows in
+    /// the focused pane, like Command-1 to 9.
     func openNeighbourSession(_ step: Int, store: SessionStore) {
-        let order = AttentionCenter.shared.sidebarOrder(store: store).map(\.id)
-        guard let next = SessionCycling.neighbour(of: store.selectedSessionID, in: order, step: step) else { return }
+        let center = AttentionCenter.shared
+        let visible = center.sidebarOrder(store: store).map(\.id)
+        let all = center.sessionOrder(store: store).map(\.id)
+        guard let next = SessionCycling.neighbour(of: store.selectedSessionID, visible: visible, all: all, step: step) else { return }
         open(next, store: store)
     }
 
