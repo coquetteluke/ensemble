@@ -19,7 +19,8 @@ import Testing
 
         let askAgent = try #require(byName["ask_agent"])
         let askRequired = askAgent["inputSchema"]?["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        #expect(Set(askRequired) == ["model", "question"])
+        // The model is optional: without one the user's second opinion model is asked.
+        #expect(Set(askRequired) == ["question"])
         #expect(askAgent["inputSchema"]?["properties"]?["include_diff"]?["type"]?.stringValue == "boolean")
     }
 

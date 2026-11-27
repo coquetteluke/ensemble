@@ -79,6 +79,92 @@ public struct ProposalLimiter: Equatable, Sendable {
     }
 }
 
+/// How many pictures `generate_image` may make: at most `turnLimit` per user turn in one top-level session, and at most
+/// a daily number across all sessions. A request counts when it is sent to the provider, whether or not a picture comes
+/// back; a call that was refused or that the user denied does not.
+public struct ImageGenerationLimiter: Equatable, Sendable {
+    public static let perTurn = 4
+    public static let defaultPerDay = 40
+
+    public enum Refusal: Equatable, Sendable {
+        case turn(limit: Int)
+        case day(limit: Int)
+
+        public var message: String {
+            switch self {
+            case .turn(let limit):
+                "You already made \(limit) pictures this turn. Tell the user what else you would make instead."
+            case .day(let limit):
+                "Ensemble's limit of \(limit) pictures a day is reached. The user can raise it in Settings, Models, Task routing."
+            }
+        }
+    }
+
+    private struct Entry: Equatable, Sendable {
+        var turn: String
+        var count: Int
+    }
+
+    private var turns: [String: Entry] = [:]
+    private var day = ""
+    private var dayCount = 0
+    public let turnLimit: Int
+
+    public init(turnLimit: Int = ImageGenerationLimiter.perTurn) { self.turnLimit = turnLimit }
+
+    /// Starts a day's count from the requests made before this launch. A lower number never replaces a higher one.
+    public mutating func seed(day: String, count: Int) {
+        if self.day != day {
+            self.day = day
+            dayCount = 0
+        }
+        dayCount = max(dayCount, count)
+    }
+
+    /// Requests counted on `day`.
+    public func count(onDay day: String) -> Int { self.day == day ? dayCount : 0 }
+
+    /// Why one more picture may not be made now, or nil. Nothing is counted.
+    public func refusal(session: String, turn: String, day: String, perDay: Int) -> Refusal? {
+        if let entry = turns[session], entry.turn == turn, entry.count >= turnLimit { return .turn(limit: turnLimit) }
+        if count(onDay: day) >= perDay { return .day(limit: perDay) }
+        return nil
+    }
+
+    /// Counts one request, or says why it may not be made.
+    public mutating func admit(session: String, turn: String, day: String, perDay: Int) -> Refusal? {
+        if let refusal = refusal(session: session, turn: turn, day: day, perDay: perDay) { return refusal }
+        var entry = turns[session].flatMap { $0.turn == turn ? $0 : nil } ?? Entry(turn: turn, count: 0)
+        entry.count += 1
+        turns[session] = entry
+        seed(day: day, count: 0)
+        dayCount += 1
+        return nil
+    }
+}
+
+/// Who decides whether `generate_image` runs, per permission mode. Plan makes no files. Ask and Accept edits ask the
+/// user with a card. Auto runs models that cost nothing extra (free, on this Mac, or on a plan the user already pays
+/// for) and asks before one billed to an API key. Bypass runs. `granted` is the user's "Always in this session".
+public enum ImageGenerationPolicy {
+    public enum Decision: Equatable, Sendable {
+        case refuse(String)
+        case ask
+        case run
+    }
+
+    public static let planRefusal = "Plan mode makes no files, so no picture was made. Describe the picture in your plan instead."
+
+    public static func decision(mode: PermissionMode, billing: ModelBilling, granted: Bool) -> Decision {
+        switch mode {
+        case .plan: .refuse(planRefusal)
+        case .bypass: .run
+        case .ask, .acceptEdits: granted ? .run : .ask
+        case .auto: (billing != .apiKey || granted) ? .run : .ask
+        }
+    }
+}
+
 /// Folder rules for `propose_session`: the session's own folder, a folder inside it, or a folder another session uses.
 ///
 /// The folder is kept with every symlink resolved, so the card shows where the session would really run, and it is
@@ -150,6 +236,15 @@ public enum ProposalFolderProblem: Error, Equatable, Sendable {
 
 // MARK: - Model matching and trust
 
+public extension ModelRef {
+    /// The same model whatever the effort variant. A session's model can carry one (`provider/model#high`); a listed
+    /// model never does, so comparing with `==` would treat the session's own model as another one.
+    func isSameModel(as other: ModelRef?) -> Bool {
+        guard let other else { return false }
+        return providerID == other.providerID && id == other.id
+    }
+}
+
 /// Matches an agent's requested model string (`propose_session`, `ask_agent`) against available models.
 public enum ProposalModelMatch {
     public struct Outcome: Equatable, Sendable {
@@ -174,7 +269,7 @@ public enum ProposalModelMatch {
         let available = models.filter(\.available)
         let query = asked?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let currentMaker = current.flatMap { ref in
-            models.first { $0.ref == ref }.flatMap { ModelCatalog.identity(of: $0).maker }
+            models.first { $0.ref.isSameModel(as: ref) }.flatMap { ModelCatalog.identity(of: $0).maker }
         }
         let ordered = order(available, current: current, currentMaker: currentMaker, preferOther: preferOther)
 
@@ -222,7 +317,7 @@ public enum ProposalModelMatch {
         var sameMakerOtherRef: [ModelInfo] = []
         var sameRef: [ModelInfo] = []
         for model in available {
-            if model.ref == current {
+            if model.ref.isSameModel(as: current) {
                 sameRef.append(model)
             } else if let currentMaker, ModelCatalog.identity(of: model).maker != currentMaker {
                 differentMaker.append(model)
@@ -550,14 +645,22 @@ public struct SecondOpinionModelOption: Identifiable, Equatable, Sendable {
 
 /// Orders available models for a Second Opinion request, prioritizing makers other than the current session's.
 public enum SecondOpinionModels {
+    /// The model one click on Second opinion uses: the task routing row's model, unless it is the session's own model
+    /// or is no longer offered. Nil keeps the menu ("Ask each time").
+    public static func routedDefault(route: ResolvedTaskRoute, models: [ModelInfo], current: ModelRef?) -> SecondOpinionModelOption? {
+        guard let routed = route.model else { return nil }
+        return options(from: models, current: current).first { $0.ref.isSameModel(as: routed) }
+    }
+
     public static func options(from models: [ModelInfo], current: ModelRef?) -> [SecondOpinionModelOption] {
         let available = models.filter(\.available)
         let currentMaker = current.flatMap { ref in
-            models.first { $0.ref == ref }.flatMap { ModelCatalog.identity(of: $0).maker }
+            models.first { $0.ref.isSameModel(as: ref) }.flatMap { ModelCatalog.identity(of: $0).maker }
         }
         var otherMakers: [SecondOpinionModelOption] = []
         var sameMaker: [SecondOpinionModelOption] = []
-        for model in available where model.ref != current {
+        // The session's own model is never offered, whatever effort variant the session runs it with.
+        for model in available where !model.ref.isSameModel(as: current) {
             let identity = ModelCatalog.identity(of: model)
             let maker = identity.maker
             let isOther = currentMaker == nil || maker != currentMaker

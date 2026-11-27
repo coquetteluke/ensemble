@@ -101,6 +101,10 @@ public final class SessionStore {
     public let safetyCheck = SafetyCheckState()
     /// Goals that keep a session working until a condition is met (`GoalStore.swift`).
     public let goals = SessionGoals()
+    /// Which model does each side job: pictures, second opinions, titles, commit text (`TaskRouting.swift`).
+    public let taskRouting = TaskRoutingStore()
+    /// The cards of pictures agents made with `generate_image` (`ImageGeneration.swift`).
+    public let generatedImages = GeneratedImageStore()
     /// Backing session id that emitted each open permission/interaction request id.
     @ObservationIgnored var permissionBackingSessions: [String: String] = [:]
     /// Per-backing-session usage accumulated into a primary thread.
@@ -127,6 +131,8 @@ public final class SessionStore {
         worktrees.configure(fileURL: SessionWorktrees.defaultURL(isPreview: engine is PreviewEngine))
         threadLinks.configure(fileURL: SessionThreadLinks.defaultURL(isPreview: engine is PreviewEngine))
         sessionLinks.configure(fileURL: SessionLinks.defaultURL(isPreview: engine is PreviewEngine))
+        taskRouting.configure(fileURL: TaskRoutingStore.defaultURL(isPreview: engine is PreviewEngine))
+        generatedImages.configure(fileURL: GeneratedImageStore.defaultURL(isPreview: engine is PreviewEngine))
         syncRouterThreadLinks()
     }
 
@@ -172,6 +178,8 @@ public final class SessionStore {
         }
         if defaultModel == nil { chooseFallbackDefaultModel() }
         isLoaded = true
+        // Image models are a list of their own (`SessionStore+ImageGeneration.swift`); loading never waits for it.
+        Task { [weak self] in await self?.refreshImageModels() }
         if selectedSessionID == nil, let first = sidebarOrder.first {
             select(first.id)
         }
@@ -500,6 +508,8 @@ public final class SessionStore {
     public func refreshProviders() async {
         if let list = try? await engine.providers(), list != providers { providers = list }
         if let list = try? await engine.models(), list != models { models = list }
+        // A new key can bring image models with it.
+        await refreshImageModels()
     }
 
     // MARK: - Events
@@ -513,6 +523,7 @@ public final class SessionStore {
                 afterApply(resolvedEvent)
                 backgroundDidApply(resolvedEvent)
                 goalDidApply(resolvedEvent)
+                routedTitleDidApply(resolvedEvent)
             }
         }
         switch event {
@@ -782,8 +793,14 @@ public final class SessionStore {
         session.touch()
         queueRuntime[primaryID]?.held = false
         noteUserMessageSent(primaryID, text: trimmed)
+        // Pictures the session's model cannot read are described by the routed model first (`DescribePictures.swift`).
+        var sentFiles = files
+        if let described = await describedPictures(in: files, for: session) {
+            promptText += described.addition
+            sentFiles = described.files
+        }
         do {
-            try await engine.prompt(targetBackingID, text: promptText, files: files)
+            try await engine.prompt(targetBackingID, text: promptText, files: sentFiles)
         } catch {
             if let preparedSwitch {
                 await rollbackCrossEngineSwitch(preparedSwitch, for: session)

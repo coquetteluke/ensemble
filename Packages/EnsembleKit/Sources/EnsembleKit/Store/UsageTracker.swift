@@ -15,6 +15,8 @@ public final class UsageTracker {
     public private(set) var caps: [String: Double] = [:]
     /// Who pays for each model (`ModelBilling.key`) or provider, from the engine.
     public private(set) var billing: [String: ModelBilling] = [:]
+    /// Who pays for models the engine's billing list leaves out (image models), learned from `recordExtra`.
+    @ObservationIgnored private var extraBilling: [String: ModelBilling] = [:]
     /// The last problem reading or saving the file, in a line.
     public var lastError: String?
 
@@ -154,6 +156,23 @@ public final class UsageTracker {
         return changed
     }
 
+    /// Counts usage no session reports: a stateless call made for a session (a generated picture, a routed title or
+    /// commit message). It is booked today, under the session that asked, on the model that did the work, so it shows
+    /// in Usage and counts against that provider's daily cap. `billing` says who pays when the engine's own list does
+    /// not have the model (image models).
+    public func recordExtra(model: ModelRef, rootSessionID: String, usage: Usage, billing: ModelBilling? = nil) {
+        if let billing { extraBilling[ModelBilling.key(for: model)] = billing }
+        guard usage != .zero else { return }
+        // One running total per session and model, so a later change of the ledger's keys cannot merge two models.
+        let id = "extra|\(rootSessionID)|\(model.providerID)/\(model.id)"
+        let root = store?.session(rootSessionID)
+        let name = store.map { $0.modelName(model) } ?? model.id
+        let sample = UsageSample(sessionID: id, rootSessionID: rootSessionID, title: root?.info.title ?? "",
+                                 directory: root?.directory ?? "", providerID: model.providerID, modelID: model.id,
+                                 agentName: name, total: (ledger.counted[id] ?? .zero) + usage, updated: now())
+        if ledger.record(sample, day: UsageLedger.dayKey(now(), calendar: calendar)) { scheduleSave() }
+    }
+
     private func rootSession(of session: SessionModel, in store: SessionStore) -> SessionModel {
         var current = session
         var hops = 0
@@ -180,8 +199,10 @@ public final class UsageTracker {
 
     /// Who pays for a model. Unknown models count as API-key billed, except the subscription engines' own providers.
     public func billing(providerID: String, modelID: String) -> ModelBilling {
+        let ref = ModelRef(providerID: providerID, id: modelID)
+        if billing[ModelBilling.key(for: ref)] == nil, let extra = extraBilling[ModelBilling.key(for: ref)] { return extra }
         let fallback: ModelBilling = Self.subscriptionProviders.contains(providerID) ? .subscription : .apiKey
-        return ModelBilling.lookup(ModelRef(providerID: providerID, id: modelID), in: billing, fallback: fallback)
+        return ModelBilling.lookup(ref, in: billing, fallback: fallback)
     }
 
     /// Who pays for a provider's models: its own entry, else its models' (API key if any model is), else the fallback.

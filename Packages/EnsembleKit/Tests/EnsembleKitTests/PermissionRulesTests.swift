@@ -136,6 +136,8 @@ import Testing
             "ensemble_browser_type",
             "ensemble_browser_scroll",
             "ensemble_message_agent",
+            // Makes a file and may cost money: Ensemble's own card asks, and Plan denies it outright.
+            "ensemble_generate_image",
         ]
         #expect(Set(readOrPropose + mutating) == Set(PermissionRules.ensembleToolActions))
         for mode in [PermissionMode.ask, .acceptEdits, .auto, .bypass] {

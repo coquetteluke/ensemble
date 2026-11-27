@@ -16,6 +16,8 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
     private let authorization: String
     private let session: URLSession
     private let streamSession: URLSession
+    /// For calls that may wait minutes for their first byte (image generation); the caller sets its own deadline.
+    private let patientSession: URLSession
     private let state = Mutex(State())
     /// Plans waiting for an answer and the live event streams that hear about them (`OpenCodeClient+Interactions`).
     let interactions = Mutex(OpenCodeInteractionState())
@@ -48,6 +50,9 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
         streamConfiguration.timeoutIntervalForRequest = 120
         streamConfiguration.timeoutIntervalForResource = 60 * 60 * 24 * 365
         self.streamSession = URLSession(configuration: streamConfiguration)
+        let patientConfiguration = configuration.copy() as! URLSessionConfiguration
+        patientConfiguration.timeoutIntervalForRequest = 600
+        self.patientSession = URLSession(configuration: patientConfiguration)
     }
 
     public convenience init(serviceFile: ServiceFile, defaultDirectory: String? = nil) {
@@ -571,8 +576,8 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
         return request
     }
 
-    private func perform(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: request)
+    private func perform(_ request: URLRequest, patient: Bool = false) async throws -> Data {
+        let (data, response) = try await (patient ? patientSession : session).data(for: request)
         guard let http = response as? HTTPURLResponse else { throw OpenCodeError.invalidResponse("no HTTP response") }
         guard (200..<300).contains(http.statusCode) else {
             let body = try? JSONDecoder().decode(Wire.ErrorBody.self, from: data)
@@ -586,8 +591,10 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
         try await send("GET", path, query: query)
     }
 
-    func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], body: JSONValue? = nil) async throws -> T {
-        let data = try await perform(try makeRequest(method, path, query: query, body: body))
+    /// `patient` waits past the usual minute for the first byte; the caller then sets its own deadline.
+    func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], body: JSONValue? = nil,
+                            patient: Bool = false) async throws -> T {
+        let data = try await perform(try makeRequest(method, path, query: query, body: body), patient: patient)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
