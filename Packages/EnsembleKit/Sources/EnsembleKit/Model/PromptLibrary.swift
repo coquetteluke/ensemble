@@ -33,12 +33,19 @@ public struct SavedPrompt: Codable, Hashable, Sendable, Identifiable {
 @MainActor
 @Observable
 public final class PromptLibraryStore {
-    public static let shared = PromptLibraryStore(fileURL: PromptLibraryStore.defaultURL)
+    /// The app's prompt library. It is saved to `defaultURL` only in the app itself, started normally; in a test runner,
+    /// a preview run or a snapshot render it lives in memory, so none of them reads or changes the user's prompts.
+    public static let shared = PromptLibraryStore(fileURL: PromptLibraryStore.appURL())
 
     public static var defaultURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
         return base.appendingPathComponent("Ensemble", isDirectory: true).appendingPathComponent("prompts.json")
+    }
+
+    /// `defaultURL` for the app itself; nil for sample data runs and for anything that is not the app (`SavedFilesGuard`).
+    public static func appURL(isPreview: Bool = SavedFilesGuard.usesSampleData(), bundle: Bundle = .main) -> URL? {
+        SavedFilesGuard.appFile(defaultURL, isPreview: isPreview, bundle: bundle)
     }
 
     public static let builtIn: [SavedPrompt] = [
@@ -93,7 +100,8 @@ public final class PromptLibraryStore {
     ]
 
     public private(set) var customPrompts: [SavedPrompt] = []
-    @ObservationIgnored private let fileURL: URL?
+    /// Where the saved prompts are kept; nil keeps them in memory.
+    @ObservationIgnored public let fileURL: URL?
 
     public init(fileURL: URL? = nil) {
         self.fileURL = fileURL
