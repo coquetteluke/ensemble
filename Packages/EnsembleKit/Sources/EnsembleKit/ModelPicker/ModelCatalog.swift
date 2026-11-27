@@ -77,20 +77,28 @@ public struct ModelRoute: Hashable, Sendable, Identifiable {
     public var providerName: String
     public var available: Bool
     public var contextLimit: Int?
+    /// Whether the model can call tools on this route (`ModelInfo.supportsTools`). Nil means unknown.
+    public var supportsTools: Bool?
+    /// What the model can read on this route (`ModelInfo.inputKinds`). Nil means unknown.
+    public var inputKinds: [String]?
     public var id: String { ref.providerID }
 
-    public init(ref: ModelRef, billing: ModelBilling, providerName: String, available: Bool = true, contextLimit: Int? = nil) {
+    public init(ref: ModelRef, billing: ModelBilling, providerName: String, available: Bool = true, contextLimit: Int? = nil,
+                supportsTools: Bool? = nil, inputKinds: [String]? = nil) {
         self.ref = ref
         self.billing = billing
         self.providerName = providerName
         self.available = available
         self.contextLimit = contextLimit
+        self.supportsTools = supportsTools
+        self.inputKinds = inputKinds
     }
 }
 
 /// One model as the picker shows it, with every engine and provider that runs it.
 public struct ModelChoice: Hashable, Sendable, Identifiable {
-    /// Stable across launches: maker, tier and version (`claude|opus|5.5`).
+    /// Stable across launches: maker, tier and version (`claude|opus|5.5`). A model on this Mac is named by its
+    /// provider and whole id instead (`local|ollama/qwen2.5-coder:7b|`).
     public var id: String
     public var name: String
     public var maker: ModelMaker
@@ -318,9 +326,13 @@ public enum ModelCatalog {
 
     // MARK: Folders
 
+    /// How the key of a model on this Mac starts. The rest is its provider and whole id.
+    static let localKeyPrefix = "local|"
+
     /// Every model in folders by maker: Claude, Gemini, ChatGPT, Grok, then the others the engines list, then free
     /// models of other makers, models on this Mac, and the rest. The same model from several engines or providers is one
-    /// choice with several routes. Empty folders are left out.
+    /// choice with several routes. A model on this Mac is never merged with another: each provider and id is its own
+    /// choice. Empty folders are left out.
     public static func folders(_ models: [ModelInfo], billing: [String: ModelBilling]?) -> [ModelFolder] {
         struct Entry {
             var identity: ModelIdentity
@@ -332,10 +344,20 @@ public enum ModelCatalog {
         var keys: [String] = []
         for (position, model) in models.enumerated() {
             let kind = billing.map { ModelBilling.lookup(model.ref, in: $0) } ?? defaultBilling(model.ref)
-            let identity = identity(of: model)
-            let version = identity.version.map(String.init).joined(separator: ".")
-            let makerKey = kind == .local ? "local" : (identity.maker?.id ?? "?")
-            let key = "\(makerKey)|\(identity.tier)|\(version)"
+            var identity = identity(of: model)
+            let key: String
+            if kind == .local {
+                // On this Mac the whole id is the model: Ollama's `qwen2.5-coder:7b` and `qwen2.5-coder:7b-base` are
+                // different models, and the same name in LM Studio is another copy. Each keeps its own row and name.
+                identity.tier = "\(model.ref.providerID)/\(model.ref.id)"
+                identity.version = []
+                identity.name = model.name
+                identity.tagged = false
+                key = "\(localKeyPrefix)\(identity.tier)|"
+            } else {
+                let version = identity.version.map(String.init).joined(separator: ".")
+                key = "\(identity.maker?.id ?? "?")|\(identity.tier)|\(version)"
+            }
             if entries[key] == nil {
                 entries[key] = Entry(identity: identity, key: key, models: [], order: position)
                 keys.append(key)
@@ -360,15 +382,17 @@ public enum ModelCatalog {
             }
             let routes = providerOrder.compactMap { byProvider[$0] }
                 .map { ModelRoute(ref: $0.info.ref, billing: $0.billing, providerName: $0.info.providerName,
-                                  available: $0.info.available, contextLimit: $0.info.contextLimit) }
+                                  available: $0.info.available, contextLimit: $0.info.contextLimit,
+                                  supportsTools: $0.info.supportsTools, inputKinds: $0.info.inputKinds) }
                 .enumerated()
                 .sorted { a, b in
                     let ra = billingOrder(a.element.billing), rb = billingOrder(b.element.billing)
                     return ra != rb ? ra < rb : a.offset < b.offset
                 }
                 .map(\.element)
+            let isLocal = entry.key.hasPrefix(localKeyPrefix)
             let maker: ModelMaker
-            if entry.key.hasPrefix("local|") {
+            if isLocal {
                 maker = .local
             } else if let known = entry.identity.maker {
                 maker = known
@@ -377,7 +401,9 @@ public enum ModelCatalog {
             }
             let primary = routes.first(where: \.available) ?? routes.first
             let primaryInfo = primary.flatMap { route in byProvider[route.ref.providerID]?.info }
-            let name = primaryInfo.map { displayName($0.name, maker: entry.identity.maker) } ?? entry.identity.name
+            // A model on this Mac keeps the name its runtime gives it, tag and all.
+            let name = isLocal ? entry.identity.name
+                : primaryInfo.map { displayName($0.name, maker: entry.identity.maker) } ?? entry.identity.name
             choices.append(ModelChoice(
                 id: entry.key.hasPrefix("?|") ? "\(maker.id)|" + entry.key.dropFirst(2) : entry.key,
                 name: name.isEmpty ? (primary?.ref.id ?? entry.key) : name, maker: maker, tier: entry.identity.tier,

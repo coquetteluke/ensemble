@@ -190,6 +190,84 @@ import Testing
         #expect(ModelCatalog.topFolder(for: nil, in: onlyFree)?.id == "free")
     }
 
+    // MARK: On this Mac
+
+    /// Three Ollama tags of one model, as OpenCode 2.3.0 lists them (`Fixtures/models-local.json`).
+    @Test func everyOllamaTagIsItsOwnRow() throws {
+        let wire = try Fixtures.decode(Wire.LocationEnvelope<[Wire.Model]>.self, "models-local.json").data
+        let tags = wire.map { ModelInfo(wire: $0, providerName: "Ollama") }
+        let folders = ModelCatalog.folders(Self.everything + tags, billing: Self.billing)
+        let local = try #require(folder("local", folders))
+        #expect(local.current.map(\.name) == ["Llama 3.3 70B", "qwen2.5-coder:3b-base", "qwen2.5-coder:7b", "qwen2.5-coder:7b-base"])
+        #expect(local.older.isEmpty)
+        #expect(local.current.map(\.id) == ["local|ollama/llama3.3:70b|", "local|ollama/qwen2.5-coder:3b-base|",
+                                            "local|ollama/qwen2.5-coder:7b|", "local|ollama/qwen2.5-coder:7b-base|"])
+        #expect(Set(local.current.map(\.id)).count == 4)
+        // Each row runs its own model, and says whether that model can call tools.
+        let rows = Array(local.current.dropFirst())
+        #expect(rows.map { $0.routes.map(\.ref.description) } == [["ollama/qwen2.5-coder:3b-base"], ["ollama/qwen2.5-coder:7b"],
+                                                                   ["ollama/qwen2.5-coder:7b-base"]])
+        #expect(rows.map { $0.primary?.supportsTools } == [false, true, false])
+        #expect(rows.allSatisfy { $0.primary?.inputKinds == ["text"] && $0.primary?.billing == .local && $0.contextLimit == 32768 })
+        for tag in tags {
+            let choice = try #require(ModelCatalog.choice(for: tag.ref, in: folders))
+            #expect(choice.refs == [tag.ref])
+            #expect(ModelCatalog.resolvedRef(for: tag.ref, in: folders) == tag.ref)
+            #expect(ModelCatalog.folder(for: tag.ref, in: folders)?.id == "local")
+        }
+        #expect(ModelCatalog.search("7b-base", in: folders).map(\.name) == ["qwen2.5-coder:7b-base"])
+        #expect(ModelCatalog.search("ollama qwen", in: folders).count == 3)
+    }
+
+    @Test func theSameModelInLMStudioAndOllamaIsTwoRows() throws {
+        let models = [
+            Self.info("lmstudio", "gemma-4-12b-it", "Gemma 4 12B Instruct", providerName: "LM Studio", context: 16384),
+            Self.info("ollama", "gemma-4-12b-it", "Gemma 4 12B Instruct", providerName: "Ollama", context: 8192),
+            // The same model billed to a key is a cloud model: it stays in its maker's folder.
+            Self.info("google", "gemma-4-12b-it", "Gemma 4 12B Instruct", providerName: "Google"),
+        ]
+        let folders = ModelCatalog.folders(models, billing: ["lmstudio": .local, "ollama": .local, "google": .apiKey])
+        #expect(folders.map(\.id) == ["gemini", "local"])
+        let local = try #require(folder("local", folders))
+        #expect(local.current.map(\.name) == ["Gemma 4 12B Instruct", "Gemma 4 12B Instruct"])
+        #expect(local.older.isEmpty)
+        #expect(local.current.map(\.id) == ["local|lmstudio/gemma-4-12b-it|", "local|ollama/gemma-4-12b-it|"])
+        #expect(local.current.map { $0.routes.map(\.providerName) } == [["LM Studio"], ["Ollama"]])
+        #expect(local.current.map(\.contextLimit) == [16384, 8192])
+        let inOllama = ModelRef(providerID: "ollama", id: "gemma-4-12b-it")
+        #expect(ModelCatalog.choice(for: inOllama, in: folders)?.id == "local|ollama/gemma-4-12b-it|")
+        #expect(ModelCatalog.resolvedRef(for: inOllama, in: folders) == inOllama)
+        #expect(folder("gemini", folders)?.all.map { $0.routes.map(\.ref.providerID) } == [["google"]])
+    }
+
+    @Test func aModelOnThisMacKeepsItsNameAsTheRuntimeGivesIt() throws {
+        // Words that are tags on a cloud model ("Free", "(Thinking)", a leading "Claude") stay on a local one.
+        let models = [Self.info("ollama", "claude-free:latest", "Claude Free (Thinking)"), Self.info("ollama", "default", "default")]
+        let local = try #require(ModelCatalog.folders(models, billing: ["ollama": .local]).first)
+        #expect(local.maker == .local)
+        #expect(local.current.map(\.name) == ["Claude Free (Thinking)", "default"])
+        #expect(local.current.map(\.tier) == ["ollama/claude-free:latest", "ollama/default"])
+        #expect(local.current.allSatisfy { $0.version.isEmpty })
+    }
+
+    @Test func cloudModelsWithATagAfterAColonStillMerge() throws {
+        // On a cloud provider the part after the colon is a tag of the same model: one row, two ways to run it.
+        let models = [
+            Self.info("openrouter", "deepseek/deepseek-v4.1-flash:free", "DeepSeek V4.1 Flash (free)", providerName: "OpenRouter"),
+            Self.info("deepseek", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", providerName: "DeepSeek"),
+            Self.info("openrouter", "deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", providerName: "OpenRouter"),
+        ]
+        let folders = ModelCatalog.folders(models, billing: ["openrouter": .apiKey, "deepseek": .apiKey])
+        #expect(folders.map(\.id) == ["deepseek"])
+        let choice = try #require(folders.first?.all.first)
+        #expect(folders.first?.all.count == 1)
+        #expect(choice.id == "deepseek|flash|4.1")
+        #expect(choice.name == "DeepSeek V4.1 Flash")
+        // Within one provider the id without a tag is the route.
+        #expect(choice.routes.map(\.ref.description) == ["openrouter/deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash"])
+        #expect(choice.refs.count == 3)
+    }
+
     @Test func withoutBillingClaudeAndGoogleAreSubscriptions() throws {
         let folders = ModelCatalog.folders(Self.claudeCLI + [Self.info("claude-code-api", "opus", "Opus 5.5")], billing: nil)
         let opus = try #require(folders.first?.current.first { $0.tier == "opus" })
