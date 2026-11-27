@@ -1,20 +1,30 @@
 import SwiftUI
 import EnsembleKit
 
-/// Background work that ended while Ensemble was open, for the Background list's Finished group. The engines only
-/// report what runs now; this keeps the rest (`BackgroundHistory`), in memory.
+/// Background work that ended, for the Background list's Finished group. The engines only report what runs now; this
+/// keeps the rest (`BackgroundHistory`) and saves it (`BackgroundHistoryStore`), so the group is still there after a
+/// relaunch. With sample data (`--preview`) and while rendering snapshots it stays in memory.
 @Observable @MainActor
 final class BackgroundHistoryCenter {
-    static let shared = BackgroundHistoryCenter()
-    private(set) var history = BackgroundHistory()
+    static let shared: BackgroundHistoryCenter = {
+        let sampleData = CommandLine.arguments.contains("--render-snapshots") || AppEngine.usePreview
+        return BackgroundHistoryCenter(saved: BackgroundHistoryStore(fileURL: BackgroundHistoryStore.defaultURL(isPreview: sampleData)))
+    }()
+
+    private let saved: BackgroundHistoryStore
+    var history: BackgroundHistory { saved.history }
+
+    init(saved: BackgroundHistoryStore = BackgroundHistoryStore()) {
+        self.saved = saved
+    }
 
     /// Call whenever the set of running rows changes.
     func sync(_ store: SessionStore, at date: Date = Date()) {
-        history.update(running: store.backgroundItems, at: date)
+        saved.update(running: store.backgroundItems, at: date)
     }
 
     func clearFinished() {
-        history.clearFinished()
+        saved.clearFinished()
     }
 }
 

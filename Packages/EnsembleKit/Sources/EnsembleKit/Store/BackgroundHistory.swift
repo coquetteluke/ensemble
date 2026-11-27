@@ -17,14 +17,17 @@ public struct FinishedBackgroundItem: Identifiable, Hashable, Sendable {
 }
 
 /// Remembers background work that ended while the app was open. The engines only report what runs now, so this
-/// watches that list: a row that was running and is gone has finished. Kept in memory, newest first, up to `limit`.
+/// watches that list: a row that was running and is gone has finished. Newest first, up to `limit`.
+/// `BackgroundHistoryStore` keeps the finished rows across launches.
 public struct BackgroundHistory: Equatable, Sendable {
     public private(set) var finished: [FinishedBackgroundItem] = []
     private var running: [String: BackgroundWorkItem] = [:]
     public var limit: Int
 
-    public init(limit: Int = 30) {
+    /// `finished` are rows from an earlier launch, newest first; rows past `limit` are dropped.
+    public init(limit: Int = 30, finished: [FinishedBackgroundItem] = []) {
         self.limit = limit
+        self.finished = Array(finished.prefix(limit))
     }
 
     /// Takes the rows running now. Rows seen before that are missing have finished at `date`. Schedules only wait
