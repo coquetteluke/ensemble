@@ -254,6 +254,8 @@ public struct AgentToolsEnvironment {
     /// The model `ask_agent` uses when the agent names none (`RoutedTask.secondOpinion`), or nil for one from
     /// another maker.
     public var secondOpinionModel: (Session) -> (model: ModelRef, name: String)?
+    /// A picture card was saved (its id): the app hangs the picture on its tool call's row for the phone.
+    public var imageSaved: (String) -> Void
 
     public init(session: @escaping (String) -> Session?, browser: @escaping (String) -> (any AgentBrowserSurface)?,
                 isTrusted: @escaping (String) -> Bool, knownFolders: @escaping () -> [String],
@@ -284,7 +286,8 @@ public struct AgentToolsEnvironment {
                 recordImageCost: @escaping (ImageCostRecord) -> Void = { _ in },
                 imagesPerDay: @escaping () -> Int = { ImageGenerationLimiter.defaultPerDay },
                 generatedImagesFolder: @escaping () -> URL? = { GeneratedImageFiles.appFolder() },
-                secondOpinionModel: @escaping (Session) -> (model: ModelRef, name: String)? = { _ in nil }) {
+                secondOpinionModel: @escaping (Session) -> (model: ModelRef, name: String)? = { _ in nil },
+                imageSaved: @escaping (String) -> Void = { _ in }) {
         self.session = session
         self.browser = browser
         self.isTrusted = isTrusted
@@ -313,6 +316,7 @@ public struct AgentToolsEnvironment {
         self.imagesPerDay = imagesPerDay
         self.generatedImagesFolder = generatedImagesFolder
         self.secondOpinionModel = secondOpinionModel
+        self.imageSaved = imageSaved
     }
 }
 

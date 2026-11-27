@@ -14,6 +14,13 @@ extension AgentToolsCoordinator {
     static let noImageModel = "No image model is set. Tell the user to choose one in Settings, Models, Task routing."
     static let cancelledCall = "The call was cancelled."
 
+    /// True while an image model is chosen and offered: the tool list then asks agents to use `generate_image` instead
+    /// of an image tool of their own. A chosen model that is gone counts as none, since the tool would refuse.
+    public func imageRouteIsSet() async -> Bool {
+        if case .route = environment.imageRoute() { return true }
+        return false
+    }
+
     // MARK: Cards
 
     /// A session's image cards, oldest first.
@@ -220,6 +227,7 @@ extension AgentToolsCoordinator {
                 $0.byteCount = made.data.count
                 $0.costUSD = made.costUSD
             }
+            environment.imageSaved(cardID)
             let cost = made.costUSD.map { " Cost: \(Format.usd($0))." } ?? ""
             return .text("Saved image: \(saved.url.path) (\(saved.format.name), \(GeneratedImageFiles.sizeText(made.data.count))). "
                 + "Model: \(card.modelName).\(cost) The user sees it in the conversation.")

@@ -547,18 +547,21 @@ public struct RemoteTranscript: Codable, Hashable, Sendable {
         attachments = (try? c.decodeIfPresent([String: [MessageAttachment]].self, forKey: .attachments)) ?? [:]
     }
 
-    /// What a phone gets for a transcript with attachments. The table goes out without the Mac's file paths, and a
-    /// message that is only attachments gets a few plain words as its text ("Picture", "notes.pdf"), so a phone
-    /// app from before attachments shows those words instead of an empty bubble. A newer phone draws chips and
-    /// leaves the words out (`RemoteTranscript.showsText(of:)`).
+    /// What a phone gets for a transcript with attachments. The table goes out without the Mac's file paths, for
+    /// every row of the transcript that has some: the user's messages, and the tool rows of `generate_image` calls,
+    /// whose saved picture hangs on them (`SessionStore.attachGeneratedPicture`). A phone from before tool row
+    /// pictures ignores those entries and still shows the tool row. A user message that is only attachments gets a
+    /// few plain words as its text ("Picture", "notes.pdf"), so a phone app from before attachments shows those words
+    /// instead of an empty bubble. A newer phone draws chips and leaves the words out (`RemoteTranscript.showsText(of:)`).
     public static func remoteRows(_ items: [TranscriptItem], attachments: [String: [MessageAttachment]])
         -> (items: [TranscriptItem], attachments: [String: [MessageAttachment]]) {
         guard !attachments.isEmpty else { return (items, [:]) }
         var table: [String: [MessageAttachment]] = [:]
         let mapped = items.map { item -> TranscriptItem in
-            guard case .user(let id, let text, let date) = item, let attached = attachments[id], !attached.isEmpty else { return item }
-            table[id] = attached.map(\.forRemote)
-            return text.isEmpty ? .user(id: id, text: MessageAttachments.summary(attached), date: date) : item
+            guard let attached = attachments[item.id], !attached.isEmpty else { return item }
+            table[item.id] = attached.map(\.forRemote)
+            guard case .user(let id, let text, let date) = item, text.isEmpty else { return item }
+            return .user(id: id, text: MessageAttachments.summary(attached), date: date)
         }
         return (mapped, table)
     }

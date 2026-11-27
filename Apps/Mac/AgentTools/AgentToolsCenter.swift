@@ -47,6 +47,7 @@ final class AgentToolsCenter {
         let coordinator = AgentToolsCoordinator(environment: Self.environment(store: store, center: self),
                                                 images: store.generatedImages)
         self.coordinator = coordinator
+        attachSavedPicturesWhenLoaded(store)
         store.taskRouting.onReviewTurn = { [weak self] request in
             self?.reviewTurn(request)
         }
@@ -420,8 +421,24 @@ final class AgentToolsCenter {
                       let option = SecondOpinionModels.routedDefault(route: store.route(for: .secondOpinion), models: store.models,
                                                                      current: session.model) else { return nil }
                 return (option.ref, option.name)
-            }
+            },
+            // The picture hangs on its tool call's row, so the phone shows it under that row.
+            imageSaved: { [weak store] cardID in store?.attachGeneratedPicture(cardID) }
         )
+    }
+
+    /// Pictures saved before a relaunch hang on their rows again once the sessions are listed.
+    private func attachSavedPicturesWhenLoaded(_ store: SessionStore) {
+        if store.isLoaded {
+            store.attachGeneratedPictures()
+            return
+        }
+        withObservationTracking { _ = store.isLoaded } onChange: { [weak self, weak store] in
+            Task { @MainActor in
+                guard let self, let store else { return }
+                self.attachSavedPicturesWhenLoaded(store)
+            }
+        }
     }
 
     /// The coordinator's view of a session. A subagent's root is its top-level parent; the turn is the number of user

@@ -241,13 +241,16 @@ public struct GeneratedImage: Identifiable, Equatable, Sendable, Codable {
     public let created: Date
     /// The newest transcript item when the call arrived: the card is drawn below it.
     public var anchorItemID: String?
+    /// The transcript row of the tool call that asked for the picture, once found: the saved picture hangs on it in
+    /// the session's attachments table, which is how it reaches the phone (`SessionStore.attachGeneratedPicture`).
+    public var toolItemID: String?
 
     public init(id: String = UUID().uuidString, sessionID: String, prompt: String, model: ModelRef? = nil, modelName: String = "",
                 providerName: String = "", billing: ModelBilling? = nil, aspect: String? = nil, resolution: String? = nil,
                 requestedPath: String? = nil, destination: String? = nil, path: String? = nil, format: String? = nil,
                 byteCount: Int? = nil, costUSD: Double? = nil, status: Status, allowsAlways: Bool = false,
                 alwaysNote: String? = nil, sentToProvider: Bool = false, canRetry: Bool = false,
-                needsAnotherModel: Bool = false, created: Date = Date(), anchorItemID: String? = nil) {
+                needsAnotherModel: Bool = false, created: Date = Date(), anchorItemID: String? = nil, toolItemID: String? = nil) {
         self.id = id
         self.sessionID = sessionID
         self.prompt = prompt
@@ -271,6 +274,7 @@ public struct GeneratedImage: Identifiable, Equatable, Sendable, Codable {
         self.needsAnotherModel = needsAnotherModel
         self.created = created
         self.anchorItemID = anchorItemID
+        self.toolItemID = toolItemID
     }
 
     public static let untrustedNote = "This folder is not trusted, so each image asks."

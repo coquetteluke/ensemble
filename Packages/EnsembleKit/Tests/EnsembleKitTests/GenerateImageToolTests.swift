@@ -78,15 +78,18 @@ final class ImageToolApp {
         #expect(schema["required"] == ["prompt"])
         #expect(schema["additionalProperties"] == false)
         #expect(schema["properties"]?["resolution"]?["enum"] == ["1K", "2K", "4K"])
-        // The description tells every agent to use it, because the user's chosen model makes the picture.
-        let description = try #require(tool["description"]?.stringValue)
-        #expect(description.contains("whenever the user asks for an image or a picture"))
-        #expect(description.contains("the image model the user chose"))
-        #expect(description.contains("whatever model you are"))
-        #expect(description.contains("At most 4 pictures per turn"))
+        // With an image model chosen, the description tells every agent to use it, because the user's chosen model
+        // makes the picture.
+        let routed = try #require((AgentToolsMCP.toolsList(imageRouteSet: true)["tools"]?.arrayValue ?? [])
+            .first { $0["name"]?.stringValue == "generate_image" }?["description"]?.stringValue)
+        #expect(routed.contains("whenever the user asks for an image or a picture"))
+        #expect(routed.contains("instead of an image tool of your own"))
+        #expect(routed.contains("whatever model you are"))
+        #expect(routed.contains("At most 4 pictures per turn"))
         #expect(tool["annotations"]?["readOnlyHint"] == false && tool["annotations"]?["openWorldHint"] == true)
         #expect(!AgentToolName.generateImage.readsOnly && !AgentToolName.generateImage.isBrowser)
-        #expect(AgentToolsMCP.instructions.contains("generate_image"))
+        #expect(AgentToolsMCP.instructions(imageRouteSet: true).contains("generate_image"))
+        #expect(AgentToolsMCP.instructions(imageRouteSet: false).contains("generate_image"))
         #expect(AgentToolCallError.unknownTool("x").message.contains("generate_image"))
         // OpenCode lets it through to Ensemble's own card in every mode but Plan, where the default deny holds.
         #expect(PermissionRules.ensembleToolActions.contains("ensemble_generate_image"))
