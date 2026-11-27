@@ -75,6 +75,12 @@ import Testing
         // another picture is not this one's.
         #expect(GeneratedPictureRows.row(for: fox, in: items, taken: ["t1", "t2"]) == nil)
         #expect(GeneratedPictureRows.row(for: fox, in: items, taken: ["t1"]) == nil)
+        // An engine that shows the input another way: no row names the card's prompt, so the first free image row from
+        // the anchor on is used, as before.
+        var shownOtherwise = Self.saved(id: "other", anchor: "u1")
+        shownOtherwise.prompt = "A fox, drawn in ink"
+        #expect(GeneratedPictureRows.row(for: shownOtherwise, in: items, taken: []) == "t1")
+        #expect(GeneratedPictureRows.row(for: shownOtherwise, in: items, taken: ["t1"]) == "t2")
         // agy's generic MCP call carries the prompt in its arguments, as an object or as JSON text.
         let agy: [TranscriptItem] = [
             .user(id: "u1", text: "Draw", date: Date()),

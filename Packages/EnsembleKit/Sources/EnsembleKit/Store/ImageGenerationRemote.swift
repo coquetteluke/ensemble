@@ -51,9 +51,11 @@ public enum GeneratedPictureRows {
     /// The image tool row that asked for the card's picture and no other card uses. Engines show a call's row before
     /// they make the call, so the row is at or before the card's anchor (the newest row when the call arrived), and
     /// two calls made together are both shown before either arrives: the row whose prompt is the card's is taken
-    /// first, searched from the start of the anchor's turn, else the newest row with that prompt. Rows whose prompt
-    /// cannot be read fall back to the first free image row from the anchor on, or the newest without an anchor in
-    /// `items`. Nil when there is none, for example for a call made by a subagent, whose row is in its own session.
+    /// first, searched from the start of the anchor's turn, else the newest row with that prompt. Without one, the
+    /// first free image row from the anchor on (the newest without an anchor in `items`) whose prompt cannot be read,
+    /// so a row that asked for another picture is left to its own card; any free row only when no row at all names
+    /// the card's prompt (an engine that shows the input differently). Nil when there is none, for example for a
+    /// call made by a subagent, whose row is in its own session.
     public static func row(for card: GeneratedImage, in items: [TranscriptItem], taken: Set<String>) -> String? {
         func candidate(_ item: TranscriptItem) -> ToolCallInfo? {
             guard case .tool(let tool) = item, isImageToolRow(tool), !taken.contains(tool.id) else { return nil }
@@ -67,10 +69,15 @@ public enum GeneratedPictureRows {
             if let match = items[turnStart...].lazy.compactMap(candidate).first(where: asksForThisPicture) { return match.id }
         }
         if let match = items.reversed().lazy.compactMap(candidate).first(where: asksForThisPicture) { return match.id }
-        if let anchorIndex {
-            return items[anchorIndex...].lazy.compactMap(candidate).first { prompt(of: $0) == nil }?.id
+        let promptIsShown = items.contains { item in
+            guard case .tool(let tool) = item, isImageToolRow(tool) else { return false }
+            return asksForThisPicture(tool)
         }
-        return items.reversed().lazy.compactMap(candidate).first { prompt(of: $0) == nil }?.id
+        func free(_ tool: ToolCallInfo) -> Bool { !promptIsShown || prompt(of: tool) == nil }
+        if let anchorIndex {
+            return items[anchorIndex...].lazy.compactMap(candidate).first(where: free)?.id
+        }
+        return items.reversed().lazy.compactMap(candidate).first(where: free)?.id
     }
 
     /// The prompt a `generate_image` row sent, cleaned as the tool cleans it (`AgentToolCall.parse`): the Claude and
