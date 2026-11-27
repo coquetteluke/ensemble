@@ -42,6 +42,7 @@ struct ModelsSettingsView: View {
                     .font(theme.font(size: 11.5))
                     .foregroundStyle(theme.textTertiary)
             }
+            FolderDefaultsSection(store: store)
             Section("Available models") {
                 ForEach(folders.flatMap(\.all)) { choice in
                     if let route = ModelCatalog.pickerRoute(for: choice, selected: selectedRef) {
@@ -251,7 +252,8 @@ private struct ThemeSwatchCard: View {
     }
 }
 
-/// Engine status. Fills in once the engine manager is wired in.
+/// The engine Ensemble runs on: whether the OpenCode service answers, its version and its address. Installing and
+/// updating happen on the launch screens (`EngineSetupView`, `EngineStatusView`), not here.
 struct EngineSettingsView: View {
     let store: SessionStore
     @Environment(\.theme) private var theme
@@ -269,7 +271,7 @@ struct EngineSettingsView: View {
                 LabeledContent("URL", value: store.engineURL?.absoluteString ?? "Unknown")
                 LabeledContent("Minimum version", value: EnsembleKit.minimumEngineVersion)
             } footer: {
-                Text("Ensemble runs on the OpenCode service, installed with Homebrew.")
+                Text("Ensemble runs on the OpenCode service. It installs OpenCode in ~/.opencode/bin itself and offers to update it when it opens if the version is too old.")
                     .font(theme.font(size: 11.5))
                     .foregroundStyle(theme.textTertiary)
             }
