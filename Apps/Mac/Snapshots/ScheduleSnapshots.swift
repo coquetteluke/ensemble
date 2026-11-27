@@ -12,7 +12,10 @@ enum ScheduleSnapshots {
     static func render(to directory: URL, zoom: CGFloat) -> [String] {
         let now = Calendar.current.date(bySettingHour: 14, minute: 20, second: 0, of: Date()) ?? Date()
         let store = SessionStore(engine: PreviewEngine(seed: PreviewData.seed(now: now), delayScale: 0))
-        store.seed(PreviewData.seed(now: now))
+        var seed = PreviewData.seed(now: now)
+        // The sample usage has a session on a model on this Mac: its provider is listed, as an engine lists it.
+        seed.providers.append(ProviderInfo(id: "ollama", name: "Ollama", connected: true))
+        store.seed(seed)
         store.background.timerEnabled = false
 
         let samples = ScheduleSamples.contents(now: now)
@@ -70,7 +73,7 @@ enum ScheduleSnapshots {
             }
             written += save("usage-full-\(tone)", to: directory, width: 900, zoom: zoom, scheme: scheme) {
                 UsageScreen(store: store, tracker: tracker, planLimits: UsageSamples.planLimits(now: now), initialRange: .month,
-                            showAllSessions: true)
+                            showAllSessions: true, scoreboard: UsageSamples.scoreboard(now: now))
             }
         }
         return written

@@ -1,0 +1,240 @@
+import SwiftUI
+import EnsembleKit
+
+/// A plan's limit windows as the pace check reads them.
+@MainActor
+enum PlanPaceWindows {
+    typealias Window = (name: String, utilization: Double, resetsAt: Date?)
+
+    /// The Claude plan's rows, the same ones `PlanLimitsView` draws.
+    static func claude(_ limits: ClaudePlanLimits?) -> [Window] {
+        guard let limits else { return [] }
+        return PlanLimitsView.rows(for: limits).map { ($0.name, $0.utilization, $0.resetsAt) }
+    }
+
+    /// The Google AI plan's bars for the group of the session's model (every group when the model has none), the same
+    /// ones `GooglePlanLimitsView` draws.
+    static func google(_ status: AntigravityPlanStatus?, modelID: String?) -> [Window] {
+        guard let usage = status?.usage else { return [] }
+        let groups = modelID.flatMap { usage.group(forModel: $0) }.map { [$0] } ?? usage.groups
+        return groups.flatMap(\.buckets).filter { !$0.disabled && $0.remainingFraction != nil }.map { bucket in
+            let row = GooglePlanLimitsView.row(bucket)
+            return (row.name, row.utilization, row.resetsAt)
+        }
+    }
+}
+
+extension View {
+    /// Adds the pace hint under a plan's limits: while one of them will be used up before it resets, the next lighter
+    /// model of the session's plan and a button that makes the session's next message use it.
+    func planPaceHint(store: SessionStore, session: SessionModel?, plan: SubscriptionPlan, snapshot: PlanUsageSnapshot? = nil,
+                      namesSession: Bool = false) -> some View {
+        modifier(PlanPaceHintModifier(store: store, session: session, plan: plan, snapshot: snapshot, namesSession: namesSession))
+    }
+}
+
+/// Puts `PlanPaceOffer` under the plan's limits when all of this holds: the session runs on this plan, one of the
+/// plan's limits shows the pace warning, and a lighter model of the same provider can be named (`PlanPaceAdvice`).
+/// Otherwise the limits stand alone, unchanged.
+private struct PlanPaceHintModifier: ViewModifier {
+    let store: SessionStore
+    /// The session the button acts on: the popover's session, or the selected one on the Usage screen.
+    let session: SessionModel?
+    let plan: SubscriptionPlan
+    /// Snapshots pass fixed plan data; the app reads the engines.
+    let snapshot: PlanUsageSnapshot?
+    /// On the Usage screen no session is in view, so the button says which one it changes.
+    let namesSession: Bool
+
+    @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var warns = false
+    @State private var outcome: PlanPaceAdvice.Outcome?
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .leading, spacing: theme.z(8)) {
+            content
+            if let session, PlanEngines.plan(of: session, store: store) == plan, warnsNow {
+                if let outcome {
+                    PlanPaceResult(outcome: outcome)
+                } else if let advice = store.paceAdvice(for: session) {
+                    PlanPaceOffer(advice: advice, sessionTitle: namesSession ? session.title : nil) {
+                        outcome = await store.usePaceAdvice(advice, for: session.id)
+                    }
+                }
+            }
+        }
+        .task(id: session?.id) {
+            outcome = nil
+            await watch()
+        }
+    }
+
+    private var warnsNow: Bool {
+        guard let snapshot else { return warns }
+        return PlanPaceAdvice.paceWarns(windows(claude: snapshot.claude, google: snapshot.google), now: snapshot.now)
+    }
+
+    private func windows(claude: ClaudePlanLimits?, google: AntigravityPlanStatus?) -> [PlanPaceWindows.Window] {
+        switch plan {
+        case .claude: PlanPaceWindows.claude(claude)
+        case .googleAI: PlanPaceWindows.google(google, modelID: session?.info.model?.id)
+        }
+    }
+
+    /// Reads the plan's limits while shown, as often as the bars above do. Both readings are the engines' cached ones.
+    private func watch() async {
+        guard snapshot == nil, !isSnapshot, session != nil else { return }
+        while !Task.isCancelled {
+            switch plan {
+            case .claude:
+                let limits = await PlanEngines.claude(store)?.planLimits()
+                warns = PlanPaceAdvice.paceWarns(windows(claude: limits, google: nil), now: Date())
+            case .googleAI:
+                let status = await PlanEngines.google(store)?.planStatus()
+                warns = PlanPaceAdvice.paceWarns(windows(claude: nil, google: status), now: Date())
+            }
+            try? await Task.sleep(for: .seconds(plan == .claude ? 30 : 60))
+        }
+    }
+}
+
+/// "Lighter model: Sonnet 5.5" and the button that makes the next message use it. Side by side when there is room,
+/// the button under the line in the narrow usage popover.
+struct PlanPaceOffer: View {
+    let advice: PlanPaceAdvice
+    /// The session's title when the button has to name it (the Usage screen).
+    var sessionTitle: String?
+    let onUse: () async -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+    @State private var busy = false
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: theme.z(10)) {
+                line
+                Spacer(minLength: 0)
+                button
+            }
+            VStack(alignment: .leading, spacing: theme.z(6)) {
+                line
+                button
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var line: some View {
+        Text(advice.line)
+            .font(theme.font(size: 11.5))
+            .foregroundStyle(theme.textSecondary)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private var title: String {
+        guard let sessionTitle, !sessionTitle.isEmpty else { return "Use for next message" }
+        return "Use for next message in \(Self.shortened(sessionTitle))"
+    }
+
+    /// A long session title is cut so the button stays one line.
+    static func shortened(_ title: String, limit: Int = 36) -> String {
+        title.count > limit ? String(title.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "\u{2026}" : title
+    }
+
+    private var button: some View {
+        Button {
+            guard !busy else { return }
+            busy = true
+            Task {
+                await onUse()
+                busy = false
+            }
+        } label: {
+            Text(title)
+                .font(theme.font(size: 11.5, weight: .medium))
+                .foregroundStyle(theme.textPrimary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, theme.z(9))
+                .frame(height: theme.z(24))
+                .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(hovering ? theme.elevatedHover : theme.elevated))
+                .overlay(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).strokeBorder(theme.border, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .opacity(busy ? 0.55 : 1)
+        .onHover { hovering = $0 }
+        .help("\(advice.name) uses the plan more slowly. This session's next message runs on it.")
+        .accessibilityLabel(title)
+        .accessibilityHint("\(advice.name) uses the plan more slowly.")
+    }
+}
+
+/// Every state of the pace hint for snapshots: the offer with room (the Usage screen, naming the session), the offer in
+/// the usage popover's width, and what replaces it once the button was pressed.
+struct PlanPaceHintSamples: View {
+    @Environment(\.theme) private var theme
+    private let advice = PlanPaceAdvice(model: ModelRef(providerID: "claude-code", id: "sonnet"), name: "Sonnet 5.5")
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.z(14)) {
+            sample("On the Usage screen") {
+                PlanPaceOffer(advice: advice, sessionTitle: "Build the context panel") {}
+            }
+            sample("A long session title") {
+                PlanPaceOffer(advice: advice, sessionTitle: "Rewrite the importer so that it reads every older file format too") {}
+            }
+            sample("In the usage popover") {
+                PlanPaceOffer(advice: advice) {}
+                    .frame(width: theme.z(208), alignment: .leading)
+            }
+            sample("After the button") {
+                PlanPaceResult(outcome: .nextMessageUses("Sonnet 5.5"))
+            }
+            sample("When the model could not be changed") {
+                PlanPaceResult(outcome: .failed)
+            }
+        }
+        .padding(theme.z(16))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.popover)
+    }
+
+    private func sample<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: theme.z(6)) {
+            Text(title)
+                .font(theme.font(size: 11))
+                .foregroundStyle(theme.textTertiary)
+            content()
+        }
+    }
+}
+
+/// What the button did, in place of the offer.
+struct PlanPaceResult: View {
+    let outcome: PlanPaceAdvice.Outcome
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        switch outcome {
+        case .nextMessageUses(let name):
+            HStack(spacing: theme.z(5)) {
+                Image(systemName: "checkmark")
+                    .font(theme.font(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.success)
+                Text("Next message uses \(name)")
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+        case .failed:
+            Text("Could not change the model")
+                .font(theme.font(size: 11.5))
+                .foregroundStyle(theme.danger)
+        }
+    }
+}

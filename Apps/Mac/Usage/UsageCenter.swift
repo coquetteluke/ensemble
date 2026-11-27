@@ -74,6 +74,22 @@ enum UsageSamples {
 
     static let caps: [String: Double] = ["openai": 5, "anthropic": 20]
 
+    /// A scoreboard after a few Compete rooms and Debate votes, kept in memory.
+    @MainActor
+    static func scoreboard(now: Date) -> ModelScoreboardStore {
+        let board = ModelScoreboardStore(fileURL: nil)
+        let opus = (id: "anthropic/claude-opus-5-5", name: "Claude Opus 5.5")
+        let gpt = (id: "openai/gpt-5.5", name: "GPT-5.5")
+        let gemini = (id: "antigravity/gemini-3-pro", name: "Gemini 3 Pro")
+        for winner in [opus, opus, gpt, opus, gemini] {
+            board.recordCompeteResult(winner: winner, participants: [opus, gpt, gemini], now: now)
+        }
+        board.recordVote(modelID: gpt.id, modelName: gpt.name, now: now)
+        board.recordVote(modelID: gpt.id, modelName: gpt.name, now: now)
+        board.recordVote(modelID: gemini.id, modelName: gemini.name, now: now)
+        return board
+    }
+
     /// Five-hour window at 46%, weekly at 71% (decoded, since the window type has no public initialiser).
     static func planLimits(now: Date) -> ClaudePlanLimits? {
         let fiveHour = now.addingTimeInterval(2 * 3600 + 17 * 60).timeIntervalSinceReferenceDate
