@@ -44,6 +44,8 @@ struct MainView: View {
     var snapshotReview: ReviewModel?
     /// Snapshots open a screen in the centre (New room, Add agents, Import) without the app's state behind it.
     var snapshotPage: CenterPage?
+    /// Snapshots draw the waiting-for-you strip, which they leave out otherwise.
+    var snapshotShowsAttention = false
 
     var body: some View {
         content
@@ -69,7 +71,8 @@ struct MainView: View {
                 }
                 // A side panel that fills the window covers the conversation until it is put back.
                 if !sidePaneFillsWindow {
-                    CenterColumn(store: store, window: window, rooms: rooms, remote: remote, openPage: centerPage, pages: pages)
+                    CenterColumn(store: store, window: window, rooms: rooms, remote: remote, openPage: centerPage, pages: pages,
+                                 showsAttention: !isSnapshot || snapshotShowsAttention)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(theme.background)
                         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
@@ -140,7 +143,7 @@ struct MainView: View {
         // the same cards are drawn over the panel, under the title row.
         .overlay(alignment: .top) {
             if sidePaneFillsWindow {
-                WindowNotices(store: store, window: window, rooms: rooms)
+                WindowNotices(store: store, window: window, rooms: rooms, showsAttention: !isSnapshot || snapshotShowsAttention)
                     .frame(maxWidth: theme.z(720))
                     .padding(.top, 46)
             }
@@ -505,6 +508,8 @@ struct CenterColumn: View {
     /// A screen shown in place of the page (it replaced a sheet), with its own title row.
     var openPage: CenterPage? = nil
     var pages: CenterPages? = nil
+    /// The waiting-for-you strip (snapshots leave it out unless asked).
+    var showsAttention = true
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
 
@@ -521,12 +526,10 @@ struct CenterColumn: View {
             if !pageDrawsTitleRow {
                 CenterHeader(store: store, window: window, rooms: rooms)
             }
-            if !isSnapshot {
-                AttentionStripView(store: store, window: window, rooms: rooms)
-            }
-            // Questions and what went wrong, in the window instead of in alerts: under the title row, above the page.
+            // Waiting for you, questions and what went wrong, in the window instead of in alerts: under the title row,
+            // above the page.
             if !pageDrawsTitleRow {
-                WindowNotices(store: store, window: window, rooms: rooms)
+                WindowNotices(store: store, window: window, rooms: rooms, showsAttention: showsAttention)
             }
             Group {
                 if let openPage {
@@ -540,7 +543,7 @@ struct CenterColumn: View {
                     // buttons and the traffic lights share. A card placed above the page would land in that strip,
                     // its buttons under those buttons, so here it is drawn over the page, under the row.
                     if pageDrawsTitleRow {
-                        WindowNotices(store: store, window: window, rooms: rooms)
+                        WindowNotices(store: store, window: window, rooms: rooms, showsAttention: showsAttention)
                             .frame(maxWidth: theme.z(720))
                             .padding(.top, window.route == .room && openPage == nil ? 52 : 46)
                     }
@@ -594,16 +597,22 @@ struct CenterColumn: View {
     private var showsSplit: Bool { window.route == .session && window.split.isActive }
 }
 
-/// The cards the window shows over its pages, in place of system alerts: a question about the whole window (trust a
-/// folder before an agent starts there), then what went wrong (`WindowErrorBanners`). Draws nothing when there is none.
+/// The cards the window shows over its pages, in place of system alerts: what waits for you elsewhere
+/// (`AttentionStripView`, with Allow once and Reject), a question about the whole window (trust a folder before an
+/// agent starts there), then what went wrong (`WindowErrorBanners`). Draws nothing when there is none. On a page that
+/// draws its own title row they sit under that row, so their buttons never land under the window's own buttons.
 struct WindowNotices: View {
     let store: SessionStore
     let window: WindowState
     var rooms: RoomsController?
+    var showsAttention = true
     @Environment(\.theme) private var theme
 
     var body: some View {
         VStack(spacing: 0) {
+            if showsAttention {
+                AttentionStripView(store: store, window: window, rooms: rooms)
+            }
             if let pending = store.pendingFolderTrust {
                 WindowQuestionBanner(question: Self.trustQuestion(pending, store: store, window: window), symbol: "lock.shield")
                     // A new question gets a card of its own, which takes the keyboard again.

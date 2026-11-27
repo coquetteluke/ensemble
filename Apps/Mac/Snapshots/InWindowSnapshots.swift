@@ -86,6 +86,14 @@ enum InWindowSnapshots {
             save("in-window-schedule-editor-\(tone)\(suffix)", width: 1000, height: 760, scheme: scheme) {
                 ScheduledEditorPage(store: store)
             }
+            // Waiting for you on a page that draws its own title row: the strip sits under the room's row, its Allow once
+            // and Reject clear of the window's buttons.
+            let roomWindow = sampleWindow()
+            if let first = rooms.rooms.first { roomWindow.openRoom(first.id, rooms: rooms) }
+            save("in-window-attention-room-\(tone)", width: 1440, height: 900, scheme: scheme) {
+                MainView(store: store, window: roomWindow, rooms: rooms, remoteControlOverride: true, zoomOverride: zoom,
+                         snapshotShowsAttention: true)
+            }
             // The app's own menus that replaced the last stock context menus and menus.
             save("in-window-menus-\(tone)\(suffix)", width: 1240, scheme: scheme) {
                 MenuSheet(room: rooms.rooms.first)
