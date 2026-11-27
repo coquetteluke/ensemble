@@ -269,8 +269,9 @@ final class RoutedTitleFakeEngine: RouterFakeEngine, @unchecked Sendable {
         let openCode = try await store.newSession(directory: "/tmp/titles", model: Self.mock, permissionMode: .ask)
         await store.send("Fix the login bug", to: openCode.id)
         openCode.info.title = "Fix the login bug"
+        #expect(store.routedTitleRequest(for: openCode.id) == nil, "everything but the engine would allow a title")
         try await Self.endTurn(openCode, on: text)
-        #expect(store.routedTitleRequest(for: openCode.id) == nil)
+        #expect(!store.taskRouting.titledSessionIDs.contains(openCode.id) && store.taskRouting.titleTasks[openCode.id] == nil)
         #expect(text.prompts.isEmpty && claude.title(openCode.id) == nil)
 
         // A turn that failed or was interrupted is not a first turn to title.

@@ -202,6 +202,9 @@ final class ImageToolApp {
         app.add("A", mode: .plan)
         app.add("child", mode: .bypass, parent: "A")
         #expect(await coordinator.handle(Self.call(), caller: AgentToolsCaller(sessionID: "child")).text == ImageGenerationPolicy.planRefusal)
+        // Plan comes before everything else: with no model chosen there is still no card and no word about settings.
+        app.route = .notSet
+        #expect(await coordinator.handle(Self.call(), caller: Self.caller).text == ImageGenerationPolicy.planRefusal)
         #expect(app.requests.isEmpty && coordinator.imageCards(for: "A").isEmpty)
         #expect(!FileManager.default.fileExists(atPath: app.folder + "/fox.png"))
     }

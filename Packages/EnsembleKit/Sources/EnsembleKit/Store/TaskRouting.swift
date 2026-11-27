@@ -65,6 +65,18 @@ public enum RoutedTask: String, Codable, CaseIterable, Sendable, Identifiable {
         }
     }
 
+    /// False for a task that has a place in the table but that Ensemble does not run yet. Settings shows only the
+    /// tasks in `offered`, so no row promises something that does not happen.
+    public var isImplemented: Bool {
+        switch self {
+        case .imageGeneration, .secondOpinion, .sessionTitles, .commitAndPullRequestText: true
+        case .describePictures, .reviewEachTurn: false
+        }
+    }
+
+    /// The tasks a settings table lists, in order.
+    public static var offered: [RoutedTask] { allCases.filter(\.isImplemented) }
+
     /// Which models the row offers.
     public enum ModelKind: Sendable {
         /// Models that make pictures (`EngineImageGeneration.imageModels`).

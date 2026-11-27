@@ -200,9 +200,14 @@ extension AgentToolsCoordinator {
         environment.recordImageCost(ImageCostRecord(model: model, billing: card.billing ?? .apiKey, rootSessionID: card.sessionID,
                                                     costUSD: made.costUSD ?? 0, inputTokens: made.inputTokens ?? 0,
                                                     outputTokens: made.outputTokens ?? 0))
-        switch GeneratedImageFiles.save(made.data, requested: card.requestedPath, sessionFolder: session.directory,
-                                        rootSessionID: card.sessionID, prompt: card.prompt,
-                                        supportFolder: environment.generatedImagesFolder(), now: now()) {
+        // Checking and writing up to 20 MB stays off the main actor.
+        let (bytes, requested, folder, root, prompt) = (made.data, card.requestedPath, session.directory, card.sessionID, card.prompt)
+        let (support, savedAt) = (environment.generatedImagesFolder(), now())
+        let outcome = await Task.detached(priority: .userInitiated) {
+            GeneratedImageFiles.save(bytes, requested: requested, sessionFolder: folder, rootSessionID: root, prompt: prompt,
+                                     supportFolder: support, now: savedAt)
+        }.value
+        switch outcome {
         case .failure(let problem):
             images.update(cardID) { $0.costUSD = made.costUSD }
             return fail(problem.message)
