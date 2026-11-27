@@ -21,7 +21,7 @@ struct SignInFlow: Equatable {
     var phase: Phase
 }
 
-/// Whether Google's Antigravity command line tool (`agy`) is installed. A placeholder until the ACP engine lands.
+/// Whether Google's Antigravity command line tool (`agy`) is installed, and which version.
 struct AntigravityInstall: Equatable, Sendable {
     var path: String?
     var version: String?
@@ -109,6 +109,21 @@ final class AccountsModel {
     }
 
     var hasEngine: Bool { openCode != nil || claude != nil }
+
+    /// Snapshots and previews say whether the Gemini engine runs and how many models it lists.
+    var geminiOverride: (engineRunning: Bool, modelCount: Int)?
+
+    /// The Gemini engine (Google's `agy`) is registered in this run. It is registered at launch, when `agy` is found.
+    var geminiEngineRunning: Bool {
+        if let geminiOverride { return geminiOverride.engineRunning }
+        return (store?.engine as? EngineRouter)?.registration(id: ACPAgentRegistry.antigravity.id) != nil
+    }
+
+    /// Gemini models the store lists for that engine.
+    var geminiModelCount: Int {
+        if let geminiOverride { return geminiOverride.modelCount }
+        return store?.models.filter { $0.ref.providerID == ACPAgentRegistry.antigravity.id }.count ?? 0
+    }
     var hasClaudeEngine: Bool { claude != nil || claudeState != nil }
 
     // MARK: Lists

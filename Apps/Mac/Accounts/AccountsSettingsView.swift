@@ -32,7 +32,7 @@ struct AccountsSettingsView: View {
             HStack(spacing: theme.z(10)) {
                 AccountsSectionSwitcher(selection: $section)
                 Spacer()
-                if model.loading { Spinner(size: theme.z(11)) }
+                if model.loading { Spinner(size: 11) }
                 Button("Check again") { Task { await model.load(refresh: true) } }
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(model.loading || !model.hasEngine)
@@ -63,7 +63,8 @@ struct AccountsSettingsView: View {
             VStack(alignment: .leading, spacing: theme.z(10)) {
                 AccountsSectionHeader(title: "Official apps")
                 ClaudeAccountRow(model: model)
-                AntigravityAccountRow(install: model.antigravity, loading: model.loading)
+                AntigravityAccountRow(install: model.antigravity, loading: model.loading,
+                                      engineRunning: model.geminiEngineRunning, modelCount: model.geminiModelCount)
 
                 if !model.browserSignIns.isEmpty {
                     AccountsSectionHeader(title: "Sign in through the browser")
