@@ -233,6 +233,9 @@ struct NewSessionPage: View {
         let folder = Format.folderName(directory)
         return Button {
             store.folderRules.setDefaultModel(on ? nil : ModelRef(string: modelID), for: directory)
+            // The folder's default changed under the page: a model the app chose follows it (unticking goes back to
+            // the default model), and its reason is the new one. A model picked by hand stays.
+            if !modelPickedByHand { applyDefaultModel() }
         } label: {
             HStack(spacing: theme.z(6)) {
                 Image(systemName: on ? "checkmark.square.fill" : "square")
