@@ -33,13 +33,14 @@ public final class SessionStore {
     /// Used for new sessions when nothing else is chosen. Nil means the first model that can run: once the models are
     /// loaded it is filled in at once, so "First available" in Settings never leaves new sessions without a model.
     /// The model filled in is chosen the way `chooseFallbackDefaultModel` chooses (a usable model first) and counts as
-    /// the store's own choice, so it is chosen again when its local runtime stops.
+    /// the store's own choice, so it is chosen again when its local runtime stops. Any other set is the user's choice,
+    /// even of the model the store had chosen itself, and is never replaced.
     public var defaultModel: ModelRef? {
         didSet {
+            guard !isSettingFallbackDefault else { return }
+            defaultModelIsStoreChoice = false
             guard defaultModel == nil, isLoaded else { return }
-            guard let choice = models.first(where: isUsable)?.ref ?? models.first(where: \.available)?.ref else { return }
-            fallbackDefaultModel = choice
-            defaultModel = choice
+            chooseFallbackDefaultModel()
         }
     }
     public var defaultPermissionMode: PermissionMode = .auto
@@ -80,8 +81,12 @@ public final class SessionStore {
     /// The reload of the model list that waits for a burst of engine events to end, and how long it waits.
     @ObservationIgnored var modelReloadTask: Task<Void, Never>?
     @ObservationIgnored var modelReloadDelay: Duration = .seconds(1)
-    /// The default model the store chose itself because none was set. It chooses again when that one cannot be used.
-    @ObservationIgnored var fallbackDefaultModel: ModelRef?
+    /// True while `defaultModel` is the model the store chose itself because none was set: only
+    /// `chooseFallbackDefaultModel` sets it, and any other set of `defaultModel` clears it. The store chooses again
+    /// when that model cannot be used.
+    @ObservationIgnored var defaultModelIsStoreChoice = false
+    /// True while `chooseFallbackDefaultModel` sets `defaultModel`.
+    @ObservationIgnored var isSettingFallbackDefault = false
 
     @ObservationIgnored var byID: [String: SessionModel] = [:]
     @ObservationIgnored private(set) var eventTask: Task<Void, Never>?
@@ -522,6 +527,8 @@ public final class SessionStore {
     public func refreshProviders() async {
         if let list = try? await engine.providers(), list != providers { providers = list }
         if let list = try? await engine.models(), list != models { models = list }
+        // The engine listed no model at launch (it was still starting): the first list fills in the store's choice.
+        if isLoaded, defaultModel == nil { chooseFallbackDefaultModel() }
         // A new key can bring image models with it.
         await refreshImageModels()
     }

@@ -290,6 +290,54 @@ private final class FailingModelListEngine: RouterFakeEngine, @unchecked Sendabl
         other.stopListening()
     }
 
+    @Test func pickingExactlyTheModelTheStoreHadChosenMakesItTheUsersChoice() async {
+        // The store chose qwen on Ollama itself; the user then picks that same model in Settings.
+        let (store, _) = makeStore([coder, free])
+        let probe = FakeProbe(["ollama": [ollamaRunning], "lmstudio": [.refused]])
+        let center = LocalModelsCenter.forTests(probe: probe)
+        store.watchLocalModels(center)
+        await center.refresh()
+        await store.start()
+        #expect(store.defaultModel == coder.ref)
+        store.defaultModel = coder.ref
+        // Ollama stops: the default stays where the user put it, shown with its reason.
+        probe.set("ollama", .refused)
+        await center.refresh(force: true)
+        #expect(store.localProblem(for: coder.ref) == .runtimeNotRunning(runtime: "Ollama"))
+        #expect(store.defaultModel == coder.ref)
+        store.stopListening()
+
+        // Without the user's pick the store's own choice moves on, as before.
+        let (other, _) = makeStore([coder, free])
+        let otherProbe = FakeProbe(["ollama": [ollamaRunning], "lmstudio": [.refused]])
+        let otherCenter = LocalModelsCenter.forTests(probe: otherProbe)
+        other.watchLocalModels(otherCenter)
+        await otherCenter.refresh()
+        await other.start()
+        #expect(other.defaultModel == coder.ref)
+        otherProbe.set("ollama", .refused)
+        await otherCenter.refresh(force: true)
+        #expect(other.defaultModel == free.ref)
+        other.stopListening()
+    }
+
+    @Test func modelsThatArriveAfterTheLoadFillInTheDefault() async {
+        // The engine listed nothing at launch (it was still starting), so no default could be chosen.
+        let (store, engine) = makeStore([])
+        await store.start()
+        defer { store.stopListening() }
+        #expect(store.defaultModel == nil)
+        // Its list comes later, with a base model that cannot call tools first.
+        engine.setModels([coderBase, coder, free])
+        await store.refreshProviders()
+        #expect(store.defaultModel == coder.ref)
+        // That default is the store's own choice: it moves on when Ollama turns out not to answer.
+        let center = LocalModelsCenter.forTests(probe: FakeProbe(["ollama": [.refused], "lmstudio": [.refused]]))
+        store.watchLocalModels(center)
+        await center.refresh()
+        #expect(store.defaultModel == free.ref)
+    }
+
     @Test func withNothingUsableTheFirstSignedInModelIsStillTheDefault() async {
         let (store, _) = makeStore([coderBase, gemma])
         let center = LocalModelsCenter.forTests(probe: FakeProbe(["ollama": [.refused], "lmstudio": [.refused]]))

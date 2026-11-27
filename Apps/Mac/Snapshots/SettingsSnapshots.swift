@@ -19,6 +19,13 @@ enum SettingsSnapshots {
         // The app always has a remote controller once the engine runs. Without one the Remote row is hidden and its
         // page is a title over nothing, which is what these snapshots showed until 2026-11-27.
         let remote = RemoteControlController.snapshot(relayStatus: .connected)
+        // Local models shows the sample servers (Ollama running, LM Studio stopped) and their models in the engine's
+        // list, on a fixed 16 GB, as the local-models- snapshots do. Its own store, so the other pages stay as they were.
+        var localSeed = PreviewData.seed()
+        localSeed.models += LocalModelSamples.engineModels
+        let localStore = SessionStore(engine: PreviewEngine(seed: localSeed))
+        localStore.seed(localSeed)
+        localStore.watchLocalModels(LocalModelSamples.center())
 
         for section in SettingsSection.allCases {
             for scheme in [ColorScheme.dark, .light] {
@@ -26,7 +33,10 @@ enum SettingsSnapshots {
                 defaults.set(section.rawValue, forKey: CustomizationsFocus.tabKey)
                 let customizations = CustomizationsModel(fixed: CustomizationsSnapshots.sample(trusted: true), section: .rules,
                                                          home: CustomizationsSnapshots.home)
-                let page = SettingsPage(store: store, remote: remote, onClose: {}, customizationsModel: customizations)
+                let isLocal = section == .localModels
+                let page = SettingsPage(store: isLocal ? localStore : store, remote: remote, onClose: {},
+                                        customizationsModel: customizations,
+                                        localModelsMemory: isLocal ? LocalModelsSnapshots.sixteenGB : nil)
                     .defaultAppStorage(defaults)
                 let url = directory.appendingPathComponent("settings-page-\(section.rawValue)-\(tone)\(suffix).png")
                 if let path = capture(page, size: CGSize(width: 1100, height: 760), zoom: zoom, scheme: scheme, to: url) {

@@ -55,18 +55,17 @@ extension SessionStore {
     /// the first one whose provider is signed in is taken, as before.
     func chooseFallbackDefaultModel() {
         let choice = models.first(where: isUsable)?.ref ?? models.first(where: \.available)?.ref
-        fallbackDefaultModel = choice
+        isSettingFallbackDefault = true
         defaultModel = choice
+        isSettingFallbackDefault = false
+        defaultModelIsStoreChoice = choice != nil
     }
 
     /// A local runtime started, stopped or changed its models. A default model the store chose itself is chosen
-    /// again when it can no longer be used; a default the user chose is never touched.
+    /// again when it can no longer be used; a default the user chose is never touched, even when it is the model the
+    /// store had chosen.
     func localRuntimesDidChange() {
-        guard let fallback = fallbackDefaultModel else { return }
-        guard defaultModel == fallback else {
-            fallbackDefaultModel = nil
-            return
-        }
-        if localProblem(for: fallback) != nil { chooseFallbackDefaultModel() }
+        guard defaultModelIsStoreChoice, let current = defaultModel else { return }
+        if localProblem(for: current) != nil { chooseFallbackDefaultModel() }
     }
 }

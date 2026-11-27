@@ -198,7 +198,8 @@ struct EngineEventDecoder {
 
         case "session.execution.failed":
             guard let e = payload(ExecutionFailed.self) else { break }
-            return [.event(.executionEnded(sessionID: e.sessionID, outcome: "failed", error: e.error?.message ?? "Failed")),
+            return [.event(.executionEnded(sessionID: e.sessionID, outcome: "failed",
+                                           error: e.error.map { EngineErrorText.shown($0.message) } ?? "Failed")),
                     .event(.activity(sessionID: e.sessionID, .failed))]
 
         case "session.execution.interrupted":

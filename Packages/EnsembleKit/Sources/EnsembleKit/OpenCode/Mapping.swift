@@ -226,13 +226,17 @@ enum TranscriptMapper {
         case "compaction":
             switch message.status {
             case "running": return [.notice(id: message.id, text: "Compacting conversation")]
-            case "failed": return [.error(id: message.id, message: "Compaction failed: \(message.error?.message ?? "unknown error")")]
+            case "failed":
+                let reason = message.error?.message ?? "unknown error"
+                // A context too small for the engine's instructions says so on its own, without the engine's prefix.
+                let text = EngineErrorText.isRewritten(reason) ? EngineErrorText.shown(reason) : "Compaction failed: \(reason)"
+                return [.error(id: message.id, message: text)]
             default: return [.notice(id: message.id, text: "Conversation compacted")]
             }
 
         case "idle":
             switch message.outcome {
-            case "failed": return [.error(id: message.id, message: message.error?.message ?? "The agent stopped with an error")]
+            case "failed": return [.error(id: message.id, message: message.error.map { EngineErrorText.shown($0.message) } ?? "The agent stopped with an error")]
             case "interrupted": return [.notice(id: message.id, text: "Interrupted")]
             default: return []
             }
@@ -274,7 +278,7 @@ enum TranscriptMapper {
             }
         }
         if let error = message.error, error.type != "aborted" {
-            items.append(.error(id: TranscriptIDs.error(messageID: message.id), message: error.message))
+            items.append(.error(id: TranscriptIDs.error(messageID: message.id), message: EngineErrorText.shown(error.message)))
         }
         return items
     }
