@@ -253,6 +253,27 @@ enum Wire {
         let settings: JSONValue?
     }
 
+    /// `Model.Capabilities`: whether the model calls tools, and what it reads and writes ("text", "image", ...).
+    struct ModelCapabilities: Decodable, Hashable {
+        let tools: Bool?
+        let input: [String]?
+        let output: [String]?
+    }
+
+    /// `Model.Cost`: US dollars per million tokens. A row with a `tier` is the price above that many context tokens;
+    /// the row without one is the base price.
+    struct ModelCost: Decodable, Hashable {
+        struct Tier: Decodable, Hashable {
+            let type: String?
+            let size: Int?
+        }
+
+        let tier: Tier?
+        let input: Double?
+        let output: Double?
+    }
+
+    /// `Model.Info`. Its `settings`, `headers` and `body` are deliberately not decoded: `settings` can hold a key.
     struct Model: Decodable, Hashable {
         let id: String
         let modelID: String?
@@ -264,6 +285,8 @@ enum Wire {
         let status: String?
         let enabled: Bool?
         let limit: ModelLimit?
+        let capabilities: ModelCapabilities?
+        let cost: [ModelCost]?
     }
 
     struct Provider: Decodable, Hashable {

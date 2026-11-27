@@ -389,9 +389,14 @@ extension ConnectorInfo {
 extension ModelInfo {
     init(wire: Wire.Model, providerName: String?) {
         let variants = (wire.variants ?? []).map(\.id).filter { $0 != "default" }
+        // The base price is the row without a context tier. An empty list (local models) leaves the price unknown.
+        let price = wire.cost?.first { $0.tier == nil } ?? wire.cost?.first
         self.init(ref: ModelRef(providerID: wire.providerID, id: wire.id), name: wire.name,
                   providerName: providerName ?? wire.providerID, contextLimit: wire.limit?.context,
-                  variants: variants, available: wire.enabled ?? true)
+                  variants: variants, available: wire.enabled ?? true,
+                  supportsTools: wire.capabilities?.tools, inputKinds: wire.capabilities?.input,
+                  outputKinds: wire.capabilities?.output, inputCostPerMillion: price?.input,
+                  outputCostPerMillion: price?.output, status: wire.status)
     }
 }
 

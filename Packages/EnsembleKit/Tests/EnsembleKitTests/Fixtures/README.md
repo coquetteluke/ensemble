@@ -12,5 +12,8 @@ Real responses from the OpenCode 2.3.0 background service, captured on 2026-11-1
 - `diff.json`: `GET /api/session/{id}/diff?from=&to=&context=3`
 - `models.json`, `model-default.json`, `integrations.json`, `integration-accounts.json`, `mcp.json`, `schedules.json`, `info.json`,
   `locations.json`, `active.json`
+- `models-local.json`: `GET /api/model` narrowed to the `ollama` provider, captured on 2026-11-27 from a Mac running
+  Ollama 0.40.17 with three tags of one model. Only `qwen2.5-coder:7b` has `capabilities.tools` true; the two base
+  tags are completion models. The folder was replaced with `/Users/me`.
 - `events.sse`: the raw `GET /api/event` stream for the same runs (heartbeats included), plus the permission ask and
   reply from the Ask mode session and `filesystem.changed` / `mcp.status.changed` events

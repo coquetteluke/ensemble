@@ -1232,9 +1232,13 @@ actor ACPEngineCore {
     func models() async -> [ModelInfo] {
         guard let catalog = await currentCatalog() else { return [] }
         let signedIn = auth?.state.signedIn != false
+        // The agent runs its own tools with every model. Pictures are sent inline only when it says it takes them
+        // (`promptCapabilities.image`, as in `send`); while it has not answered yet, what it reads stays unknown.
+        let inputKinds = info(.normal).map { $0.promptImage ? ["text", "image"] : ["text"] }
         return catalog.models.map { choice in
             ModelInfo(ref: ModelRef(providerID: definition.id, id: choice.value), name: choice.name, providerName: definition.providerName,
-                      contextLimit: contextSizes[choice.value], variants: catalog.efforts, available: signedIn)
+                      contextLimit: contextSizes[choice.value], variants: catalog.efforts, available: signedIn,
+                      supportsTools: true, inputKinds: inputKinds)
         }
     }
 

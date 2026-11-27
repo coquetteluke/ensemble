@@ -1075,8 +1075,10 @@ actor ClaudeEngineCore {
                 let resolved = info?.models.first(where: { $0.value == entry.id })?.resolvedModel ?? entry.id
                 let limit = ClaudeModels.contextLimit(for: entry.id, observed: contextWindows)
                     ?? ClaudeModels.contextLimit(for: resolved, observed: contextWindows)
+                // Every Claude model runs the CLI's tools, and pictures go to all of them inline (`ClaudeCLI.contentBlocks`).
                 return ModelInfo(ref: ModelRef(providerID: provider, id: entry.id), name: entry.name, providerName: providerName,
-                                 contextLimit: limit, variants: entry.levels, available: available)
+                                 contextLimit: limit, variants: entry.levels, available: available,
+                                 supportsTools: true, inputKinds: ["text", "image"])
             }
         }
         var result = infos(provider: ClaudeModels.subscriptionProviderID, providerName: ClaudeModels.subscriptionProviderName,

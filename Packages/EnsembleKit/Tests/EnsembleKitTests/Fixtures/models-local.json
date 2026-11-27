@@ -1,0 +1,106 @@
+{
+  "location": {
+    "directory": "/Users/me"
+  },
+  "data": [
+    {
+      "id": "qwen2.5-coder:3b-base",
+      "modelID": "qwen2.5-coder:3b-base",
+      "providerID": "ollama",
+      "family": "qwen2",
+      "name": "qwen2.5-coder:3b-base",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "apiKey": "",
+        "baseURL": "http://127.0.0.1:11434/v1",
+        "provider": "ollama"
+      },
+      "capabilities": {
+        "tools": false,
+        "input": [
+          "text"
+        ],
+        "output": [
+          "text"
+        ]
+      },
+      "variants": [],
+      "time": {
+        "released": 0
+      },
+      "cost": [],
+      "status": "active",
+      "enabled": true,
+      "limit": {
+        "context": 32768,
+        "output": 32000
+      }
+    },
+    {
+      "id": "qwen2.5-coder:7b",
+      "modelID": "qwen2.5-coder:7b",
+      "providerID": "ollama",
+      "family": "qwen2",
+      "name": "qwen2.5-coder:7b",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "apiKey": "",
+        "baseURL": "http://127.0.0.1:11434/v1",
+        "provider": "ollama"
+      },
+      "capabilities": {
+        "tools": true,
+        "input": [
+          "text"
+        ],
+        "output": [
+          "text"
+        ]
+      },
+      "variants": [],
+      "time": {
+        "released": 0
+      },
+      "cost": [],
+      "status": "active",
+      "enabled": true,
+      "limit": {
+        "context": 32768,
+        "output": 32000
+      }
+    },
+    {
+      "id": "qwen2.5-coder:7b-base",
+      "modelID": "qwen2.5-coder:7b-base",
+      "providerID": "ollama",
+      "family": "qwen2",
+      "name": "qwen2.5-coder:7b-base",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "apiKey": "",
+        "baseURL": "http://127.0.0.1:11434/v1",
+        "provider": "ollama"
+      },
+      "capabilities": {
+        "tools": false,
+        "input": [
+          "text"
+        ],
+        "output": [
+          "text"
+        ]
+      },
+      "variants": [],
+      "time": {
+        "released": 0
+      },
+      "cost": [],
+      "status": "active",
+      "enabled": true,
+      "limit": {
+        "context": 32768,
+        "output": 32000
+      }
+    }
+  ]
+}

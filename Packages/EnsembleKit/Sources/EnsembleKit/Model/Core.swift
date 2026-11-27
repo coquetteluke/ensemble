@@ -196,16 +196,37 @@ public struct ModelInfo: Codable, Hashable, Sendable, Identifiable {
     public var variants: [String]
     /// False when the provider has no key yet.
     public var available: Bool
+    /// Whether the model can call tools, which every agent turn needs. Nil means unknown: the engine did not say.
+    public var supportsTools: Bool?
+    /// What the model can read, in the engine's words: "text", "image", "audio", "video", "pdf". Nil means unknown.
+    public var inputKinds: [String]?
+    /// What the model can write: "text", "image". Nil means unknown.
+    public var outputKinds: [String]?
+    /// US dollars per million input tokens at the base price, 0 for a free model. Nil means unknown: the engine
+    /// lists no price (models on this Mac, and models billed to a subscription).
+    public var inputCostPerMillion: Double?
+    /// US dollars per million output tokens at the base price. Nil means unknown, as for `inputCostPerMillion`.
+    public var outputCostPerMillion: Double?
+    /// How finished the engine says the model is: "alpha", "beta", "deprecated" or "active". Nil means unknown.
+    public var status: String?
 
     public var id: String { ref.description }
 
-    public init(ref: ModelRef, name: String, providerName: String, contextLimit: Int? = nil, variants: [String] = [], available: Bool = true) {
+    public init(ref: ModelRef, name: String, providerName: String, contextLimit: Int? = nil, variants: [String] = [], available: Bool = true,
+                supportsTools: Bool? = nil, inputKinds: [String]? = nil, outputKinds: [String]? = nil,
+                inputCostPerMillion: Double? = nil, outputCostPerMillion: Double? = nil, status: String? = nil) {
         self.ref = ref
         self.name = name
         self.providerName = providerName
         self.contextLimit = contextLimit
         self.variants = variants
         self.available = available
+        self.supportsTools = supportsTools
+        self.inputKinds = inputKinds
+        self.outputKinds = outputKinds
+        self.inputCostPerMillion = inputCostPerMillion
+        self.outputCostPerMillion = outputCostPerMillion
+        self.status = status
     }
 }
 

@@ -137,6 +137,82 @@ import Testing
         #expect(defaultModel?.providerID == "opencode")
     }
 
+    @Test func modelFactsComeFromCapabilitiesPriceAndStatus() throws {
+        let wire = try Fixtures.decode(Wire.LocationEnvelope<[Wire.Model]>.self, "models.json").data
+        let models = wire.map { ModelInfo(wire: $0, providerName: nil) }
+        // A vision model: it reads pictures and writes text.
+        let vision = try #require(models.first { $0.ref.id == "hy4-flash-free" })
+        #expect(vision.supportsTools == true)
+        #expect(vision.inputKinds == ["text", "image"])
+        #expect(vision.outputKinds == ["text"])
+        #expect(vision.status == "active")
+        // A free model has a price, and it is 0.
+        #expect(vision.inputCostPerMillion == 0)
+        #expect(vision.outputCostPerMillion == 0)
+        let textOnly = try #require(models.first { $0.ref.id == "big-pickle" })
+        #expect(textOnly.inputKinds == ["text"])
+        // An empty price list is an unknown price, not a free model.
+        let mock = try #require(models.first { $0.ref.providerID == "mock" })
+        #expect(mock.supportsTools == true)
+        #expect(mock.inputCostPerMillion == nil)
+        #expect(mock.outputCostPerMillion == nil)
+    }
+
+    /// `GET /api/model` on a Mac running Ollama 0.40.17 with three tags of one model (captured 2026-11-27).
+    @Test func ollamaTagsKeepTheirOwnToolFlags() throws {
+        let wire = try Fixtures.decode(Wire.LocationEnvelope<[Wire.Model]>.self, "models-local.json").data
+        let models = wire.map { ModelInfo(wire: $0, providerName: "Ollama") }
+        #expect(models.map(\.id) == ["ollama/qwen2.5-coder:3b-base", "ollama/qwen2.5-coder:7b", "ollama/qwen2.5-coder:7b-base"])
+        // Only the plain 7b tag can call tools; the two base tags are completion models.
+        #expect(models.map(\.supportsTools) == [false, true, false])
+        #expect(models.allSatisfy { $0.inputKinds == ["text"] && $0.outputKinds == ["text"] })
+        #expect(models.allSatisfy { $0.inputCostPerMillion == nil && $0.outputCostPerMillion == nil })
+        #expect(models.allSatisfy { $0.contextLimit == 32768 && $0.status == "active" && $0.available })
+        // The model's settings (its address, and a key for other providers) are never decoded.
+        #expect(!String(describing: wire).contains("11434"))
+    }
+
+    @Test func modelsWithoutTheFactsStillDecodeAndLeaveThemUnknown() throws {
+        // An engine answer without capabilities, price or status.
+        let bare = try JSONDecoder().decode(Wire.Model.self, from: Data(#"{"id":"m","providerID":"p","name":"M"}"#.utf8))
+        let fromWire = ModelInfo(wire: bare, providerName: nil)
+        // A `ModelInfo` encoded before the fields existed.
+        let saved = #"{"ref":{"providerID":"p","id":"m"},"name":"M","providerName":"p","variants":[],"available":true}"#
+        let fromSaved = try JSONDecoder().decode(ModelInfo.self, from: Data(saved.utf8))
+        for model in [fromWire, fromSaved, ModelInfo(ref: ModelRef(providerID: "p", id: "m"), name: "M", providerName: "p")] {
+            #expect(model.supportsTools == nil)
+            #expect(model.inputKinds == nil)
+            #expect(model.outputKinds == nil)
+            #expect(model.inputCostPerMillion == nil)
+            #expect(model.outputCostPerMillion == nil)
+            #expect(model.status == nil)
+            #expect(model.available)
+        }
+        #expect(fromWire == fromSaved)
+
+        // With the facts set, a value survives encoding and decoding.
+        let full = ModelInfo(ref: ModelRef(providerID: "ollama", id: "llava:13b"), name: "llava:13b", providerName: "Ollama",
+                             contextLimit: 4096, supportsTools: false, inputKinds: ["text", "image"], outputKinds: ["text"],
+                             inputCostPerMillion: 0, outputCostPerMillion: 0, status: "beta")
+        #expect(try JSONDecoder().decode(ModelInfo.self, from: JSONEncoder().encode(full)) == full)
+        #expect(full != fromSaved)
+    }
+
+    @Test func theBasePriceIsTheRowWithoutAContextTier() throws {
+        // `Model.Cost` rows as the schema gives them: the price above 200,000 tokens of context, then the base price.
+        let json = """
+        {"id":"m","providerID":"p","name":"M","status":"deprecated","capabilities":{"tools":true,"input":["text","pdf"],"output":["text","image"]},
+         "cost":[{"tier":{"type":"context","size":200000},"input":6,"output":22.5,"cache":{"read":0.6,"write":7.5}},
+                 {"input":3,"output":15,"cache":{"read":0.3,"write":3.75}}]}
+        """
+        let model = ModelInfo(wire: try JSONDecoder().decode(Wire.Model.self, from: Data(json.utf8)), providerName: nil)
+        #expect(model.inputCostPerMillion == 3)
+        #expect(model.outputCostPerMillion == 15)
+        #expect(model.outputKinds == ["text", "image"])
+        #expect(model.inputKinds == ["text", "pdf"])
+        #expect(model.status == "deprecated")
+    }
+
     @Test func mapsIntegrationsToProviders() throws {
         let wire = try Fixtures.decode(Wire.LocationEnvelope<[Wire.Integration]>.self, "integrations.json").data
         let providers = ProviderList.providers(from: wire)

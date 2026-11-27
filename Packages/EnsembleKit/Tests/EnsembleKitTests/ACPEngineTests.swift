@@ -420,6 +420,8 @@ struct ACPEngineTests {
         #expect(models.map(\.ref.description) == ["fake/fake-fast", "fake/fake-smart"])
         #expect(models.first?.variants == ["low", "medium", "high"])
         #expect(models.first?.providerName == "Fake provider")
+        // The agent runs tools with every model, and it said it takes pictures (`promptCapabilities.image`).
+        #expect(models.allSatisfy { $0.supportsTools == true && $0.inputKinds == ["text", "image"] })
         #expect(try await engine.modelOptions(for: ModelRef(providerID: "fake", id: "fake-smart")).effortLevels == [.low, .medium, .high])
         #expect(try await engine.providers() == [ProviderInfo(id: "fake", name: "Fake provider", connected: true)])
         let probeCommands = try await engine.commands(directory: nil)

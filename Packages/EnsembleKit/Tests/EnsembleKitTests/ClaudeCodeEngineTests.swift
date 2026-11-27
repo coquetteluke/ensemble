@@ -488,6 +488,10 @@ struct ClaudeCodeEngineOfflineTests {
         let providers = try await engine.providers()
         #expect(providers.map(\.id) == ["claude-code", "claude-code-api"])
         #expect(providers.allSatisfy { !$0.connected })
+        // Every Claude model calls tools and reads pictures; the engine sends pictures to all of them inline.
+        let models = try await engine.models()
+        #expect(!models.isEmpty)
+        #expect(models.allSatisfy { $0.supportsTools == true && $0.inputKinds == ["text", "image"] && $0.outputKinds == nil })
         await #expect(throws: ClaudeCodeError.self) { try await engine.runCommand("x", name: "clear", arguments: "") }
         await #expect(throws: ClaudeCodeError.self) { try await engine.runCommand("x", name: "two words", arguments: "") }
     }
