@@ -3,7 +3,8 @@ import EnsembleKit
 
 /// For a button that draws its own filled shape (the round send button, the jump-to-newest circle, a tinted pill):
 /// the whole label changes shade a little under the pointer and dims while pressed, the way `PrimaryButtonStyle`
-/// treats its own fill. A disabled button does not react.
+/// treats its own fill. A disabled button does not react and is dimmed, the way the plain style these buttons had
+/// before dims a disabled label, so an empty send button does not read as ready to press.
 struct FilledHoverButtonStyle: ButtonStyle {
     /// What the label is filled with, which decides the direction of the change.
     enum Fill {
@@ -27,6 +28,9 @@ struct FilledHoverButtonStyle: ButtonStyle {
         @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
 
+        /// What the plain button style draws a disabled label at.
+        private static let disabledOpacity = 0.5
+
         private var shift: Double {
             guard isEnabled, hovering, !configuration.isPressed else { return 0 }
             switch fill {
@@ -38,7 +42,7 @@ struct FilledHoverButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .brightness(shift)
-                .opacity(configuration.isPressed && isEnabled ? 0.8 : 1)
+                .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : Self.disabledOpacity)
                 .onHover { hovering = $0 }
                 .animation(.easeOut(duration: 0.12), value: hovering)
         }
