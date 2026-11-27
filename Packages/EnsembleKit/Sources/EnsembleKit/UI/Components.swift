@@ -442,29 +442,50 @@ public struct FlowRow: Layout {
         self.lineSpacing = lineSpacing ?? spacing
     }
 
-    private struct Line {
-        var items: [(index: Int, size: CGSize)] = []
+    struct Line: Equatable {
+        var items: [Item] = []
         var width: CGFloat = 0
         var height: CGFloat = 0
     }
 
+    struct Item: Equatable {
+        var index: Int
+        var size: CGSize
+    }
+
     private func lines(width: CGFloat?, subviews: Subviews) -> [Line] {
+        let limit = width ?? .infinity
+        let sizes = subviews.map { subview in
+            let size = subview.sizeThatFits(.unspecified)
+            return size.width > limit ? subview.sizeThatFits(ProposedViewSize(width: limit, height: nil)) : size
+        }
+        return Self.lines(sizes: sizes, width: width, spacing: spacing)
+    }
+
+    /// Children of `sizes` left to right, a new line whenever the next one would pass `width` (nil: no limit).
+    static func lines(sizes: [CGSize], width: CGFloat?, spacing: CGFloat) -> [Line] {
         let limit = width ?? .infinity
         var lines: [Line] = []
         var line = Line()
-        for index in subviews.indices {
-            var size = subviews[index].sizeThatFits(.unspecified)
-            if size.width > limit { size = subviews[index].sizeThatFits(ProposedViewSize(width: limit, height: nil)) }
+        for (index, size) in sizes.enumerated() {
             if !line.items.isEmpty, line.width + spacing + size.width > limit {
                 lines.append(line)
                 line = Line()
             }
             line.width += (line.items.isEmpty ? 0 : spacing) + size.width
             line.height = max(line.height, size.height)
-            line.items.append((index, size))
+            line.items.append(Item(index: index, size: size))
         }
         if !line.items.isEmpty { lines.append(line) }
         return lines
+    }
+
+    /// The width to break lines at when placing. The parent hands back the width this row asked for, but rounded to
+    /// the screen's pixels, which can be a fraction narrower (at 80% zoom every label width is fractional); breaking at
+    /// that width would push the last child onto a line the row never measured, outside its frame. So the lines are
+    /// broken as they were measured for `proposed`, unless the parent really gave less room than they need.
+    static func placementWidth(bounds: CGFloat, proposed: CGFloat?, measured: CGFloat) -> CGFloat? {
+        bounds + 1 >= measured ? proposed : bounds
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -474,8 +495,11 @@ public struct FlowRow: Layout {
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let measured = lines(width: proposal.width, subviews: subviews)
+        let width = Self.placementWidth(bounds: bounds.width, proposed: proposal.width,
+                                        measured: measured.map(\.width).max() ?? 0)
         var y = bounds.minY
-        for line in lines(width: bounds.width, subviews: subviews) {
+        for line in width == proposal.width ? measured : lines(width: width, subviews: subviews) {
             var x = bounds.minX
             for item in line.items {
                 subviews[item.index].place(at: CGPoint(x: x, y: y + (line.height - item.size.height) / 2), anchor: .topLeading,
@@ -484,6 +508,23 @@ public struct FlowRow: Layout {
             }
             y += line.height + lineSpacing
         }
+    }
+}
+
+/// Offers its one child exactly `height` to fit in, whatever its parent offers, and takes the size the child picks.
+/// A `ViewThatFits(in: .vertical)` inside then chooses by `height` alone: a parent that is short of room (a stack
+/// squeezed by its neighbours, a large or small zoom) cannot push it on to a later choice it does not need.
+struct HeightBudget: Layout {
+    var height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        return child.sizeThatFits(ProposedViewSize(width: proposal.width, height: height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: height))
     }
 }
 

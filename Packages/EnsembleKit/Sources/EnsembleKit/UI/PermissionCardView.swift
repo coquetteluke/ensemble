@@ -43,12 +43,14 @@ public struct PermissionCardView: View {
                     .foregroundStyle(theme.textTertiary)
             }
 
-            // The whole command is always readable: long ones scroll instead of being cut off.
-            ViewThatFits(in: .vertical) {
-                titleText
-                ScrollView(.vertical) { titleText }
+            // The whole command is always readable: long ones scroll instead of being cut off. Whether it scrolls
+            // depends on its own height only, never on how much room the transcript around it has left.
+            HeightBudget(height: theme.z(240)) {
+                ViewThatFits(in: .vertical) {
+                    titleText
+                    ScrollView(.vertical) { titleText }
+                }
             }
-            .frame(maxHeight: theme.z(240))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, theme.z(10))
             .padding(.vertical, theme.z(8))
