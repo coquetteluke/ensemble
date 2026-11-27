@@ -540,9 +540,29 @@ private func checkSidePane() {
     window.toggleContextPanel()
     let shortcutShowsContext = window.contextPanelVisible && window.paneTabs.contains(.review)
     window.toggleContextPanel()
+
+    // Three tabs in a window of their own: the newest comes in front, closing a tab behind it leaves the front one,
+    // closing the front one brings its left neighbour forward with what it showed.
+    let tabsWindow = WindowState()
+    tabsWindow.showContextPanel = true
+    let tabsSearch = SearchCenter()
+    tabsSearch.window = tabsWindow
+    tabsSearch.openFile(link)
+    tabsWindow.openSidePane(.review)
+    tabsWindow.openSidePane(.terminal)
+    let newestInFront = tabsWindow.sidePane == .terminal && tabsWindow.paneTabs.tabs == [.file, .review, .terminal]
+        && tabsWindow.paneTabs.active == .terminal && tabsSearch.filePreview == nil
+    tabsWindow.closePaneTab(.review)
+    let closingBehindKeepsFront = tabsWindow.sidePane == .terminal && tabsWindow.paneTabs.tabs == [.file, .terminal]
+        && tabsWindow.paneTabs.active == .terminal
+    tabsWindow.closeSidePane()
+    let neighbourComesForward = tabsWindow.sidePane == .file(path: "/tmp/a.swift", line: 3) && tabsWindow.paneTabs.tabs == [.file]
+        && tabsWindow.paneTabs.active == .file && tabsSearch.filePreview == link && tabsWindow.showContextPanel
     print("Side pane check: file opens \(fileOpens), changes come in front and the file stays a tab \(reviewInFront), "
           + "closing the changes brings the file back \(fileComesBack), closing the last tab brings the context panel back \(contextBack), "
-          + "closed pane stays closed \(staysClosed), Option-Command-I shows the context panel and keeps the tabs \(shortcutShowsContext)")
+          + "closed pane stays closed \(staysClosed), Option-Command-I shows the context panel and keeps the tabs \(shortcutShowsContext), "
+          + "a third tab comes in front \(newestInFront), closing a tab behind keeps the front one \(closingBehindKeepsFront), "
+          + "closing the front tab brings its neighbour forward \(neighbourComesForward)")
 }
 
 /// Types into the real composer text view and presses Return, then checks the message reached the session.
