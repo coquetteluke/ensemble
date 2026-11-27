@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 import EnsembleKit
 
 /// Right-hand context panel: Environment, Context, Background (while the session has running work), Outputs, Connectors.
@@ -21,6 +22,8 @@ struct ContextPanelView: View {
     @State private var showAllConnectors = false
     @State private var expandedGroups: Set<String> = []
     @State private var diffFile: FileChange?
+    /// The generated picture open in Quick Look.
+    @State private var picturePreview: URL?
 
     static let hostName: String = {
         let name = ProcessInfo.processInfo.hostName
@@ -299,14 +302,17 @@ struct ContextPanelView: View {
     private var outputsSection: some View {
         let files = session?.changedFiles ?? []
         let shown = showAllOutputs ? files : Array(files.prefix(5))
+        // Pictures agents made with `generate_image` belong to the top-level session, newest first.
+        let pictures = session.map { store.generatedImages.savedImages(for: store.primarySessionID(for: $0.id)) } ?? []
+        let shownPictures = showAllOutputs ? pictures : Array(pictures.prefix(5))
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: theme.z(8)) {
                 Text("Outputs")
                     .foregroundStyle(theme.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: theme.z(8))
-                if !files.isEmpty {
-                    Text("\(files.count) \(files.count == 1 ? "file" : "files")")
+                if !files.isEmpty || !pictures.isEmpty {
+                    Text(Self.outputCount(files: files.count, pictures: pictures.count))
                         .foregroundStyle(theme.textSecondary)
                         .monospacedDigit()
                         .lineLimit(1)
@@ -316,11 +322,18 @@ struct ContextPanelView: View {
             .font(theme.font(size: 13))
             .frame(height: theme.z(30))
 
-            if files.isEmpty {
+            if files.isEmpty && pictures.isEmpty {
                 Text("No files changed yet")
                     .font(theme.font(size: 13))
                     .foregroundStyle(theme.textTertiary)
                     .frame(height: theme.z(31))
+            }
+            ForEach(shownPictures) { picture in
+                if let path = picture.path {
+                    OutputPictureRow(path: path, prompt: picture.prompt, modelName: picture.modelName) {
+                        picturePreview = URL(fileURLWithPath: path)
+                    }
+                }
             }
             ForEach(shown) { file in
                 OutputFileRow(file: file, baseDirectory: session?.directory ?? "") {
@@ -331,12 +344,22 @@ struct ContextPanelView: View {
                         .ensembleTheme()
                 }
             }
-            if files.count > 5 {
-                showAllButton(showAllOutputs ? "Show fewer" : "Show all \(files.count)") { showAllOutputs.toggle() }
+            if files.count > 5 || pictures.count > 5 {
+                let total = files.count + pictures.count
+                showAllButton(showAllOutputs ? "Show fewer" : "Show all \(total)") { showAllOutputs.toggle() }
             }
         }
         .padding(.top, theme.z(8))
         .padding(.bottom, theme.z(8))
+        .quickLookPreview($picturePreview, in: pictures.compactMap { $0.path.map { URL(fileURLWithPath: $0) } })
+    }
+
+    /// "3 files", "2 pictures", "3 files, 2 pictures".
+    static func outputCount(files: Int, pictures: Int) -> String {
+        var parts: [String] = []
+        if files > 0 { parts.append("\(files) \(files == 1 ? "file" : "files")") }
+        if pictures > 0 { parts.append("\(pictures) \(pictures == 1 ? "picture" : "pictures")") }
+        return parts.joined(separator: ", ")
     }
 
     /// "Show all 12" and "Show fewer" under a list cut short: text with the panel's hover fill behind it.
@@ -560,6 +583,77 @@ private struct OutputFileRow: View {
         .padding(.horizontal, theme.z(-6))
         .onHover { hovering = $0 }
         .help("\(Format.relativePath(file.path, base: baseDirectory)), +\(file.additions) -\(file.deletions)")
+    }
+}
+
+/// A picture an agent made, in Outputs: a small thumbnail in the icon column and the file name. Click opens Quick Look.
+private struct OutputPictureRow: View {
+    let path: String
+    let prompt: String
+    let modelName: String
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                PictureThumbnailSquare(path: path)
+                Color.clear.frame(width: theme.z(11), height: 1)
+                Text((path as NSString).lastPathComponent)
+                    .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: theme.z(8))
+            }
+            .font(theme.font(size: 13))
+            .frame(height: theme.z(31))
+            .padding(.horizontal, theme.z(6))
+            .background(
+                RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                    .fill(hovering ? theme.hover : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, theme.z(-6))
+        .onHover { hovering = $0 }
+        .help("\(Format.abbreviatedPath(path))\nMade by \(modelName): \(prompt)")
+        .accessibilityLabel("Picture \((path as NSString).lastPathComponent), open in Quick Look")
+    }
+}
+
+/// A picture cut to a small square with rounded corners, or a photo symbol while it loads or when it cannot be read.
+private struct PictureThumbnailSquare: View {
+    let path: String
+    @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var loaded: CGImage?
+
+    var body: some View {
+        let side = Int((theme.z(18) * 2).rounded(.up))
+        let image = loaded ?? PictureThumbnails.cached(path, shortSide: side)
+            ?? (isSnapshot ? PictureThumbnails.load(path, shortSide: side) : nil)
+        Group {
+            if let image {
+                Image(decorative: image, scale: 2)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: "photo")
+                    .font(theme.font(size: 11))
+                    .foregroundStyle(theme.textSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        // The square is set here, before the clip: a wide picture fills it and is cut, never drawn past it.
+        .frame(width: theme.z(18), height: theme.z(18))
+        .clipShape(RoundedRectangle(cornerRadius: theme.z(4), style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: theme.z(4), style: .continuous).strokeBorder(theme.border, lineWidth: 1))
+        .task(id: path) {
+            guard loaded == nil, !isSnapshot else { return }
+            loaded = await PictureThumbnails.loadInBackground(path, shortSide: side)
+        }
     }
 }
 

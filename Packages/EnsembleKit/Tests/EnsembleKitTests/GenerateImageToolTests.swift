@@ -21,6 +21,8 @@ final class ImageToolApp {
     var latestItem: String? = "item-9"
     var secondOpinion: (model: ModelRef, name: String)?
     var asked: [AskAgentRequest] = []
+    /// Cards the coordinator reported as saved (`AgentToolsEnvironment.imageSaved`).
+    var savedCards: [String] = []
     let root: URL
     let folder: String
     let support: URL
@@ -65,7 +67,8 @@ final class ImageToolApp {
             recordImageCost: { [unowned self] in costs.append($0) },
             imagesPerDay: { [unowned self] in perDay },
             generatedImagesFolder: { [unowned self] in support },
-            secondOpinionModel: { [unowned self] _ in secondOpinion }), images: images)
+            secondOpinionModel: { [unowned self] _ in secondOpinion },
+            imageSaved: { [unowned self] in savedCards.append($0) }), images: images)
     }
 }
 
@@ -78,15 +81,18 @@ final class ImageToolApp {
         #expect(schema["required"] == ["prompt"])
         #expect(schema["additionalProperties"] == false)
         #expect(schema["properties"]?["resolution"]?["enum"] == ["1K", "2K", "4K"])
-        // The description tells every agent to use it, because the user's chosen model makes the picture.
-        let description = try #require(tool["description"]?.stringValue)
-        #expect(description.contains("whenever the user asks for an image or a picture"))
-        #expect(description.contains("the image model the user chose"))
-        #expect(description.contains("whatever model you are"))
-        #expect(description.contains("At most 4 pictures per turn"))
+        // With an image model chosen, the description tells every agent to use it, because the user's chosen model
+        // makes the picture.
+        let routed = try #require((AgentToolsMCP.toolsList(imageRouteSet: true)["tools"]?.arrayValue ?? [])
+            .first { $0["name"]?.stringValue == "generate_image" }?["description"]?.stringValue)
+        #expect(routed.contains("whenever the user asks for an image or a picture"))
+        #expect(routed.contains("instead of an image tool of your own"))
+        #expect(routed.contains("whatever model you are"))
+        #expect(routed.contains("At most 4 pictures per turn"))
         #expect(tool["annotations"]?["readOnlyHint"] == false && tool["annotations"]?["openWorldHint"] == true)
         #expect(!AgentToolName.generateImage.readsOnly && !AgentToolName.generateImage.isBrowser)
-        #expect(AgentToolsMCP.instructions.contains("generate_image"))
+        #expect(AgentToolsMCP.instructions(imageRouteSet: true).contains("generate_image"))
+        #expect(AgentToolsMCP.instructions(imageRouteSet: false).contains("generate_image"))
         #expect(AgentToolCallError.unknownTool("x").message.contains("generate_image"))
         // OpenCode lets it through to Ensemble's own card in every mode but Plan, where the default deny holds.
         #expect(PermissionRules.ensembleToolActions.contains("ensemble_generate_image"))
@@ -385,6 +391,29 @@ final class ImageToolApp {
         #expect(coordinator.imageCards(for: "A").isEmpty && app.requests.isEmpty)
         let hidden = await coordinator.handle(Self.call(path: ".env"), caller: Self.caller)
         #expect(hidden.text.contains("hidden files or folders"))
+    }
+
+    /// A card that had no model checked nothing else. Choosing a model for it must not pay for a picture that cannot
+    /// be saved where the agent asked: the path is checked first, as for a new call.
+    @Test func choosingAModelForACardChecksItsPathBeforeAnythingIsSent() async throws {
+        let app = try ImageToolApp()
+        defer { app.cleanUp() }
+        app.add("A", mode: .bypass)
+        app.route = .notSet
+        let coordinator = app.coordinator()
+        _ = await coordinator.handle(Self.call(path: "../outside.png"), caller: Self.caller)
+        let card = try #require(coordinator.imageCards(for: "A").first)
+        #expect(card.status == .needsModel)
+
+        app.route = .route(ImageRoute(model: ImageToolApp.mock, name: "Mock Image 1", providerName: "Mock images", billing: .apiKey))
+        await coordinator.retryImage(card.id)
+        #expect(app.requests.isEmpty && app.costs.isEmpty)
+        #expect(coordinator.imageCards(for: "A").first?.status == .failed(GeneratedImagePathProblem.outside("../outside.png").message))
+        #expect(coordinator.imageCards(for: "A").first?.sentToProvider == false)
+
+        // A good path still makes the picture on the same card.
+        _ = await coordinator.handle(Self.call("An owl", path: "owl.png"), caller: Self.caller)
+        #expect(app.requests.count == 1)
     }
 
     @Test func failuresSayWhatToDoAndTryAgainRunsTheSameRequest() async throws {

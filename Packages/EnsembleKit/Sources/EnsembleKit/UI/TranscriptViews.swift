@@ -29,6 +29,26 @@ public struct TranscriptActions: Sendable {
     public var retrySecondOpinion: @MainActor @Sendable (SecondOpinion) -> Void
     public var dismissSecondOpinion: @MainActor @Sendable (SecondOpinion) -> Void
     public var dismissAgentExchange: @MainActor @Sendable (AgentExchange) -> Void
+    /// The model one click on Second opinion asks (Settings, Models, Task routing). Nil keeps the menu.
+    public var secondOpinionDefault: SecondOpinionModelOption?
+    /// Pictures agents in this session asked for with `generate_image`, oldest first (`GeneratedImageCardView`).
+    public var generatedImages: [GeneratedImage]
+    /// The image models a card without a model can choose from.
+    public var imageModels: [ImageModel]
+    /// The user's answer to a card that asks: Allow once, Always for this session, Reject.
+    public var answerImage: @MainActor @Sendable (_ cardID: String, ImageApprovalAnswer) -> Void
+    /// Try again: the same request once more.
+    public var retryImage: @MainActor @Sendable (_ cardID: String) -> Void
+    /// Takes the card away. A saved picture's file stays.
+    public var dismissImage: @MainActor @Sendable (_ cardID: String) -> Void
+    /// Sets the image model for every session and makes the card's picture with it.
+    public var chooseImageModel: @MainActor @Sendable (_ cardID: String, ModelRef) -> Void
+    /// Opens Settings on the task routing table.
+    public var openImageSettings: @MainActor @Sendable () -> Void
+    /// Shows a file in Finder.
+    public var revealFile: @MainActor @Sendable (_ path: String) -> Void
+    /// Copies a picture.
+    public var copyPicture: @MainActor @Sendable (_ path: String) -> Void
 
     public init(openSession: @escaping @MainActor @Sendable (String) -> Void = { _ in },
                 replyPermission: @escaping @MainActor @Sendable (PermissionRequest, PermissionDecision) -> Void = { _, _ in },
@@ -46,7 +66,17 @@ public struct TranscriptActions: Sendable {
                 requestSecondOpinion: @escaping @MainActor @Sendable (_ itemID: String, _ replyText: String, _ model: ModelRef) -> Void = { _, _, _ in },
                 retrySecondOpinion: @escaping @MainActor @Sendable (SecondOpinion) -> Void = { _ in },
                 dismissSecondOpinion: @escaping @MainActor @Sendable (SecondOpinion) -> Void = { _ in },
-                dismissAgentExchange: @escaping @MainActor @Sendable (AgentExchange) -> Void = { _ in }) {
+                dismissAgentExchange: @escaping @MainActor @Sendable (AgentExchange) -> Void = { _ in },
+                secondOpinionDefault: SecondOpinionModelOption? = nil,
+                generatedImages: [GeneratedImage] = [],
+                imageModels: [ImageModel] = [],
+                answerImage: @escaping @MainActor @Sendable (_ cardID: String, ImageApprovalAnswer) -> Void = { _, _ in },
+                retryImage: @escaping @MainActor @Sendable (_ cardID: String) -> Void = { _ in },
+                dismissImage: @escaping @MainActor @Sendable (_ cardID: String) -> Void = { _ in },
+                chooseImageModel: @escaping @MainActor @Sendable (_ cardID: String, ModelRef) -> Void = { _, _ in },
+                openImageSettings: @escaping @MainActor @Sendable () -> Void = {},
+                revealFile: @escaping @MainActor @Sendable (_ path: String) -> Void = { _ in },
+                copyPicture: @escaping @MainActor @Sendable (_ path: String) -> Void = { _ in }) {
         self.openSession = openSession
         self.replyPermission = replyPermission
         self.fork = fork
@@ -64,6 +94,16 @@ public struct TranscriptActions: Sendable {
         self.retrySecondOpinion = retrySecondOpinion
         self.dismissSecondOpinion = dismissSecondOpinion
         self.dismissAgentExchange = dismissAgentExchange
+        self.secondOpinionDefault = secondOpinionDefault
+        self.generatedImages = generatedImages
+        self.imageModels = imageModels
+        self.answerImage = answerImage
+        self.retryImage = retryImage
+        self.dismissImage = dismissImage
+        self.chooseImageModel = chooseImageModel
+        self.openImageSettings = openImageSettings
+        self.revealFile = revealFile
+        self.copyPicture = copyPicture
     }
 
     public static let none = TranscriptActions()
@@ -231,6 +271,7 @@ public struct TranscriptList: View {
 
     private func rows(_ blocks: [TranscriptBlock]) -> some View {
         let partitioned = partitionExchanges(blocks)
+        let pictures = TranscriptCardPlacement.place(actions.generatedImages, in: blocks) { $0.anchorItemID }
         let modelLabels = switchedModelLabels()
         let latestReply = latestReplyID()
         let retryError = retryableErrorID()
@@ -259,6 +300,9 @@ public struct TranscriptList: View {
                     ForEach(attached) { exchange in
                         exchangeCard(exchange)
                     }
+                    ForEach(pictures.anchored[block.id] ?? []) { image in
+                        GeneratedImageCardView(image: image)
+                    }
                 }
                 .background {
                     let isActiveFind = findHighlight?.activeItemID.map { block.contains(itemID: $0) } ?? false
@@ -285,10 +329,13 @@ public struct TranscriptList: View {
                 .padding(.top, index == 0 ? 0 : spacing(before: block, after: previous))
             }
 
-            if !partitioned.trailing.isEmpty {
+            if !partitioned.trailing.isEmpty || !pictures.trailing.isEmpty {
                 VStack(alignment: .leading, spacing: theme.z(10)) {
                     ForEach(partitioned.trailing) { exchange in
                         exchangeCard(exchange)
+                    }
+                    ForEach(pictures.trailing) { image in
+                        GeneratedImageCardView(image: image)
                     }
                 }
                 .padding(.top, blocks.isEmpty ? 0 : theme.z(12))
@@ -362,17 +409,7 @@ public struct TranscriptList: View {
         guard !actions.agentExchanges.isEmpty, let sessionID = actions.currentSessionID else {
             return ([:], [])
         }
-        var anchored: [String: [AgentExchange]] = [:]
-        var trailing: [AgentExchange] = []
-        for exchange in actions.agentExchanges {
-            if let itemID = exchange.anchors[sessionID],
-               let block = blocks.first(where: { $0.contains(itemID: itemID) }) {
-                anchored[block.id, default: []].append(exchange)
-            } else {
-                trailing.append(exchange)
-            }
-        }
-        return (anchored, trailing)
+        return TranscriptCardPlacement.place(actions.agentExchanges, in: blocks) { $0.anchors[sessionID] }
     }
 
     private func exchangeCard(_ exchange: AgentExchange) -> some View {
@@ -452,6 +489,24 @@ extension TranscriptBlock {
         case .single(let item): item.id == itemID
         case .activity(_, let items): items.contains { $0.id == itemID }
         }
+    }
+}
+
+/// Where cards that are not transcript items go (exchange cards, picture cards): under the row holding the item that was
+/// newest when the card began, or after the last row when that item is not shown (not loaded yet, or gone).
+enum TranscriptCardPlacement {
+    static func place<Card>(_ cards: [Card], in blocks: [TranscriptBlock], anchor: (Card) -> String?)
+        -> (anchored: [String: [Card]], trailing: [Card]) {
+        var anchored: [String: [Card]] = [:]
+        var trailing: [Card] = []
+        for card in cards {
+            if let itemID = anchor(card), let block = blocks.first(where: { $0.contains(itemID: itemID) }) {
+                anchored[block.id, default: []].append(card)
+            } else {
+                trailing.append(card)
+            }
+        }
+        return (anchored, trailing)
     }
 }
 
@@ -733,6 +788,7 @@ public struct AgentTextRow: View {
     @Environment(\.transcriptActions) private var actions
     @State private var hovering = false
     @State private var secondOpinionHovered = false
+    @State private var otherModelsHovered = false
     @State private var copied = false
     @State private var showModelPicker = false
 
@@ -834,11 +890,51 @@ public struct AgentTextRow: View {
         .opacity(actionBarOpacity)
         .allowsHitTesting(hovering || showModelPicker || copied || isLatestReply)
         .animation(.easeOut(duration: 0.15), value: actionBarOpacity)
+        // The bar shows under replies while the agent is still working: Escape closes the model list and leaves the
+        // agent alone.
+        .escapeClosesPopover($showModelPicker)
     }
 
     @ViewBuilder
     private var secondOpinionTrigger: some View {
-        if actions.secondOpinionModels.count == 1, let sole = actions.secondOpinionModels.first {
+        if let routed = actions.secondOpinionDefault {
+            // The model chosen in Settings, Models, Task routing: one click asks it. The chevron still offers the others.
+            HStack(spacing: theme.z(2)) {
+                Button {
+                    actions.requestSecondOpinion(itemID, text, routed.ref)
+                } label: {
+                    secondOpinionLabel(title: "Second opinion (\(routed.name))")
+                }
+                .buttonStyle(.plain)
+                .onHover { secondOpinionHovered = $0 }
+                .help("Ask \(routed.name) for a second opinion")
+                if actions.secondOpinionModels.count > 1 {
+                    Button {
+                        showModelPicker.toggle()
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(theme.font(size: 9, weight: .semibold))
+                            .foregroundStyle(otherModelsHovered || showModelPicker ? theme.textPrimary : theme.textSecondary)
+                            .frame(width: theme.z(20), height: theme.z(22))
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                                    .fill(theme.hover.opacity(otherModelsHovered || showModelPicker ? 1 : (hovering ? 0.5 : 0.35)))
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { otherModelsHovered = $0 }
+                    .help("Ask another model for a second opinion")
+                    .accessibilityLabel("Ask another model for a second opinion")
+                    .popover(isPresented: $showModelPicker, arrowEdge: .bottom) {
+                        SecondOpinionModelPicker(options: actions.secondOpinionModels) { option in
+                            showModelPicker = false
+                            actions.requestSecondOpinion(itemID, text, option.ref)
+                        }
+                    }
+                }
+            }
+        } else if actions.secondOpinionModels.count == 1, let sole = actions.secondOpinionModels.first {
             Button {
                 actions.requestSecondOpinion(itemID, text, sole.ref)
             } label: {

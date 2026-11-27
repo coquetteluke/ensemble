@@ -43,6 +43,13 @@ public protocol AgentToolsHost: AnyObject, Sendable {
     func rootSession(of sessionID: String) async -> String?
     /// Every call, refused ones included, for the session's transcript.
     func record(_ entry: AgentToolsLogEntry) async
+    /// True while the user has an image model chosen for `generate_image`. Read when an engine connects and lists the
+    /// tools, so a session started after the choice is told to use Ensemble's tool for pictures.
+    func imageRouteIsSet() async -> Bool
+}
+
+public extension AgentToolsHost {
+    func imageRouteIsSet() async -> Bool { false }
 }
 
 /// Ensemble's MCP server for agents: one Unix socket for the whole app, reached through the `ensemble-agent-tools`
@@ -428,18 +435,26 @@ public final class AgentToolsServer: AgentToolsAttaching, Sendable {
         }
         switch method {
         case "initialize":
-            return AgentToolsMCP.result(id: id, AgentToolsMCP.initializeResult(requested: message["params"]?["protocolVersion"]?.stringValue))
+            let routed = await imageRouteIsSet()
+            return AgentToolsMCP.result(id: id, AgentToolsMCP.initializeResult(requested: message["params"]?["protocolVersion"]?.stringValue,
+                                                                              imageRouteSet: routed))
         case "ping":
             return AgentToolsMCP.result(id: id, [:])
         case "tools/list":
             connection.listedTools = true
-            return AgentToolsMCP.result(id: id, AgentToolsMCP.toolsList)
+            return AgentToolsMCP.result(id: id, AgentToolsMCP.toolsList(imageRouteSet: await imageRouteIsSet()))
         case "tools/call":
             return await callTool(id: id, params: message["params"], target: connection.target, siteGrants: connection.siteGrants)
         default:
             return AgentToolsMCP.error(id: id, code: -32601,
                                        message: "Ensemble's agent tools answer only initialize, ping, tools/list and tools/call.")
         }
+    }
+
+    /// Whether the host has an image model chosen; false while no host is attached.
+    private func imageRouteIsSet() async -> Bool {
+        guard let host = state.withLock({ $0.host }) else { return false }
+        return await host.imageRouteIsSet()
     }
 
     func callTool(id: JSONValue, params: JSONValue?, target: AgentToolsTarget?, siteGrants: Bool = false) async -> JSONValue {

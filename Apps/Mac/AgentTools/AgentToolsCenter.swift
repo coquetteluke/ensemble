@@ -43,8 +43,14 @@ final class AgentToolsCenter {
     func start(store: SessionStore) {
         guard coordinator == nil else { return }
         self.store = store
-        let coordinator = AgentToolsCoordinator(environment: Self.environment(store: store, center: self))
+        // The picture cards live in the store, which saves them, so they come back after a relaunch.
+        let coordinator = AgentToolsCoordinator(environment: Self.environment(store: store, center: self),
+                                                images: store.generatedImages)
         self.coordinator = coordinator
+        attachSavedPicturesWhenLoaded(store)
+        store.taskRouting.onReviewTurn = { [weak self] request in
+            self?.reviewTurn(request)
+        }
         RoomEngine.appWideUserTurnObserver = { [weak self] roomID, memberSessionIDs in
             self?.noteUserTurn(in: roomID.uuidString)
             for sid in memberSessionIDs {
@@ -76,6 +82,24 @@ final class AgentToolsCenter {
         self.coordinator = coordinator
     }
 
+    /// Takes a picture card away; a waiting one is rejected first. The picture's file stays, and it leaves the phone too.
+    func dismissImage(_ cardID: String) {
+        store?.detachGeneratedPicture(cardID)
+        if let coordinator {
+            coordinator.dismissImage(cardID)
+        } else {
+            store?.generatedImages.remove(cardID)
+        }
+    }
+
+    /// "Choose a model" on a picture card: the model becomes the image model for every session, then the card's
+    /// picture is made with it.
+    func chooseImageModel(_ ref: ModelRef, for cardID: String) {
+        store?.taskRouting.setRoute(.model(ref), for: .imageGeneration)
+        guard let coordinator else { return }
+        Task { await coordinator.retryImage(cardID) }
+    }
+
     /// Sessions that were archived or deleted: their keys stop working and their cards go.
     func close(sessions: [String]) {
         var closed = Set(sessions)
@@ -92,6 +116,10 @@ final class AgentToolsCenter {
             coordinator?.forget(id)
             server.revoke(.session(id))
             secondOpinions.remove(sessionID: id)
+            // A deleted session's picture cards go too (an archived one can come back with them). The files stay.
+            if let store, store.isLoaded, store.session(id) == nil {
+                store.generatedImages.removeAll(sessionID: id)
+            }
         }
     }
 
@@ -141,6 +169,23 @@ final class AgentToolsCenter {
         runSecondOpinion(entry, directory: session.directory, fallbackChanges: session.changedFiles)
     }
 
+    /// Task routing's "Review each turn": the routed model's notes on a turn that changed files, under its reply, run
+    /// like a second opinion. Room agents have reviews of their own and are left out.
+    func reviewTurn(_ request: TurnReviewRequest) {
+        guard let store, rooms?.roomSessionIDs.contains(request.sessionID) != true else { return }
+        let option = SecondOpinionModels.options(from: store.models, current: nil).first { $0.ref.isSameModel(as: request.model) }
+        let entry = secondOpinions.begin(
+            sessionID: request.sessionID,
+            itemID: request.itemID,
+            replyText: request.replyText,
+            model: request.model,
+            modelName: option?.name ?? request.modelName,
+            makerName: option?.makerName ?? request.model.providerID,
+            kind: .turnReview
+        )
+        runSecondOpinion(entry, directory: request.directory, fallbackChanges: request.changedFiles)
+    }
+
     func retrySecondOpinion(_ opinion: SecondOpinion, in session: SessionModel) {
         guard let refreshed = secondOpinions.prepareRetry(id: opinion.id, sessionID: opinion.sessionID, itemID: opinion.itemID) else {
             return
@@ -160,7 +205,10 @@ final class AgentToolsCenter {
                 id: opinion.id,
                 sessionID: opinion.sessionID,
                 itemID: opinion.itemID,
-                error: "At most \(Self.maxConcurrentSecondOpinions) second opinions can run at once. Wait for one to finish or dismiss it."
+                // Reviews of a turn share the limit and start on their own, so theirs says what was not done.
+                error: opinion.kind == .turnReview
+                    ? "No review: at most \(Self.maxConcurrentSecondOpinions) second opinions and reviews run at once. Try again once one has finished."
+                    : "At most \(Self.maxConcurrentSecondOpinions) second opinions can run at once. Wait for one to finish or dismiss it."
             )
             return
         }
@@ -185,8 +233,9 @@ final class AgentToolsCenter {
             }
             // A second opinion is a turn on its model's provider like any other, so the provider's daily cap holds.
             if let refusal = store.spendingCapRefusal(model: opinion.model) {
+                let lead = opinion.kind == .turnReview ? "No review: " : "No second opinion: "
                 self.secondOpinions.markFailed(id: opinion.id, sessionID: opinion.sessionID, itemID: opinion.itemID,
-                                               error: "No second opinion: " + refusal.message)
+                                               error: lead + refusal.message)
                 return
             }
 
@@ -197,11 +246,9 @@ final class AgentToolsCenter {
             )
             guard !Task.isCancelled else { return }
 
-            let prompt = SecondOpinionPromptBuilder.build(
-                replyText: opinion.replyText,
-                diffSummary: diff,
-                directory: directory
-            )
+            let prompt = opinion.kind == .turnReview
+                ? TurnReview.prompt(replyText: opinion.replyText, diffSummary: diff, directory: directory)
+                : SecondOpinionPromptBuilder.build(replyText: opinion.replyText, diffSummary: diff, directory: directory)
             let outcome = await OneShotPromptRunner.run(
                 api: store.engine,
                 directory: directory,
@@ -360,8 +407,42 @@ final class AgentToolsCenter {
                     return Array(state.sessions.values)
                 }
                 return []
-            }
+            },
+            // `generate_image`: the model chosen in Settings, Models, Task routing, the call through the engine, the
+            // provider's spending cap, the cost in Usage and the daily limit.
+            imageRoute: { [weak store] in store?.imageRoute ?? .notSet },
+            generateImage: { [weak store] request in
+                guard let store else { return .failure(.cancelled) }
+                return await store.generateImage(request)
+            },
+            spendingRefusal: { [weak store] model in store?.helperSpendingRefusal(model) },
+            recordImageCost: { [weak store] record in store?.recordImageCost(record) },
+            imagesPerDay: { [weak store] in store?.taskRouting.imagesPerDay ?? ImageGenerationLimiter.defaultPerDay },
+            generatedImagesFolder: { GeneratedImageFiles.appFolder() },
+            // `ask_agent` without a model asks the second opinion model, when one is chosen and it is not the session's own.
+            secondOpinionModel: { [weak store] session in
+                guard let store,
+                      let option = SecondOpinionModels.routedDefault(route: store.route(for: .secondOpinion), models: store.models,
+                                                                     current: session.model) else { return nil }
+                return (option.ref, option.name)
+            },
+            // The picture hangs on its tool call's row, so the phone shows it under that row.
+            imageSaved: { [weak store] cardID in store?.attachGeneratedPicture(cardID) }
         )
+    }
+
+    /// Pictures saved before a relaunch hang on their rows again once the sessions are listed.
+    private func attachSavedPicturesWhenLoaded(_ store: SessionStore) {
+        if store.isLoaded {
+            store.attachGeneratedPictures()
+            return
+        }
+        withObservationTracking { _ = store.isLoaded } onChange: { [weak self, weak store] in
+            Task { @MainActor in
+                guard let self, let store else { return }
+                self.attachSavedPicturesWhenLoaded(store)
+            }
+        }
     }
 
     /// The coordinator's view of a session. A subagent's root is its top-level parent; the turn is the number of user

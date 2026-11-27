@@ -12,6 +12,27 @@ enum ACPFormatting {
         return String(text.prefix(limit)) + "\n..."
     }
 
+    /// Card titles for agy's own coordination tools, whose titles are only "Run invoke_subagent" and "Run schedule"
+    /// (fixture `agy-image-subagent.jsonl`): which subagent started, and when a timer fires and why. Nil for any other
+    /// tool, or when the arguments are not the recorded ones.
+    static func agentToolTitle(name: String?, rawInput: JSONValue?) -> String? {
+        func text(_ key: String) -> String? {
+            guard let value = rawInput?[key]?.acpText?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            return String(value.prefix(80))
+        }
+        switch name {
+        case "invoke_subagent":
+            guard let role = text("Role") ?? text("TypeName") else { return nil }
+            return "Subagent: \(role)"
+        case "schedule":
+            guard let seconds = rawInput?["DurationSeconds"]?.doubleValue, seconds > 0 else { return nil }
+            let when = seconds < 120 ? "\(Int(seconds)) s" : "\(Int((seconds / 60).rounded())) min"
+            return text("Prompt").map { "Timer, \(when): \($0)" } ?? "Timer, \(when)"
+        default:
+            return nil
+        }
+    }
+
     /// Paths inside the project are shown relative to it (agents report `/private/tmp/...` for `/tmp/...`).
     static func displayPath(_ path: String, directory: String?) -> String {
         guard let directory, !directory.isEmpty else { return path }
@@ -235,6 +256,7 @@ struct ACPToolState: Equatable, Sendable {
         default:
             break
         }
+        if let named = ACPFormatting.agentToolTitle(name: name, rawInput: rawInput) { return named }
         return title.isEmpty ? (name ?? kind) : title
     }
 

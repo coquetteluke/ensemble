@@ -138,7 +138,35 @@ struct ConversationView: View {
         updated.agentExchanges = AgentToolsCenter.shared.coordinator?.exchanges(for: session.id) ?? []
         updated.secondOpinions = AgentToolsCenter.shared.secondOpinions.opinions(for: session.id)
         updated.secondOpinionModels = SecondOpinionModels.options(from: store.models, current: session.info.model)
+        updated.secondOpinionDefault = SecondOpinionModels.routedDefault(route: store.route(for: .secondOpinion), models: store.models,
+                                                                         current: session.info.model)
         updated.canShowSecondOpinion = !isSnapshot
+        // Pictures this session's agents asked for (`generate_image`), and what their cards can do.
+        updated.generatedImages = store.generatedImages.images(for: session.id)
+        updated.imageModels = store.taskRouting.imageModels ?? []
+        updated.answerImage = { cardID, answer in
+            AgentToolsCenter.shared.coordinator?.answerImage(cardID, answer)
+        }
+        updated.retryImage = { cardID in
+            guard let coordinator = AgentToolsCenter.shared.coordinator else { return }
+            Task { await coordinator.retryImage(cardID) }
+        }
+        updated.dismissImage = { cardID in
+            AgentToolsCenter.shared.dismissImage(cardID)
+        }
+        updated.chooseImageModel = { cardID, ref in
+            AgentToolsCenter.shared.chooseImageModel(ref, for: cardID)
+        }
+        updated.openImageSettings = {
+            UserDefaults.standard.set(SettingsSection.models.rawValue, forKey: CustomizationsFocus.tabKey)
+            window.openSettings()
+        }
+        updated.revealFile = { path in
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+        updated.copyPicture = { path in
+            PictureClipboard.copy(path)
+        }
         updated.openSession = { targetID in
             if let roomID = UUID(uuidString: targetID),
                let rooms,
