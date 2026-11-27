@@ -129,7 +129,7 @@ struct GoalBarContent: View {
                     .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(theme.danger.opacity(0.1)))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FilledHoverButtonStyle())
                 .help("Stop the goal. The current turn finishes; nothing more starts.")
                 .fixedSize()
             } else {
@@ -140,7 +140,7 @@ struct GoalBarContent: View {
                         .frame(width: theme.z(22), height: theme.z(22))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RowButtonStyle(cornerRadius: theme.z(6), raised: true))
                 .help("Hide the goal")
                 .accessibilityLabel("Hide the goal")
             }
@@ -238,7 +238,7 @@ struct GoalEditor: View {
                 Text("Up to")
                     .font(theme.font(size: 12.5))
                     .foregroundStyle(theme.textSecondary)
-                CountStepper(value: $turns, range: 1...50)
+                CountStepper(value: $turns, range: 1...50, unit: unit)
                 Text(unit)
                     .font(theme.font(size: 12.5))
                     .foregroundStyle(theme.textSecondary)
@@ -289,21 +289,26 @@ struct GoalEditor: View {
 struct CountStepper: View {
     @Binding var value: Int
     let range: ClosedRange<Int>
+    /// What is counted, in the plural ("runs"), for the tooltips and VoiceOver.
+    var unit = "runs"
     @Environment(\.theme) private var theme
+
+    private var singular: String { unit.hasSuffix("s") ? String(unit.dropLast()) : unit }
 
     var body: some View {
         HStack(spacing: theme.z(0)) {
-            button("minus", enabled: value > range.lowerBound) { value -= 1 }
+            button("minus", help: "One \(singular) fewer", enabled: value > range.lowerBound) { value -= 1 }
             Text("\(value)")
                 .font(theme.font(size: 12.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(theme.textPrimary)
                 .frame(minWidth: theme.z(26))
-            button("plus", enabled: value < range.upperBound) { value += 1 }
+            button("plus", help: "One \(singular) more", enabled: value < range.upperBound) { value += 1 }
         }
         .frame(height: theme.z(26))
         .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(theme.elevated))
         .overlay(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).strokeBorder(theme.border))
         .accessibilityElement()
+        .accessibilityLabel("Most \(unit)")
         .accessibilityValue("\(value)")
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -314,7 +319,7 @@ struct CountStepper: View {
         }
     }
 
-    private func button(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func button(_ symbol: String, help: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(theme.font(size: 9.5, weight: .bold))
@@ -322,8 +327,10 @@ struct CountStepper: View {
                 .frame(width: theme.z(24), height: theme.z(26))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        // The hover fill stays inside the stepper's rounded box.
+        .buttonStyle(RowButtonStyle(cornerRadius: theme.z(6), raised: true))
         .disabled(!enabled)
+        .help(help)
     }
 }
 
@@ -350,6 +357,7 @@ struct GoalPill: View {
     let stop: () -> Void
     let clear: () -> Void
     @Environment(\.theme) private var theme
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: theme.z(7)) {
@@ -368,12 +376,14 @@ struct GoalPill: View {
             Button(action: goal.isActive ? stop : clear) {
                 Image(systemName: goal.isActive ? "stop.fill" : "xmark")
                     .font(theme.font(size: goal.isActive ? 8.5 : 9, weight: .semibold))
-                    .foregroundStyle(goal.isActive ? theme.danger : theme.textTertiary)
+                    .foregroundStyle(goal.isActive ? theme.danger : (hovering ? theme.textSecondary : theme.textTertiary))
                     .frame(width: theme.z(18), height: theme.z(18))
-                    .background(Circle().fill(goal.isActive ? theme.danger.opacity(0.12) : .clear))
+                    .background(Circle().fill(goal.isActive ? theme.danger.opacity(hovering ? 0.2 : 0.12)
+                                                            : (hovering ? theme.raisedHover : .clear)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .onHover { hovering = $0 }
             .help(goal.isActive ? "Stop the goal" : "Hide the goal")
             .accessibilityLabel(goal.isActive ? "Stop the goal" : "Hide the goal")
         }

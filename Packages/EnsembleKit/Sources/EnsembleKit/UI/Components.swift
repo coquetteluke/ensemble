@@ -178,6 +178,7 @@ public struct RowButtonStyle: ButtonStyle {
         let raised: Bool
         let accentBar: Bool
         @Environment(\.theme) private var theme
+        @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
 
         var body: some View {
@@ -186,7 +187,8 @@ public struct RowButtonStyle: ButtonStyle {
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(selected ? (raised ? theme.raisedSelection : theme.selection)
-                              : (hovering || configuration.isPressed ? (raised ? theme.raisedHover : theme.hover) : .clear))
+                              // A greyed-out row does not light up under the pointer.
+                              : ((hovering && isEnabled) || configuration.isPressed ? (raised ? theme.raisedHover : theme.hover) : .clear))
                 )
                 .overlay(alignment: .leading) {
                     if selected && accentBar {
