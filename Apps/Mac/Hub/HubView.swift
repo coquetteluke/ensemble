@@ -362,7 +362,6 @@ extension EnvironmentValues {
     @Entry var hubSnapshotOptions: HubSnapshotOptions? = nil
 }
 
-/// Section title with its count.
 /// The x at the end of the hub's filter field: empties the text. It darkens under the pointer.
 private struct HubClearTextButton: View {
     let action: () -> Void
@@ -383,6 +382,7 @@ private struct HubClearTextButton: View {
     }
 }
 
+/// Section title with its count.
 struct HubSectionHeader: View {
     let title: String
     let count: Int

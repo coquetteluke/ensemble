@@ -113,17 +113,22 @@ struct PlanPaceSlot: View {
     @Binding var outcome: PlanPaceAdvice.Outcome?
 
     var body: some View {
-        if let session = context.session, PlanEngines.plan(of: session, store: context.store) == plan {
-            let store = context.store
-            let display = PlanPaceDisplay.of(advice: store.paceAdvice(for: session, windows: windows, now: now),
-                                             outcome: outcome, limitWarns: PlanPaceAdvice.paceWarns(windows, now: now),
-                                             nextModelName: store.modelName(store.effectiveModel(for: session)))
-            if display != .nothing {
-                PlanPaceHintContent(display: display, sessionTitle: context.namesSession ? session.title : nil) { advice in
-                    outcome = await store.usePaceAdvice(advice, for: session.id)
+        let warns = PlanPaceAdvice.paceWarns(windows, now: now)
+        Group {
+            if let session = context.session, PlanEngines.plan(of: session, store: context.store) == plan {
+                let store = context.store
+                let display = PlanPaceDisplay.of(advice: store.paceAdvice(for: session, windows: windows, now: now),
+                                                 outcome: outcome, limitWarns: warns,
+                                                 nextModelName: store.modelName(store.effectiveModel(for: session)))
+                if display != .nothing {
+                    PlanPaceHintContent(display: display, sessionTitle: context.namesSession ? session.title : nil) { advice in
+                        outcome = await store.usePaceAdvice(advice, for: session.id)
+                    }
                 }
             }
         }
+        // Once no limit warns, what the button did is over: a later warning starts from a fresh offer.
+        .onChange(of: warns) { if !warns { outcome = nil } }
     }
 }
 

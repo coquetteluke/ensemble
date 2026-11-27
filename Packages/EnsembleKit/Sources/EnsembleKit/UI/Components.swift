@@ -154,12 +154,13 @@ public struct SecondaryButtonStyle: ButtonStyle {
 /// Selected sidebar items show a crisp vertical Constellation accent bar on the leading edge.
 public struct RowButtonStyle: ButtonStyle {
     var selected: Bool
-    var cornerRadius: CGFloat
+    /// Used as given, so pass `theme.z(...)`. Nil is 7 points at the window's zoom.
+    var cornerRadius: CGFloat?
     /// True for rows on a popover, menu or card: uses the raised hover and selection fills, which stay visible there in dark mode.
     var raised: Bool
     /// Selected rows show a short accent bar on the leading edge (sidebar and Settings lists).
     var accentBar: Bool
-    public init(selected: Bool = false, cornerRadius: CGFloat = 7, raised: Bool = false, accentBar: Bool = false) {
+    public init(selected: Bool = false, cornerRadius: CGFloat? = nil, raised: Bool = false, accentBar: Bool = false) {
         self.selected = selected
         self.cornerRadius = cornerRadius
         self.raised = raised
@@ -174,7 +175,7 @@ public struct RowButtonStyle: ButtonStyle {
     private struct StyledLabel: View {
         let configuration: Configuration
         let selected: Bool
-        let cornerRadius: CGFloat
+        let cornerRadius: CGFloat?
         let raised: Bool
         let accentBar: Bool
         @Environment(\.theme) private var theme
@@ -185,7 +186,7 @@ public struct RowButtonStyle: ButtonStyle {
             configuration.label
                 .contentShape(Rectangle())
                 .background(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: cornerRadius ?? theme.z(7), style: .continuous)
                         .fill(selected ? (raised ? theme.raisedSelection : theme.selection)
                               // A greyed-out row does not light up under the pointer.
                               : ((hovering && isEnabled) || configuration.isPressed ? (raised ? theme.raisedHover : theme.hover) : .clear))

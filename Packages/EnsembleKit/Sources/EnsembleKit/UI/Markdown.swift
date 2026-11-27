@@ -586,6 +586,7 @@ public struct CodeBlockView: View {
     let language: String?
     @Environment(\.theme) private var theme
     @State private var copied = false
+    @State private var hoveringCopy = false
 
     public init(code: String, language: String?) {
         self.code = code
@@ -612,10 +613,11 @@ public struct CodeBlockView: View {
                         Text(copied ? "Copied" : "Copy")
                     }
                     .font(theme.font(size: 11.5))
-                    .foregroundStyle(copied ? theme.success : theme.textTertiary)
+                    .foregroundStyle(copied ? theme.success : (hoveringCopy ? theme.textPrimary : theme.textTertiary))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { hoveringCopy = $0 }
                 .help("Copy code")
             }
             .padding(.horizontal, theme.z(12))
