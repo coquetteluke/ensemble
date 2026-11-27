@@ -48,21 +48,16 @@ struct SessionTitleControl: View {
         .background(EscapeKeyMonitor(isActive: renaming || showMenu, onEscape: {
             if showMenu { showMenu = false } else { cancelRename() }
         }, onKey: { key in
-            guard showMenu, let item = SessionMenu.item(forKey: key, in: menuState) else { return false }
-            showMenu = false
-            run(item.action)
+            guard showMenu else { return false }
+            if confirmDelete {
+                // "Delete this session?" is showing: Return deletes, and no other key does anything.
+                if SessionRowMenu.confirmsDelete(key) { deleteSession() }
+                return true
+            }
+            guard let item = SessionMenu.item(forKey: key, in: menuState) else { return false }
+            pick(item)
             return true
         }))
-        .confirmationDialog("Delete this session?", isPresented: deleteShown) {
-            Button("Delete", role: .destructive) { Task { await store.delete(session.id) } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("\u{201C}\(session.title)\u{201D} and its messages are removed for good.")
-        }
-    }
-
-    private var deleteShown: Binding<Bool> {
-        Binding(get: { confirmDelete && !isSnapshot }, set: { confirmDelete = $0 })
     }
 
     // MARK: Title and rename
@@ -143,6 +138,8 @@ struct SessionTitleControl: View {
 
     private var menuButton: some View {
         Button {
+            // The menu always opens on its rows, never on a question left from last time.
+            if !showMenu { confirmDelete = false }
             showMenu.toggle()
         } label: {
             Image(systemName: "chevron.down")
@@ -156,11 +153,37 @@ struct SessionTitleControl: View {
         .help("Session menu")
         .accessibilityLabel("Session menu")
         .popover(isPresented: $showMenu, arrowEdge: .bottom) {
-            SessionMenuList(sections: SessionMenu.sections(menuState)) { item in
-                showMenu = false
-                run(item.action)
+            // One container around both, so it disappears only when the popover closes, not when the rows give way
+            // to the question.
+            VStack(spacing: 0) {
+                if confirmDelete {
+                    SessionDeleteConfirmation(title: session.title, onCancel: { showMenu = false }, onDelete: deleteSession)
+                } else {
+                    SessionMenuList(sections: SessionMenu.sections(menuState)) { pick($0) }
+                }
             }
+            // The next time the menu opens it starts with its rows again.
+            .onDisappear { confirmDelete = false }
             .ensembleTheme()
+        }
+    }
+
+    /// Delete asks first, in the same popover; every other row closes the menu and acts.
+    private func pick(_ item: SessionMenuItem) {
+        if item.action == .delete {
+            confirmDelete = true
+            return
+        }
+        showMenu = false
+        run(item.action)
+    }
+
+    private func deleteSession() {
+        showMenu = false
+        let id = session.id
+        Task {
+            await store.delete(id)
+            if store.session(id) == nil { attention.forget(id) }
         }
     }
 

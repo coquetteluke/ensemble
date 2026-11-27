@@ -42,6 +42,7 @@ private struct MenuPopoverModifier<MenuContent: View>: ViewModifier {
     @ViewBuilder let menu: (MenuDismiss) -> MenuContent
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var focus = MenuFocusKeeper()
+    @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
@@ -52,8 +53,15 @@ private struct MenuPopoverModifier<MenuContent: View>: ViewModifier {
                     .ensembleTheme()
             }
             .onChange(of: isPresented) { _, open in
-                if open { focus.remember() } else { focus.closed() }
+                if open {
+                    focus.remember()
+                    OpenMenu.shared.opened(id) { isPresented = false }
+                } else {
+                    focus.closed()
+                    OpenMenu.shared.closed(id)
+                }
             }
+            .onDisappear { OpenMenu.shared.closed(id) }
     }
 
     private var dismiss: MenuDismiss {
@@ -66,6 +74,30 @@ private struct MenuPopoverModifier<MenuContent: View>: ViewModifier {
     /// Snapshots draw the menu's rows on a card instead; a popover cannot be drawn there.
     private var shown: Binding<Bool> {
         Binding(get: { isPresented && !isSnapshot }, set: { isPresented = $0 })
+    }
+}
+
+/// One of the app's menus is open at a time: opening one closes the one before it. A secondary click that opens a
+/// row's menu is kept from everything else, the popover already open included, so that one would not close by itself.
+@MainActor
+final class OpenMenu {
+    static let shared = OpenMenu()
+
+    private var owner: UUID?
+    private var close: (() -> Void)?
+
+    /// `id` opened (or opened again somewhere else on its row); `close` closes it later.
+    func opened(_ id: UUID, close: @escaping () -> Void) {
+        if owner != id { self.close?() }
+        owner = id
+        self.close = close
+    }
+
+    /// `id` closed. A menu that was closed to make room for another one reports late, and is ignored.
+    func closed(_ id: UUID) {
+        guard owner == id else { return }
+        owner = nil
+        close = nil
     }
 }
 

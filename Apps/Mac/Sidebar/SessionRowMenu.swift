@@ -27,8 +27,13 @@ struct SessionRowMenu: ViewModifier {
             guard let item = SessionMenu.item(forKey: key, in: state) else { return false }
             pick(item, dismiss)
             return true
+        }, onOpen: {
+            // The menu always opens on its rows, never on a question left from last time.
+            confirmingDelete = false
         }) { dismiss in
-            Group {
+            // One container around both, so it disappears only when the popover closes, not when the rows give way
+            // to the question.
+            VStack(spacing: 0) {
                 if confirmingDelete {
                     SessionDeleteConfirmation(title: session.title, onCancel: { dismiss() }, onDelete: { delete(dismiss) })
                 } else {

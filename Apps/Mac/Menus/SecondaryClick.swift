@@ -12,11 +12,12 @@ extension EnvironmentValues {
 
 extension View {
     /// Opens the app's own menu at the pointer on a secondary click. `label` names the menu for VoiceOver, which
-    /// opens it through the row's actions.
+    /// opens it through the row's actions. `onOpen` runs each time the menu is about to open.
     func secondaryClickMenu<MenuContent: View>(_ label: String,
                                                onKey: ((Character, MenuDismiss) -> Bool)? = nil,
+                                               onOpen: (() -> Void)? = nil,
                                                @ViewBuilder content: @escaping (MenuDismiss) -> MenuContent) -> some View {
-        modifier(SecondaryClickMenuModifier(label: label, onKey: onKey, menu: content))
+        modifier(SecondaryClickMenuModifier(label: label, onKey: onKey, onOpen: onOpen, menu: content))
     }
 
     /// Calls `action` with the pointer's place in this view (top-left coordinates) on a secondary click.
@@ -28,6 +29,7 @@ extension View {
 private struct SecondaryClickMenuModifier<MenuContent: View>: ViewModifier {
     let label: String
     let onKey: ((Character, MenuDismiss) -> Bool)?
+    let onOpen: (() -> Void)?
     @ViewBuilder let menu: (MenuDismiss) -> MenuContent
     @State private var open = false
     /// Where the click landed, in the row's own coordinates. Kept while the menu closes so it does not jump.
@@ -38,6 +40,7 @@ private struct SecondaryClickMenuModifier<MenuContent: View>: ViewModifier {
         content
             .onSecondaryClick { location in
                 point = location
+                onOpen?()
                 open = true
             }
             .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { size = $0 })
@@ -46,6 +49,7 @@ private struct SecondaryClickMenuModifier<MenuContent: View>: ViewModifier {
                          arrowEdge: .bottom, onKey: onKey, content: menu)
             .accessibilityAction(named: Text(label)) {
                 point = CGPoint(x: size.width / 2, y: size.height / 2)
+                onOpen?()
                 open = true
             }
     }

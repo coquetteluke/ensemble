@@ -113,6 +113,7 @@ struct SidebarGroupHeader: View {
                 .buttonStyle(.plain)
                 .onHover { newHovering = $0 }
                 .help("New session in \(title)")
+                .accessibilityLabel("New session in \(title)")
             }
         }
         .padding(.leading, theme.z(10))

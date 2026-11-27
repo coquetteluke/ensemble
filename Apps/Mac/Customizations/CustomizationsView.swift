@@ -57,21 +57,7 @@ struct CustomizationsView: View {
     private var sectionTabs: some View {
         HStack(spacing: theme.z(2)) {
             ForEach(CustomizationsModel.Section.allCases) { section in
-                let selected = model.section == section
-                Button {
-                    model.section = section
-                } label: {
-                    Text(section.label)
-                        .font(theme.font(size: 12, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? theme.textPrimary : theme.textSecondary)
-                        .padding(.horizontal, theme.z(10))
-                        .padding(.vertical, theme.z(5))
-                        .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
-                            .fill(selected ? theme.selection : Color.clear))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                CustomizationsSectionTab(title: section.label, selected: model.section == section) { model.section = section }
             }
         }
         .padding(theme.z(2))
@@ -184,6 +170,31 @@ struct CustomizationsView: View {
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
+    }
+}
+
+/// One of the section tabs: filled when chosen, its title lit under the pointer otherwise.
+private struct CustomizationsSectionTab: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(theme.font(size: 12, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected || hovering ? theme.textPrimary : theme.textSecondary)
+                .padding(.horizontal, theme.z(10))
+                .padding(.vertical, theme.z(5))
+                .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous)
+                    .fill(selected ? theme.selection : Color.clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

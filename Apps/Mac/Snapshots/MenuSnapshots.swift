@@ -168,6 +168,7 @@ enum MenuSnapshots {
 
         checkSecondaryClicks()
         checkMenuKeys()
+        checkOneMenuAtATime()
         checkKeyboardReturn()
 
         print("Rendered \(written.count) menu snapshots:")
@@ -295,6 +296,27 @@ enum MenuSnapshots {
         print("Menu keys check: Return with no row picked passes on \(returnWithoutHighlight), Down starts at the top \(first), "
               + "greyed-out rows are skipped \(skipsGreyedOut), a switch stays open \(switchStaysOpen), Down wraps \(wraps), "
               + "Up wraps \(upWraps), a row closes the menu then acts \(rowCloses), letters pass on \(lettersPass)")
+    }
+
+    /// Opening a second menu closes the first, the same menu opening again is left alone, and the first menu's late
+    /// "closed" does not make the second one forgotten.
+    private static func checkOneMenuAtATime() {
+        let menus = OpenMenu()
+        var closedFirst = 0, closedSecond = 0
+        let first = UUID(), second = UUID()
+        menus.opened(first) { closedFirst += 1 }
+        menus.opened(first) { closedFirst += 1 }
+        let sameMenuStays = closedFirst == 0
+        menus.opened(second) { closedSecond += 1 }
+        let secondClosesFirst = closedFirst == 1 && closedSecond == 0
+        menus.closed(first)
+        menus.opened(first) { closedFirst += 1 }
+        let lateCloseIgnored = closedSecond == 1
+        menus.closed(first)
+        menus.opened(second) { closedSecond += 1 }
+        let closedMenuIsForgotten = closedFirst == 1
+        print("Menu open check: the same menu opening again stays \(sameMenuStays), a second menu closes the first \(secondClosesFirst), "
+              + "a late close is ignored \(lateCloseIgnored), a closed menu is not closed again \(closedMenuIsForgotten)")
     }
 
     /// Closing a menu by Escape or by a row gives the keyboard back to the field that had it; a click outside the
