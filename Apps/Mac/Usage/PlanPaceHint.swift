@@ -4,7 +4,7 @@ import EnsembleKit
 /// A plan's limit windows as the pace check reads them.
 @MainActor
 enum PlanPaceWindows {
-    typealias Window = (name: String, utilization: Double, resetsAt: Date?)
+    typealias Window = PlanPaceAdvice.Window
 
     /// The Claude plan's rows, the same ones `PlanLimitsView` draws.
     static func claude(_ limits: ClaudePlanLimits?) -> [Window] {
@@ -33,9 +33,9 @@ extension View {
     }
 }
 
-/// Puts `PlanPaceOffer` under the plan's limits when all of this holds: the session runs on this plan, one of the
-/// plan's limits shows the pace warning, and a lighter model of the same provider can be named (`PlanPaceAdvice`).
-/// Otherwise the limits stand alone, unchanged.
+/// Puts `PlanPaceOffer` under the plan's limits when all of this holds: the session runs on this plan, a limit its
+/// model counts against shows the pace warning, and a lighter model of the same provider can be named
+/// (`PlanPaceAdvice.advice`). Otherwise the limits stand alone, unchanged.
 private struct PlanPaceHintModifier: ViewModifier {
     let store: SessionStore
     /// The session the button acts on: the popover's session, or the selected one on the Usage screen.
@@ -48,16 +48,19 @@ private struct PlanPaceHintModifier: ViewModifier {
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var warns = false
+    /// The plan's limits as last read from the engine, and when.
+    @State private var claudeLimits: ClaudePlanLimits?
+    @State private var googleStatus: AntigravityPlanStatus?
+    @State private var readAt = Date()
     @State private var outcome: PlanPaceAdvice.Outcome?
 
     func body(content: Content) -> some View {
         VStack(alignment: .leading, spacing: theme.z(8)) {
             content
-            if let session, PlanEngines.plan(of: session, store: store) == plan, warnsNow {
+            if let session, PlanEngines.plan(of: session, store: store) == plan {
                 if let outcome {
                     PlanPaceResult(outcome: outcome)
-                } else if let advice = store.paceAdvice(for: session) {
+                } else if let advice = store.paceAdvice(for: session, windows: windowsNow, now: snapshot?.now ?? readAt) {
                     PlanPaceOffer(advice: advice, sessionTitle: namesSession ? session.title : nil) {
                         outcome = await store.usePaceAdvice(advice, for: session.id)
                     }
@@ -70,15 +73,13 @@ private struct PlanPaceHintModifier: ViewModifier {
         }
     }
 
-    private var warnsNow: Bool {
-        guard let snapshot else { return warns }
-        return PlanPaceAdvice.paceWarns(windows(claude: snapshot.claude, google: snapshot.google), now: snapshot.now)
-    }
-
-    private func windows(claude: ClaudePlanLimits?, google: AntigravityPlanStatus?) -> [PlanPaceWindows.Window] {
+    /// The plan's limits now. Which of them count for the session's model is the kit's call (`PlanPaceAdvice.advice`).
+    private var windowsNow: [PlanPaceAdvice.Window] {
+        let claude = snapshot.map(\.claude) ?? claudeLimits
+        let google = snapshot.map(\.google) ?? googleStatus
         switch plan {
-        case .claude: PlanPaceWindows.claude(claude)
-        case .googleAI: PlanPaceWindows.google(google, modelID: session?.info.model?.id)
+        case .claude: return PlanPaceWindows.claude(claude)
+        case .googleAI: return PlanPaceWindows.google(google, modelID: session?.info.model?.id)
         }
     }
 
@@ -87,20 +88,18 @@ private struct PlanPaceHintModifier: ViewModifier {
         guard snapshot == nil, !isSnapshot, session != nil else { return }
         while !Task.isCancelled {
             switch plan {
-            case .claude:
-                let limits = await PlanEngines.claude(store)?.planLimits()
-                warns = PlanPaceAdvice.paceWarns(windows(claude: limits, google: nil), now: Date())
-            case .googleAI:
-                let status = await PlanEngines.google(store)?.planStatus()
-                warns = PlanPaceAdvice.paceWarns(windows(claude: nil, google: status), now: Date())
+            case .claude: claudeLimits = await PlanEngines.claude(store)?.planLimits()
+            case .googleAI: googleStatus = await PlanEngines.google(store)?.planStatus()
             }
+            readAt = Date()
             try? await Task.sleep(for: .seconds(plan == .claude ? 30 : 60))
         }
     }
 }
 
 /// "Lighter model: Sonnet 5.5" and the button that makes the next message use it. Side by side when there is room,
-/// the button under the line in the narrow usage popover.
+/// the button under the line in the narrow usage popover. There a long model name wraps and a long button title is
+/// cut, so neither runs past the popover's edge.
 struct PlanPaceOffer: View {
     let advice: PlanPaceAdvice
     /// The session's title when the button has to name it (the Usage screen).
@@ -113,24 +112,28 @@ struct PlanPaceOffer: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: theme.z(10)) {
-                line
+                line(wraps: false)
                 Spacer(minLength: 0)
-                button
+                button(shrinks: false)
             }
             VStack(alignment: .leading, spacing: theme.z(6)) {
-                line
-                button
+                line(wraps: true)
+                button(shrinks: true)
             }
         }
         .accessibilityElement(children: .contain)
     }
 
-    private var line: some View {
-        Text(advice.line)
+    @ViewBuilder
+    private func line(wraps: Bool) -> some View {
+        let text = Text(advice.line)
             .font(theme.font(size: 11.5))
             .foregroundStyle(theme.textSecondary)
-            .lineLimit(1)
-            .fixedSize()
+        if wraps {
+            text.lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        } else {
+            text.lineLimit(1).fixedSize()
+        }
     }
 
     private var title: String {
@@ -143,7 +146,7 @@ struct PlanPaceOffer: View {
         title.count > limit ? String(title.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "\u{2026}" : title
     }
 
-    private var button: some View {
+    private func button(shrinks: Bool) -> some View {
         Button {
             guard !busy else { return }
             busy = true
@@ -156,7 +159,8 @@ struct PlanPaceOffer: View {
                 .font(theme.font(size: 11.5, weight: .medium))
                 .foregroundStyle(theme.textPrimary)
                 .lineLimit(1)
-                .fixedSize()
+                .truncationMode(.tail)
+                .fixedSize(horizontal: !shrinks, vertical: true)
                 .padding(.horizontal, theme.z(9))
                 .frame(height: theme.z(24))
                 .background(RoundedRectangle(cornerRadius: theme.z(6), style: .continuous).fill(hovering ? theme.elevatedHover : theme.elevated))
@@ -178,6 +182,9 @@ struct PlanPaceOffer: View {
 struct PlanPaceHintSamples: View {
     @Environment(\.theme) private var theme
     private let advice = PlanPaceAdvice(model: ModelRef(providerID: "claude-code", id: "sonnet"), name: "Sonnet 5.5")
+    private let longName = PlanPaceAdvice(model: ModelRef(providerID: "antigravity", id: "claude-sonnet-4-6-thinking"),
+                                          name: "Claude Sonnet 4.6 (Thinking)")
+    private let longTitle = "Rewrite the importer so that it reads every older file format too"
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(14)) {
@@ -185,11 +192,16 @@ struct PlanPaceHintSamples: View {
                 PlanPaceOffer(advice: advice, sessionTitle: "Build the context panel") {}
             }
             sample("A long session title") {
-                PlanPaceOffer(advice: advice, sessionTitle: "Rewrite the importer so that it reads every older file format too") {}
+                PlanPaceOffer(advice: advice, sessionTitle: longTitle) {}
             }
             sample("In the usage popover") {
-                PlanPaceOffer(advice: advice) {}
-                    .frame(width: theme.z(208), alignment: .leading)
+                popoverWidth { PlanPaceOffer(advice: advice) {} }
+            }
+            sample("A long model name in the usage popover") {
+                popoverWidth { PlanPaceOffer(advice: longName) {} }
+            }
+            sample("A long model name and a session title in the same width") {
+                popoverWidth { PlanPaceOffer(advice: longName, sessionTitle: longTitle) {} }
             }
             sample("After the button") {
                 PlanPaceResult(outcome: .nextMessageUses("Sonnet 5.5"))
@@ -201,6 +213,13 @@ struct PlanPaceHintSamples: View {
         .padding(theme.z(16))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.popover)
+    }
+
+    /// The width the usage popover gives its content, drawn as a hairline box so anything past the edge shows.
+    private func popoverWidth<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .frame(width: theme.z(208), alignment: .leading)
+            .overlay(Rectangle().strokeBorder(theme.border, lineWidth: 1))
     }
 
     private func sample<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {

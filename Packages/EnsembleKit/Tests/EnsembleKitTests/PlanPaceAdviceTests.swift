@@ -100,6 +100,67 @@ import Testing
         #expect(PlanPaceAdvice.paceWarns(steady + fast, now: now), "one window is enough")
     }
 
+    // MARK: Limits kept for one tier
+
+    static let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    /// A weekly limit three days into its week. 80% used runs out long before the reset; 30% lasts.
+    static func weekly(_ name: String, used: Double) -> PlanPaceAdvice.Window {
+        (name: name, utilization: used, resetsAt: now.addingTimeInterval(4 * 86_400))
+    }
+
+    func hint(_ id: String, _ windows: [PlanPaceAdvice.Window], models: [ModelInfo] = PlanPaceAdviceTests.models) -> String? {
+        PlanPaceAdvice.advice(for: ModelRef(providerID: "claude-code", id: id), models: models, windows: windows, now: Self.now)?.model.id
+    }
+
+    @Test func aLimitEveryModelCountsAgainstBringsTheHint() {
+        let fiveHour: PlanPaceAdvice.Window = (name: "five_hour", utilization: 0.6, resetsAt: Self.now.addingTimeInterval(4 * 3600))
+        #expect(hint("opus", [fiveHour, Self.weekly("seven_day", used: 0.3)]) == "sonnet")
+        #expect(hint("opus", [Self.weekly("seven_day", used: 0.8)]) == "sonnet")
+        #expect(hint("sonnet", [Self.weekly("seven_day", used: 0.8)]) == "haiku")
+        // Nothing runs out: nothing is said, whatever lighter models there are.
+        #expect(hint("opus", [Self.weekly("seven_day", used: 0.3)]) == nil)
+        #expect(hint("opus", []) == nil)
+        #expect(PlanPaceAdvice.advice(for: nil, models: Self.models, windows: [Self.weekly("seven_day", used: 0.8)], now: Self.now) == nil)
+        // A limit that is running out is no reason to speak when no lighter model can be named.
+        #expect(hint("haiku", [Self.weekly("seven_day", used: 0.8)]) == nil)
+    }
+
+    @Test func aLimitKeptForAnotherTierSaysNothingToThisSession() {
+        // Only the Weekly Opus limit is running out: that is news for a session on Opus, not for one on Sonnet.
+        let opusOnly = [Self.weekly("seven_day", used: 0.3), Self.weekly("seven_day_opus", used: 0.8)]
+        #expect(hint("opus", opusOnly) == "sonnet")
+        #expect(hint("claude-opus-5-5", opusOnly) == "sonnet", "the id the engine resolved the alias to")
+        #expect(hint("sonnet", opusOnly) == nil)
+        #expect(hint("claude-fable-5-2", opusOnly) == nil)
+        // Only the Weekly Sonnet limit is running out: a session on Opus is not sent to the limit that is running out.
+        let sonnetOnly = [Self.weekly("seven_day", used: 0.3), Self.weekly("seven_day_sonnet", used: 0.8)]
+        #expect(hint("opus", sonnetOnly) == nil)
+        #expect(hint("sonnet", sonnetOnly) == "haiku")
+    }
+
+    @Test func aTierWhoseOwnLimitIsRunningOutOrUsedUpIsPassedOver() {
+        let weekly = Self.weekly("seven_day", used: 0.8)
+        #expect(hint("opus", [weekly, Self.weekly("seven_day_sonnet", used: 0.3)]) == "sonnet", "Sonnet's own limit lasts")
+        #expect(hint("opus", [weekly, Self.weekly("seven_day_sonnet", used: 0.8)]) == "haiku", "running out")
+        #expect(hint("opus", [weekly, Self.weekly("seven_day_sonnet", used: 1)]) == "haiku", "used up")
+        #expect(hint("claude-fable-5-2", [weekly, Self.weekly("seven_day_opus", used: 1)]) == "sonnet")
+        // Every lighter tier is spent: nothing to offer.
+        let onlySonnetBelow = Self.models.filter { $0.ref.id != "haiku" }
+        #expect(hint("opus", [weekly, Self.weekly("seven_day_sonnet", used: 0.8)], models: onlySonnetBelow) == nil)
+    }
+
+    @Test func onlyATiersNameAtTheEndOfALimitsNameMakesItThatTiers() {
+        #expect(PlanPaceAdvice.tier(ofWindow: "seven_day_opus", maker: .claude) == "opus")
+        #expect(PlanPaceAdvice.tier(ofWindow: "seven_day_sonnet", maker: .claude) == "sonnet")
+        #expect(PlanPaceAdvice.tier(ofWindow: "seven_day", maker: .claude) == nil)
+        #expect(PlanPaceAdvice.tier(ofWindow: "five_hour", maker: .claude) == nil)
+        #expect(PlanPaceAdvice.tier(ofWindow: "seven_day_oauth_apps", maker: .claude) == nil, "not a tier: it counts for every model")
+        #expect(PlanPaceAdvice.tier(ofWindow: "seven_day_opus", maker: .gemini) == nil, "another maker's tier")
+        // So a limit with a name this version does not know still brings the hint.
+        #expect(hint("opus", [Self.weekly("seven_day_oauth_apps", used: 0.8)]) == "sonnet")
+    }
+
     // MARK: The button
 
     static let opus = ModelRef(providerID: "claude-code", id: "opus")
@@ -146,6 +207,18 @@ import Testing
         #expect(!engine.calls.contains { $0.hasPrefix("switch:") })
         // The hint follows what the next message will use.
         #expect(store.paceAdvice(for: session)?.model == Self.haiku)
+    }
+
+    @Test func theHintCountsTheLimitsOfTheModelTheNextMessageWillUse() async throws {
+        let (store, _) = makeStore(working: true)
+        let session = try #require(store.session("s"))
+        let opusOnly = [Self.weekly("seven_day", used: 0.3), Self.weekly("seven_day_opus", used: 0.8)]
+        #expect(store.paceAdvice(for: session, windows: opusOnly, now: Self.now)?.model == Self.sonnet)
+        // Sonnet is staged for the next message: the Opus limit no longer counts for it.
+        #expect(await store.usePaceAdvice(PlanPaceAdvice(model: Self.sonnet, name: "Sonnet 5.5"), for: "s") == .nextMessageUses("Sonnet 5.5"))
+        #expect(store.stagedModel(for: "s") == Self.sonnet)
+        #expect(store.paceAdvice(for: session, windows: opusOnly, now: Self.now) == nil)
+        #expect(store.paceAdvice(for: session, windows: [Self.weekly("seven_day", used: 0.8)], now: Self.now)?.model == Self.haiku)
     }
 
     @Test func aSessionThatIsGoneFails() async {
