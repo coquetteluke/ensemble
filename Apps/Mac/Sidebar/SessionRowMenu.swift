@@ -24,7 +24,12 @@ struct SessionRowMenu: ViewModifier {
                 if Self.confirmsDelete(key) { delete(dismiss) }
                 return true
             }
-            guard let item = SessionMenu.item(forKey: key, in: state) else { return false }
+            guard let item = SessionMenu.item(forKey: key, in: state) else {
+                // Return or Enter closes the menu: passed on, it would send the draft in the message box behind it.
+                guard MenuNavigation.closesWithoutPick(key) else { return false }
+                dismiss()
+                return true
+            }
             pick(item, dismiss)
             return true
         }, onOpen: {

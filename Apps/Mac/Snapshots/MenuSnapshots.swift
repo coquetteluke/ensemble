@@ -167,6 +167,7 @@ enum MenuSnapshots {
         }
 
         checkSecondaryClicks()
+        checkScrolledRow()
         checkMenuKeys()
         checkOneMenuAtATime()
         checkKeyboardReturn()
@@ -260,6 +261,33 @@ enum MenuSnapshots {
               + "a text field in a row keeps its own menu \(fieldKeepsItsMenu), the row beside the field still has its menu \(rowBesideField)")
     }
 
+    /// A row scrolled half out of sight, as in the sidebar: a secondary click on the part that shows opens its menu,
+    /// one on the part the scroll view cut off (under the header above the list) opens nothing.
+    private static func checkScrolledRow() {
+        let probe = ClickProbe()
+        let size = CGSize(width: 320, height: 200)
+        let hosting = NSHostingView(rootView: ScrolledRowsProbeView(probe: probe).ensembleTheme())
+        hosting.sizingOptions = []
+        let frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        hosting.frame = frame
+        spin(0.5)
+        defer { window.close() }
+
+        // The list is scrolled to its end: row 6 shows only its lower half, right under the 40 point header.
+        let center = SecondaryClickCenter.shared
+        let cutOff = NSPoint(x: 100, y: size.height - 30)
+        let cutOffTaken = event(.rightMouseDown, at: cutOff, in: window).map(center.handle) ?? true
+        let cutOffQuiet = !cutOffTaken && probe.rows.isEmpty
+        let shown = NSPoint(x: 100, y: size.height - 50)
+        let shownTaken = event(.rightMouseDown, at: shown, in: window).map(center.handle) ?? false
+        let shownOpens = shownTaken && probe.rows == [6]
+        print("Menu scroll check: a row's part the scroll view cut off opens nothing \(cutOffQuiet), "
+              + "its part that shows opens its own menu \(shownOpens) (rows opened: \(probe.rows))")
+    }
+
     /// Down, Up and Return in an open app menu: the highlight skips greyed-out rows, wraps, a switch stays open and
     /// any other row closes the menu before it acts.
     private static func checkMenuKeys() {
@@ -277,7 +305,9 @@ enum MenuSnapshots {
         let keys = AppMenuKeys()
         let down: Character = "\u{F701}", up: Character = "\u{F700}"
 
-        let returnWithoutHighlight = !keys.handle("\r", sections: sections, dismiss: dismiss) && log.isEmpty
+        // Taken, so it never reaches the message box behind the menu; the menu closes and nothing is picked.
+        let returnWithoutHighlight = keys.handle("\r", sections: sections, dismiss: dismiss) && log.isEmpty && closes == 1
+        closes = 0
         _ = keys.handle(down, sections: sections, dismiss: dismiss)
         let first = keys.highlighted == "one"
         _ = keys.handle(down, sections: sections, dismiss: dismiss)
@@ -293,7 +323,7 @@ enum MenuSnapshots {
         let rowCloses = log == ["switch", "last"] && closes == 1
         let lettersPass = !keys.handle("x", sections: sections, dismiss: dismiss)
 
-        print("Menu keys check: Return with no row picked passes on \(returnWithoutHighlight), Down starts at the top \(first), "
+        print("Menu keys check: Return with no row picked closes the menu and is not typed \(returnWithoutHighlight), Down starts at the top \(first), "
               + "greyed-out rows are skipped \(skipsGreyedOut), a switch stays open \(switchStaysOpen), Down wraps \(wraps), "
               + "Up wraps \(upWraps), a row closes the menu then acts \(rowCloses), letters pass on \(lettersPass)")
     }
@@ -373,6 +403,37 @@ private final class ClickProbe {
     var suspendedMenus = 0
     var fieldMenus = 0
     var lastPoint = CGPoint.zero
+    /// Rows of the scrolled list whose menu opened, in order.
+    var rows: [Int] = []
+}
+
+/// A 40 point header over a list of ten 40 point rows and a 20 point end, scrolled to the end: the list shows the
+/// lower half of row 6 at its top, the upper half lies under the header.
+private struct ScrolledRowsProbeView: View {
+    let probe: ClickProbe
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("Sessions")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 40)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(0..<10, id: \.self) { index in
+                        Text("Row \(index)")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: 40)
+                            .onSecondaryClick { _ in probe.rows.append(index) }
+                    }
+                    Color.clear.frame(height: 20)
+                }
+            }
+            .defaultScrollAnchor(.bottom)
+            .frame(height: 160)
+        }
+        .frame(width: 320, height: 200)
+        .ignoresSafeArea()
+    }
 }
 
 /// Three 40 point rows with a menu each: a button, a row whose menus are suspended, and a row with an AppKit text
