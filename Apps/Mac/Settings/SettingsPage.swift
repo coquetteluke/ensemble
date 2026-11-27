@@ -55,7 +55,7 @@ struct SettingsPage: View {
                 .padding(.horizontal, theme.z(8))
                 .frame(height: theme.z(26))
             }
-            .buttonStyle(RowButtonStyle(cornerRadius: 7))
+            .buttonStyle(RowButtonStyle(cornerRadius: theme.z(7)))
             .keyboardShortcut(.cancelAction)
             .help("Back (Esc)")
             Text("Settings")
@@ -90,7 +90,7 @@ struct SettingsPage: View {
                     .padding(.horizontal, theme.z(8))
                     .frame(height: theme.z(30))
                 }
-                .buttonStyle(RowButtonStyle(selected: selected, accentBar: true))
+                .buttonStyle(RowButtonStyle(selected: selected, cornerRadius: theme.z(7), accentBar: true))
             }
             Spacer(minLength: 0)
         }
@@ -133,6 +133,19 @@ struct SettingsPage: View {
                             .settingsControls()
                             .padding(.horizontal, theme.z(SettingsPage.contentInset))
                             .padding(.bottom, theme.z(32))
+                    } else {
+                        // The app makes Remote Control a moment after launch; until then the page says so.
+                        Form {
+                            Section {
+                                Text("Remote Control is still starting. This page fills in a moment after Ensemble opens.")
+                                    .foregroundStyle(theme.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .settingsControls()
+                        .zoomedForm()
+                        .padding(.horizontal, theme.z(SettingsPage.contentInset))
+                        .padding(.bottom, theme.z(32))
                     }
                 }
                 .frame(maxWidth: theme.z(SettingsPage.maxContentWidth + 2 * SettingsPage.contentInset), alignment: .leading)
@@ -155,14 +168,7 @@ struct SettingsPage: View {
     static let contentInset: CGFloat = 32
     static let maxContentWidth: CGFloat = 680
 
-    private var title: some View {
-        Text(section.title)
-            .font(theme.font(size: 20, weight: .semibold))
-            .foregroundStyle(theme.textPrimary)
-            .padding(.horizontal, theme.z(SettingsPage.contentInset))
-            .padding(.top, theme.z(26))
-            .padding(.bottom, theme.z(section == .accounts || section == .customizations ? 2 : 18))
-    }
+    private var title: some View { SettingsSectionTitle(section: section) }
 
     @ViewBuilder private var form: some View {
         Group {
@@ -180,6 +186,21 @@ struct SettingsPage: View {
         // Alerts, Power and GitHub open with a section named like the page.
         .environment(\.settingsHidesFirstHeader, [.alerts, .power, .github].contains(section))
         .foregroundStyle(theme.textPrimary)
+    }
+}
+
+/// A section's title at the top of the Settings page's content column.
+struct SettingsSectionTitle: View {
+    let section: SettingsSection
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Text(section.title)
+            .font(theme.font(size: 20, weight: .semibold))
+            .foregroundStyle(theme.textPrimary)
+            .padding(.horizontal, theme.z(SettingsPage.contentInset))
+            .padding(.top, theme.z(26))
+            .padding(.bottom, theme.z(section == .accounts || section == .customizations ? 2 : 18))
     }
 }
 

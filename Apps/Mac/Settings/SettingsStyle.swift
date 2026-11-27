@@ -291,7 +291,8 @@ private struct SettingsPickerMenu<Value: Hashable>: View {
                     .padding(.vertical, theme.z(option.detail == nil ? 5 : 7))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(RowButtonStyle(selected: false, cornerRadius: 7))
+                // Rows on a popover: the raised hover fill stays visible there in dark mode.
+                .buttonStyle(RowButtonStyle(selected: false, cornerRadius: theme.z(7), raised: true))
                 .disabled(option.disabled)
                 .opacity(option.disabled ? 0.5 : 1)
             }
