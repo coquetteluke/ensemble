@@ -81,32 +81,35 @@ struct ClaudeAccountRow: View {
 // MARK: Google AI (Antigravity)
 
 /// Gemini agents run through Google's own `agy`, signed in as the user. The row says what is true now
-/// (`AntigravityAccountState`): not installed, found after launch, no models listed, or ready.
+/// (`AntigravityAccountState`): not installed, found after launch, not signed in, could not check, or ready with the
+/// number of Gemini models in the picker.
 struct AntigravityAccountRow: View {
     @Environment(\.theme) private var theme
     let install: AntigravityInstall?
+    /// Nil until `agy` has been looked for.
+    let state: AntigravityAccountState?
     let loading: Bool
-    /// The Gemini engine is registered in this run of Ensemble.
-    var engineRunning = false
-    /// Gemini models the store lists.
-    var modelCount = 0
-
-    private var state: AntigravityAccountState? {
-        install.map { AntigravityAccountState(installed: $0.installed, engineRunning: engineRunning, modelCount: modelCount) }
-    }
 
     var body: some View {
         AccountCard {
             AccountHeader(title: "Google AI", subtitle: subtitle, status: status)
-            if let state, state.availability == .notInstalled {
-                SetupStepsView(steps: [
-                    .text("Install Google's Antigravity command line tool:"),
-                    .command("brew install --cask antigravity-cli"),
-                    .text("Then run agy once in Terminal to sign in with your Google account, and reopen Ensemble."),
-                ])
-            } else if let state {
-                SetupStepsView(steps: state.notes.map { .text($0) })
+            if let state {
+                SetupStepsView(steps: Self.steps(for: state))
             }
+        }
+    }
+
+    /// Install steps when `agy` is missing, the command to run when nobody is signed in, otherwise the state's notes.
+    static func steps(for state: AntigravityAccountState) -> [SetupStep] {
+        switch state.availability {
+        case .notInstalled:
+            [.text("Install Google's Antigravity command line tool:"),
+             .command("brew install --cask antigravity-cli"),
+             .text("Run agy in Terminal to sign in with your Google account, then quit and reopen Ensemble.")]
+        case .notSignedIn:
+            state.notes.map { .text($0) } + [.command("agy")]
+        case .needsRestart, .problem, .noModels, .ready:
+            state.notes.map { .text($0) }
         }
     }
 
@@ -119,7 +122,7 @@ struct AntigravityAccountRow: View {
         guard let state else { return loading ? .working("Checking") : .off("Unknown") }
         switch state.availability {
         case .notInstalled: return .off(state.statusText)
-        case .needsRestart, .noModels: return .warning(state.statusText)
+        case .needsRestart, .notSignedIn, .problem, .noModels: return .warning(state.statusText)
         case .ready: return .good(state.statusText)
         }
     }

@@ -72,11 +72,15 @@ final class AccountsModel {
     let store: SessionStore?
     let openCode: OpenCodeClient?
     let claude: ClaudeCodeEngine?
+    /// The Gemini engine, when this run of Ensemble registered it (it does at launch, if `agy` is installed).
+    let gemini: ACPEngine?
 
     private(set) var integrations: [OpenCodeIntegration] = []
     private(set) var claudeState: ClaudeAuthState?
     private(set) var claudeLimits: ClaudePlanLimits?
     private(set) var antigravity: AntigravityInstall?
+    /// The Gemini engine's own sign-in check.
+    private(set) var geminiAuth: ACPAuthState?
     private(set) var loading = false
     private(set) var loadError: String?
     private(set) var flows: [String: SignInFlow] = [:]
@@ -90,9 +94,11 @@ final class AccountsModel {
         if let router = store.engine as? EngineRouter {
             openCode = router.engine(OpenCodeClient.self)
             claude = router.engine(ClaudeCodeEngine.self)
+            gemini = router.registration(id: ACPAgentRegistry.antigravity.id)?.engine as? ACPEngine
         } else {
             openCode = store.engine as? OpenCodeClient
             claude = store.engine as? ClaudeCodeEngine
+            gemini = nil
         }
     }
 
@@ -102,6 +108,7 @@ final class AccountsModel {
         store = nil
         openCode = nil
         claude = nil
+        gemini = nil
         self.integrations = integrations
         self.claudeState = claudeState
         self.claudeLimits = claudeLimits
@@ -110,19 +117,17 @@ final class AccountsModel {
 
     var hasEngine: Bool { openCode != nil || claude != nil }
 
-    /// Snapshots and previews say whether the Gemini engine runs and how many models it lists.
-    var geminiOverride: (engineRunning: Bool, modelCount: Int)?
+    /// Snapshots and previews set what the Google AI row shows.
+    var geminiOverride: AntigravityAccountState?
 
-    /// The Gemini engine (Google's `agy`) is registered in this run. It is registered at launch, when `agy` is found.
-    var geminiEngineRunning: Bool {
-        if let geminiOverride { return geminiOverride.engineRunning }
-        return (store?.engine as? EngineRouter)?.registration(id: ACPAgentRegistry.antigravity.id) != nil
-    }
-
-    /// Gemini models the store lists for that engine.
-    var geminiModelCount: Int {
-        if let geminiOverride { return geminiOverride.modelCount }
-        return store?.models.filter { $0.ref.providerID == ACPAgentRegistry.antigravity.id }.count ?? 0
+    /// What is true about Gemini agents now: `agy` on disk, the engine registered at launch, the engine's own sign-in
+    /// check, and the Gemini models the store lists. Nil until the first check has looked for `agy`.
+    var geminiState: AntigravityAccountState? {
+        if let geminiOverride { return geminiOverride }
+        guard let antigravity else { return nil }
+        let models = store?.models.filter { $0.ref.providerID == ACPAgentRegistry.antigravity.id }.count ?? 0
+        return AntigravityAccountState(installed: antigravity.installed, engineRunning: gemini != nil,
+                                       signedIn: geminiAuth?.signedIn, problem: geminiAuth?.problem, modelCount: models)
     }
     var hasClaudeEngine: Bool { claude != nil || claudeState != nil }
 
@@ -181,6 +186,7 @@ final class AccountsModel {
         async let claudeState = claude?.authState(refresh: refresh)
         async let claudeLimits = claude?.planLimits()
         async let antigravity = AntigravityInstall.detect()
+        async let geminiAuth = gemini?.authState(refresh: refresh)
         if let openCode {
             do {
                 integrations = try await openCode.integrations()
@@ -192,6 +198,7 @@ final class AccountsModel {
         self.claudeState = await claudeState
         self.claudeLimits = await claudeLimits
         self.antigravity = await antigravity
+        self.geminiAuth = await geminiAuth
         if refresh { await store?.refreshProviders() }
     }
 
