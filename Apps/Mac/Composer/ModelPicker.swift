@@ -92,7 +92,7 @@ struct ModelPickerView: View {
         let top = ModelCatalog.topFolder(for: current, in: folders)
         VStack(alignment: .leading, spacing: 0) {
             // Do not auto-focus on appear so 1 to 9 shortcuts work immediately; once focused, digits type into search.
-            InputField("Search models", text: $query, icon: "magnifyingglass", height: theme.z(28))
+            InputField("Search models", text: $query, icon: "magnifyingglass", height: 28)
                 .focused($searchFocused)
                 .padding(theme.z(8))
             AdaptiveScroll(.vertical) {
@@ -373,7 +373,7 @@ struct ModelPickerView: View {
                     .font(theme.font(size: 12.5, weight: .medium))
                     .foregroundStyle(theme.textPrimary)
             }
-            InputField("Paste your key", text: $keyText, secure: true, height: theme.z(28))
+            InputField("Paste your key", text: $keyText, secure: true, height: 28)
                 .onSubmit { saveKey(choice, option: option, target: target) }
             Text(target.storage == .keychain ? "Saved in your login Keychain, used only by Claude agents set to this key."
                  : "Saved in OpenCode's credential store.")

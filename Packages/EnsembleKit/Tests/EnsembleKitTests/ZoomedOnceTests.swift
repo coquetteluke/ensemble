@@ -13,17 +13,9 @@ import Testing
         ("AgentDots", "size"), ("InputField", "height"),
     ]
 
-    /// Sites found on 2026-11-27 in files that other work in the same round owns, by file name. A file may hold at
-    /// most this many; take its line out once the file is fixed. Every other file must hold none.
-    static let waitingOnOtherOwners: [String: Int] = [
-        "ModelPicker.swift": 2,
-        "SideQuestionPanel.swift": 1,
-        "AccountsSettingsView.swift": 1,
-        "AccountComponents.swift": 1,
-        "SubscriptionRows.swift": 1,
-        "CustomizationsView.swift": 3,
-        "CustomizationsRows.swift": 2,
-    ]
+    /// Files allowed to hold sites for now, by file name, with how many. Empty since every site found on 2026-11-27
+    /// was fixed; every file must hold none.
+    static let waitingOnOtherOwners: [String: Int] = [:]
 
     /// Line numbers (from 1) of calls in `text` that hand a self-zooming argument a value already zoomed.
     static func zoomedTwice(in text: String) -> [Int] {

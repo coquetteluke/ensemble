@@ -87,7 +87,7 @@ struct SideQuestionPanel: View {
             .foregroundStyle(theme.danger)
         } else if answer.isEmpty {
             HStack(spacing: theme.z(8)) {
-                Spinner(size: theme.z(11))
+                Spinner(size: 11)
                 Text("Answering")
                     .font(theme.font(size: 12.5))
                     .foregroundStyle(theme.textTertiary)
