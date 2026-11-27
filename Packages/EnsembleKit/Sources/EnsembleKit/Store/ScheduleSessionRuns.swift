@@ -5,7 +5,7 @@ import Foundation
 /// OpenCode on the private server, Gemini refuses), and the transcript, permission prompts and Hub work as usual.
 extension SessionStore: ScheduleRunner {
     public func scheduleRefusal(for task: ScheduledTask) -> String? {
-        var model = task.model ?? defaultModel
+        var model = task.model ?? defaultModel(forFolder: task.directory)
         if let sessionID = task.continueSessionID {
             guard let session = byID[sessionID] else { return "The session it continues was deleted." }
             if isRunning(sessionID) || !(queues[sessionID] ?? []).isEmpty { return "The session it continues was busy." }
@@ -76,7 +76,7 @@ extension SessionStore: ScheduleRunner {
     /// Creates a session for a scheduled run without selecting it (whatever you are looking at stays on screen).
     func createScheduledSession(directory: String, model: ModelRef?, permissionMode: PermissionMode,
                                 title: String) async throws -> SessionModel {
-        let info = try await engine.createSession(directory: directory, model: model ?? defaultModel, agent: nil,
+        let info = try await engine.createSession(directory: directory, model: model ?? defaultModel(forFolder: directory), agent: nil,
                                                   permissionMode: permissionMode, parentID: nil)
         let session = upsertSession(info)
         session.permissionMode = permissionMode

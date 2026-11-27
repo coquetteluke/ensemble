@@ -114,7 +114,9 @@ extension SessionStore {
         }
         let prompt = SafetyCheckClassifier.prompt(for: query, nonce: check.makeNonce())
         let ref = model.ref
-        let outcome = await SafetyCheckClassifier.run(timeout: limit) {
+        // A model on this Mac gets longer: it may have to load first.
+        let answerLimit = check.settings.timeout(for: model)
+        let outcome = await SafetyCheckClassifier.run(timeout: answerLimit) {
             try await support.generateSafetyCheckText(prompt: prompt, model: ref)
         }
         switch outcome {
@@ -128,7 +130,7 @@ extension SessionStore {
             return (answer.verdict, .model, answer.reason, ref)
         case .timedOut:
             check.addUsage(rootSessionID: rootSessionID, prompt: prompt, answer: nil, model: model)
-            return (.ask, .failed, "The safety check took longer than \(Self.seconds(limit))", ref)
+            return (.ask, .failed, "The safety check took longer than \(Self.seconds(answerLimit))", ref)
         case .failed(let message):
             return (.ask, .failed, "The safety check failed: \(SafetyCheckClassifier.cleanReason(message))", ref)
         }
