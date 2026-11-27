@@ -36,11 +36,13 @@ public struct FolderRuleEntry: Hashable, Sendable, Identifiable {
 /// - Pass `fileURL: nil` for rules that live only in memory (previews, snapshots, tests).
 @Observable @MainActor
 public final class FolderRules {
-    /// `folder-rules.json` in Ensemble's support folder for the app. Nil for previews and outside an app bundle (test
-    /// runners), so those never read or write the real file.
-    public nonisolated static func defaultURL(isPreview: Bool, bundle: Bundle = .main) -> URL? {
-        guard !isPreview, bundle.bundleURL.pathExtension == "app" else { return nil }
-        return EnsembleSupportFolder.url.appendingPathComponent("folder-rules.json")
+    /// `folder-rules.json` in Ensemble's support folder for the app. Nil for previews, for a run on sample data (a
+    /// snapshot render builds stores on engines that are not the preview engine) and outside an app bundle (test
+    /// runners), so those never read the real file or move an unreadable one aside (`SavedFilesGuard`).
+    public nonisolated static func defaultURL(isPreview: Bool, bundle: Bundle = .main,
+                                              sampleData: Bool = SavedFilesGuard.usesSampleData()) -> URL? {
+        SavedFilesGuard.appFile(EnsembleSupportFolder.url.appendingPathComponent("folder-rules.json"),
+                                isPreview: isPreview || sampleData, bundle: bundle)
     }
 
     public let fileURL: URL?

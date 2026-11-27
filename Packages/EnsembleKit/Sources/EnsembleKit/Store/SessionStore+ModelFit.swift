@@ -17,7 +17,7 @@ extension SessionStore {
     public func fitWarnings(for model: ModelRef?, sending request: ModelFitRequest, leavingOut: ModelRef? = nil) -> [ModelFitWarning] {
         guard let info = self.model(for: model) else { return [] }
         let offered = leavingOut.map { skipped in models.filter { !ModelFit.same($0.ref, skipped) } } ?? models
-        return ModelFit.warnings(for: info, sending: request, among: offered, appDefault: defaultModel)
+        return ModelFit.warnings(for: info, sending: request, among: offered, appDefault: appDefaultModel)
     }
 
     /// What will not work when a new session starts on `model`.

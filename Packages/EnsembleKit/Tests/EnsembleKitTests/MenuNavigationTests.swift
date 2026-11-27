@@ -54,6 +54,30 @@ import Testing
         }
     }
 
+    @Test func returnWithNoRowHighlightedClosesTheMenuInsteadOfReachingTheMessageBox() {
+        // A menu is open over the message box and the arrow keys have not been used: Return or Enter closes the menu.
+        // Passed on, it would send the draft behind the menu.
+        #expect(MenuNavigation.result(for: "\r", highlighted: nil as String?, in: rows) == .close)
+        #expect(MenuNavigation.result(for: "\u{3}", highlighted: nil as String?, in: rows) == .close)
+        // A highlight that left the list (the row was greyed out while open) picks nothing either.
+        #expect(MenuNavigation.result(for: "\r", highlighted: "gone", in: rows) == .close)
+        // Space still types a space.
+        #expect(MenuNavigation.result(for: " ", highlighted: nil as String?, in: rows) == .pass)
+        #expect(MenuNavigation.closesWithoutPick("\r"))
+        #expect(MenuNavigation.closesWithoutPick("\u{3}"))
+        #expect(!MenuNavigation.closesWithoutPick(" "))
+        #expect(!MenuNavigation.closesWithoutPick("d"))
+    }
+
+    @Test func aHighlightedRowIsPickedAndOtherKeysPassOn() {
+        #expect(MenuNavigation.result(for: "\r", highlighted: "state", in: rows) == .pick("state"))
+        #expect(MenuNavigation.result(for: " ", highlighted: "state", in: rows) == .pick("state"))
+        #expect(MenuNavigation.result(for: "\u{F701}", highlighted: "state", in: rows) == .highlight("date"))
+        #expect(MenuNavigation.result(for: "\u{F700}", highlighted: nil as String?, in: rows) == .highlight("date"))
+        #expect(MenuNavigation.result(for: "x", highlighted: "state", in: rows) == .pass)
+        #expect(MenuNavigation.result(for: "\u{F701}", highlighted: nil as String?, in: [String]()) == .highlight(nil))
+    }
+
     @Test func aMenuOfOneRowStaysOnIt() {
         #expect(MenuNavigation.highlight(after: .down, from: "only", in: ["only"]) == "only")
         #expect(MenuNavigation.highlight(after: .up, from: "only", in: ["only"]) == "only")

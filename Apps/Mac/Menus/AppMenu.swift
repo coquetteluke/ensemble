@@ -137,16 +137,21 @@ extension View {
 final class AppMenuKeys {
     var highlighted: String?
 
-    /// Up and Down move over the rows that can be picked; Return or Space picks the row they are on.
+    /// Up and Down move over the rows that can be picked; Return or Space picks the row they are on. Return or Enter
+    /// with no row highlighted closes the menu, so it never reaches the message box behind it and sends the draft.
     func handle(_ key: Character, sections: [AppMenuSection], dismiss: MenuDismiss) -> Bool {
-        guard let move = MenuNavigation.move(for: key) else { return false }
         let rows = sections.flatMap(\.items).filter(\.enabled)
-        if move == .activate {
-            guard let item = rows.first(where: { $0.id == highlighted }) else { return false }
+        switch MenuNavigation.result(for: key, highlighted: highlighted, in: rows.map(\.id)) {
+        case .pass:
+            return false
+        case .highlight(let id):
+            highlighted = id
+        case .pick(let id):
+            guard let item = rows.first(where: { $0.id == id }) else { return false }
             Self.pick(item, dismiss: dismiss)
-            return true
+        case .close:
+            dismiss()
         }
-        highlighted = MenuNavigation.highlight(after: move, from: highlighted, in: rows.map(\.id))
         return true
     }
 

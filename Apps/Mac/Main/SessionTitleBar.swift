@@ -55,7 +55,12 @@ struct SessionTitleControl: View {
                 if SessionRowMenu.confirmsDelete(key) { deleteSession() }
                 return true
             }
-            guard let item = SessionMenu.item(forKey: key, in: menuState) else { return false }
+            guard let item = SessionMenu.item(forKey: key, in: menuState) else {
+                // Return or Enter closes the menu: passed on, it would send the draft in the message box behind it.
+                guard MenuNavigation.closesWithoutPick(key) else { return false }
+                showMenu = false
+                return true
+            }
             pick(item)
             return true
         }))
