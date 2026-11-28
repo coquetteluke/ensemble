@@ -6,7 +6,7 @@
 
 Ensemble is a native Mac app, with an iPhone remote, for coding with Claude, GPT, Grok, Gemini, or any model you have an API key for. Each model is a full coding agent with real tools. Put several on one project as equal teammates and let them debate a decision, or split a job and build it together while you watch every message they send each other.
 
-> Status: early development (started November 17 2026). Kinda ready for daily use. I use it. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
+> Status: early development (started November 17, 2026). Kinda ready for daily use. I use it. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Download
 
