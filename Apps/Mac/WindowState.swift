@@ -1012,8 +1012,8 @@ final class WindowState {
                 Task { await store.askSideQuestion(args, about: session.id) }
             }
         case "help":
-            store.addNotice("Return sends, Shift-Return adds a line, Shift-Tab switches the permission mode, Esc stops the agent, "
-                            + "Command-semicolon asks a side question, "
+            store.addNotice("Return sends, Shift-Return adds a line, Shift-Tab switches the permission mode, "
+                            + "Esc or Command-period stops the agent, Command-semicolon asks a side question, "
                             + "Command-1 to 9 switch sessions, Option-Command-I shows the context panel. Type / for commands.", to: session.id)
         default:
             guard store.commandsControl != nil, store.engineHasCommand(name, sessionID: session.id) else { return false }

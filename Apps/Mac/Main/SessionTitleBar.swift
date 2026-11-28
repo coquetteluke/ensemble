@@ -43,9 +43,9 @@ struct SessionTitleControl: View {
             // Clicking anywhere else saves, like a Finder rename. The keyboard stays where the click put it.
             if !focused && renaming { commitRename(returnKeyboard: false) }
         }
-        // Escape cancels the rename or closes the menu. Without this it would reach Session > Stop while the agent
-        // works, because menu shortcuts are tried before a field or a popover sees the key. The menu's letter keys
-        // are read here too, so its list never takes the keyboard away from the message box.
+        // Escape cancels the rename or closes the menu, and goes no further: the menu leaves the keyboard in the
+        // message box, where Escape would stop a working agent. The menu's letter keys are read here too, so its list
+        // never takes the keyboard away from the message box.
         .background(EscapeKeyMonitor(isActive: renaming || showMenu, onEscape: {
             if showMenu { showMenu = false } else { cancelRename() }
         }, onKey: { key in
@@ -315,9 +315,11 @@ struct SessionMenuList: View {
     }
 }
 
-/// Takes a bare Escape while `isActive`, so cancelling a rename or closing a popover never reaches Session > Stop
-/// (which is also Escape). `onKey` gets any other key pressed without a modifier and says whether it used it; a
-/// popover that reads its keys this way does not have to take the keyboard from the field that had it.
+/// Takes a bare Escape while `isActive`, so cancelling a rename or closing a popover goes no further (a popover that
+/// leaves the keyboard in the message box would otherwise hand it Escape, which stops a working agent). `onKey` gets
+/// any other key pressed without a modifier and says whether it used it; a popover that reads its keys this way does
+/// not have to take the keyboard from the field that had it. While an open or save panel runs, or the text view with
+/// the keyboard holds input-method text, keys are left alone: they are the panel's or the input method's.
 struct EscapeKeyMonitor: View {
     let isActive: Bool
     let onEscape: () -> Void
@@ -340,7 +342,7 @@ struct EscapeKeyMonitor: View {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard modifiers.isEmpty else { return event }
+            guard modifiers.isEmpty, !MainActor.assumeIsolated({ Self.leavesKeysAlone(for: event) }) else { return event }
             if event.keyCode == 53 {
                 MainActor.assumeIsolated { onEscape() }
                 return nil
@@ -353,5 +355,13 @@ struct EscapeKeyMonitor: View {
     private func remove() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+    }
+
+    /// An open or save panel runs or has the keyboard (its keys are its own, even with a question on screen behind it),
+    /// or the text view with the keyboard is in the middle of input-method text (Escape cancels that, Return confirms it).
+    static func leavesKeysAlone(for event: NSEvent) -> Bool {
+        if NSApp.modalWindow != nil || event.window is NSSavePanel { return true }
+        let responder = (event.window ?? NSApp.keyWindow)?.firstResponder
+        return (responder as? any NSTextInputClient)?.hasMarkedText() ?? false
     }
 }

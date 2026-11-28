@@ -114,11 +114,17 @@ struct ComposerView: View {
                 }
         }
         .background { sideQuestionShortcut }
-        // Session > Stop is a bare Escape, and menu shortcuts are tried before the message field sees the key: with
-        // a menu open here and the keyboard in the message field, Escape closes the menu and the agent keeps working.
+        // With a menu open here and the keyboard in the message field, Escape closes the menu and the agent keeps
+        // working; with no menu open, Escape in the field stops a working agent (`handleKey`).
         .background(ComposerEscapeMonitor(isActive: !slashMatches.isEmpty || mentionMenuOpen, sessionID: session.id,
                                           fieldHasKeyboard: { textEditor.hasKeyboard(in: $0) },
                                           onEscape: { _ = handleKey(.escape) }))
+        // A menu of the row open over the box closes on Escape wherever the keyboard is, and the key goes no further.
+        .background(EscapeKeyMonitor(isActive: rowMenuOpen, onEscape: { _ = closeRowMenus() }))
+        // Escape with nothing in the window holding the keyboard (after a click on the transcript) is the box's.
+        .background {
+            if !isSnapshot { StopEscapeKey(onEscape: escapeWithNothingFocused) }
+        }
         .task(id: MentionSearch(typed: mention.query?.text, folder: session.directory)) { await searchMentionFiles() }
         .task(id: session.info.model?.description) { await store.loadModelOptions(for: session.info.model) }
         .task(id: session.directory) { await store.loadCommands(directory: session.directory) }
@@ -301,10 +307,9 @@ struct ComposerView: View {
             return recallMessage(older: key == .recallOlder)
         }
         if matches.isEmpty, mentionMenuOpen { return handleMentionKey(key) }
-        if matches.isEmpty, key == .escape, store.sideQuestions[session.id] != nil {
-            Task { await store.closeSideQuestion(for: session.id) }
-            return true
-        }
+        // A menu of the row is open over the box: Return or Enter closes it, and the draft is not sent behind it.
+        if key == .submit, closeRowMenus() { return true }
+        if matches.isEmpty, key == .escape { return escapeWithNoMenu() }
         guard !matches.isEmpty else { return false }
         switch key {
         case .up: slashSelection = max(0, min(slashSelection, matches.count - 1) - 1)
@@ -315,6 +320,44 @@ struct ComposerView: View {
         case .recallOlder, .recallNewer: return false
         }
         return true
+    }
+
+    // MARK: Escape and the row's menus
+
+    /// A menu of the row is open: permission mode, model, effort or the prompt library.
+    private var rowMenuOpen: Bool { showModeMenu || showModelMenu || showEffortMenu || showPromptLibrary }
+
+    /// Closes the row's open menu; false when none was open.
+    private func closeRowMenus() -> Bool {
+        guard rowMenuOpen else { return false }
+        showModeMenu = false
+        showModelMenu = false
+        showEffortMenu = false
+        showPromptLibrary = false
+        return true
+    }
+
+    /// Escape for the message box with neither the `/` nor the `@` menu open: dictation stops first, then the side
+    /// question panel closes, then a working agent stops (Session > Stop). Not while a popover, an open or save panel
+    /// or another window has the key: that Escape is theirs.
+    private func escapeWithNoMenu() -> Bool {
+        if liveDictation.isRecording {
+            liveDictation.stop()
+            return true
+        }
+        if store.sideQuestions[session.id] != nil {
+            Task { await store.closeSideQuestion(for: session.id) }
+            return true
+        }
+        guard session.isWorking, StopKeys.escapeMayStop(in: textEditor.window) else { return false }
+        Task { await store.stop(session.id) }
+        return true
+    }
+
+    /// Escape with nothing in the window holding the keyboard: the selected session's message box takes it.
+    private func escapeWithNothingFocused() -> Bool {
+        guard store.selectedSessionID == session.id, !rowMenuOpen, slashMatches.isEmpty, !mentionMenuOpen else { return false }
+        return escapeWithNoMenu()
     }
 
     // MARK: Message recall
@@ -828,7 +871,7 @@ struct ComposerView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(FilledHoverButtonStyle())
-            .help("Stop (Esc)")
+            .help("Stop (Esc or Command-period)")
             .accessibilityLabel("Stop")
         } else {
             Button {

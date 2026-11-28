@@ -393,6 +393,7 @@ enum SnapshotRenderer {
             SnapshotGroup(["refine-"]) { UIRefinementSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["local-models"]) { LocalModelsSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["task-routing-"]) { TaskRoutingSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["stop-keys"]) { StopKeysCheck.render(to: $0, zoom: $1) },
         ]
         // Files a group wrote under a name its list above does not cover: `--only` would not find them.
         var unlisted: [String] = []
@@ -808,5 +809,418 @@ private struct ComposerEffortSnapshot: View {
             StatusLine(store: store, session: session, window: window)
         }
         .padding(24)
+    }
+}
+
+/// Session > Stop's keys, with real key events sent to windows that are never shown. A menu bar holding only
+/// Session > Stop, on the key the app gives it (`StopKeys`), stands in for the app's menu bar, which a snapshot run does
+/// not have; the message box's own Escape stops through the session store, which holds the session's queue.
+@MainActor
+private enum StopKeysCheck {
+    static func render(to directory: URL, zoom: CGFloat) -> [String] {
+        var paths: [String] = []
+        let list = ShortcutOverlayPanel(search: SearchCenter())
+            .padding(24)
+            .frame(width: (ShortcutOverlayPanel.width + 48) * zoom, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Theme.dark.background)
+            .ensembleTheme()
+            .environment(\.colorScheme, .dark)
+            .environment(\.isSnapshot, true)
+            .environment(\.zoom, zoom)
+        let renderer = ImageRenderer(content: list)
+        renderer.scale = 2
+        let url = directory.appendingPathComponent("stop-keys-shortcut-list.png")
+        if let image = renderer.cgImage,
+           let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, image, nil)
+            if CGImageDestinationFinalize(destination) { paths.append(url.path) }
+        }
+        check()
+        return paths
+    }
+
+    private static func check() {
+        let menu = StopMenuProbe()
+        let previousMenu = NSApp.mainMenu
+        defer { NSApp.mainMenu = previousMenu }
+        menu.install(key: StopKeys.menuKey, modifiers: StopKeys.menuModifiers)
+
+        // The message box: its menu closes on Escape and the agent keeps working; Return with the menu open closes it
+        // and sends nothing, the next Return sends; with no menu open Escape stops the agent. The model has no effort
+        // levels, so the effort menu opens with no popover window, which a window that is never shown cannot hold.
+        guard let box = ComposerHost(model: ModelRef(providerID: "ollama", id: "qwen2.5-coder:7b")) else {
+            print("Stop keys check: no sample session")
+            return
+        }
+        box.focusMessageBox()
+        box.window.requestedMenu = .effort
+        box.spin(0.3)
+        box.key(53, "\u{1B}")
+        let menuEscapeKeepsWorking = !box.stopped && menu.stops == 0
+        box.typeText("Hello")
+        box.window.requestedMenu = .effort
+        box.spin(0.3)
+        box.key(36, "\r")
+        let returnClosesMenu = box.draft == "Hello" && box.queued == 0
+        box.key(36, "\r")
+        let nextReturnSends = box.draft.isEmpty && box.queued == 1
+        box.key(53, "\u{1B}")
+        let escapeStops = box.stopped && menu.stops == 0
+        box.close()
+
+        // A popover window with the keyboard: its own Escape closes it. Without a monitor of its own, the old bare
+        // Escape on Session > Stop took the key before it (the control).
+        let behind = ComposerHost()
+        behind?.focusMessageBox()
+        let popover = PopoverProbe()
+        popover.key(53, "\u{1B}")
+        let popoverCloses = popover.view.cancels == 1 && menu.stops == 0 && behind?.stopped == false
+        popover.close()
+        menu.install(key: .escape, modifiers: [])
+        let oldPopover = PopoverProbe()
+        oldPopover.key(53, "\u{1B}")
+        let oldShortcutTookIt = oldPopover.view.cancels == 0 && menu.stops == 1
+        oldPopover.close()
+        menu.stops = 0
+        menu.install(key: StopKeys.menuKey, modifiers: StopKeys.menuModifiers)
+        behind?.close()
+
+        // Other fields in the window with the message box: the sidebar's search, and a rename field whose own Escape
+        // (`onExitCommand`) cancels it.
+        let fields = FieldsProbe()
+        let fieldsHost = ComposerHost(above: AnyView(FieldsProbeView(probe: fields)))
+        var searchKeepsWorking = false, renameCancels = false
+        if let fieldsHost, case let textFields = fieldsHost.textFields(), textFields.count == 2 {
+            fieldsHost.offscreen.makeFirstResponder(textFields[0])
+            fieldsHost.spin(0.2)
+            fieldsHost.key(53, "\u{1B}")
+            searchKeepsWorking = !fieldsHost.stopped && menu.stops == 0
+            fieldsHost.offscreen.makeFirstResponder(textFields[1])
+            fieldsHost.spin(0.2)
+            fieldsHost.key(53, "\u{1B}")
+            renameCancels = fields.exits == 1 && !fieldsHost.stopped && menu.stops == 0
+        }
+        fieldsHost?.close()
+
+        // A page in the window: Escape goes back, and nothing stops.
+        var pageClosed = 0
+        let page = KeyHost(size: CGSize(width: 520, height: 300)) {
+            InWindowPage(title: "Sample page", onClose: { pageClosed += 1 }) { Text("Page") }
+        }
+        page.key(53, "\u{1B}")
+        let pageGoesBack = pageClosed == 1 && menu.stops == 0
+        page.close()
+
+        // Command-period is Session > Stop's own key, wherever the keyboard is.
+        let commandPeriod = ComposerHost()
+        commandPeriod?.focusMessageBox()
+        commandPeriod?.key(47, ".", modifiers: .command)
+        let commandPeriodStops = menu.stops == 1 && commandPeriod?.stopped == false
+        commandPeriod?.close()
+
+        // Nothing in the window has the keyboard (a click on the transcript): Escape stops the selected session.
+        let nothing = ComposerHost()
+        nothing?.offscreen.makeFirstResponder(nil)
+        nothing?.spin(0.2)
+        nothing?.key(53, "\u{1B}")
+        let nothingStops = nothing?.stopped == true
+        nothing?.close()
+
+        // A Cancel button in the window with Escape as its key (the dev server question in the browser pane) still
+        // gets Escape first, as it did before Stop moved.
+        let cancel = FieldsProbe()
+        let withCancel = ComposerHost(above: AnyView(Button("Cancel") { cancel.exits += 1 }.keyboardShortcut(.cancelAction)))
+        withCancel?.offscreen.makeFirstResponder(nil)
+        withCancel?.spin(0.2)
+        withCancel?.key(53, "\u{1B}")
+        let cancelButtonFirst = cancel.exits == 1 && withCancel?.stopped == false
+        withCancel?.close()
+
+        // The side question panel (`/btw`) closes on Escape, from the message box and from its own field.
+        var sideClosesFromBox = false, sideClosesFromField = false
+        if let side = ComposerHost() {
+            side.store.openSideQuestion(for: side.session.id)
+            side.spin(0.4)
+            side.focusMessageBox()
+            side.key(53, "\u{1B}")
+            sideClosesFromBox = side.store.sideQuestions[side.session.id] == nil && !side.stopped
+            side.store.openSideQuestion(for: side.session.id)
+            side.spin(0.4)
+            if let field = side.textFields().first {
+                side.offscreen.makeFirstResponder(field)
+                side.spin(0.2)
+                side.key(53, "\u{1B}")
+                sideClosesFromField = side.store.sideQuestions[side.session.id] == nil && !side.stopped
+            }
+            side.close()
+        }
+
+        // A popover's or a rename's Escape monitor leaves Escape to an input method that is composing text, and takes
+        // it again once the text is committed.
+        var monitorEscapes = 0
+        let typing = KeyHost(size: CGSize(width: 320, height: 80)) {
+            TextField("", text: .constant(""))
+                .background(EscapeKeyMonitor(isActive: true, onEscape: { monitorEscapes += 1 }))
+        }
+        var inputMethodKeepsEscape = false
+        if let field = typing.textFields().first {
+            typing.offscreen.makeFirstResponder(field)
+            typing.spin(0.2)
+            let editor = typing.offscreen.firstResponder as? NSTextView
+            editor?.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0),
+                                  replacementRange: NSRange(location: NSNotFound, length: 0))
+            typing.key(53, "\u{1B}")
+            let leftAlone = monitorEscapes == 0
+            editor?.unmarkText()
+            typing.key(53, "\u{1B}")
+            inputMethodKeepsEscape = leftAlone && editor != nil && monitorEscapes == 1
+        }
+        typing.close()
+
+        print("Stop keys check: Escape in the message box stops a working agent \(escapeStops), "
+              + "Escape with a popover window key closes it and does not stop \(popoverCloses), "
+              + "the old bare-Escape shortcut took that key before the popover \(oldShortcutTookIt), "
+              + "Escape in the sidebar search does not stop \(searchKeepsWorking), "
+              + "Escape in a rename field cancels it and does not stop \(renameCancels), "
+              + "Escape on a page goes back and does not stop \(pageGoesBack), "
+              + "Escape closes a message box menu and does not stop \(menuEscapeKeepsWorking), "
+              + "Return with a message box menu open closes it and does not send \(returnClosesMenu), the next Return sends \(nextReturnSends), "
+              + "Command-period stops \(commandPeriodStops), Escape with nothing holding the keyboard stops \(nothingStops), "
+              + "a Cancel button with the Escape key still gets it first \(cancelButtonFirst), "
+              + "Escape closes the side question from the message box \(sideClosesFromBox) and from its own field \(sideClosesFromField), "
+              + "a key monitor leaves Escape to input-method text \(inputMethodKeepsEscape)")
+    }
+
+    static func spin(_ seconds: TimeInterval) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    static func send(_ code: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = [], to window: NSWindow) {
+        if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                        context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                        isARepeat: false, keyCode: code) {
+            NSApp.sendEvent(event)
+        }
+        spin(0.3)
+    }
+
+    /// Session > Stop alone in a menu bar, counting its presses.
+    @MainActor
+    final class StopMenuProbe: NSObject {
+        var stops = 0
+
+        @objc func stop(_ sender: Any?) { stops += 1 }
+
+        func install(key: KeyEquivalent, modifiers: EventModifiers) {
+            var flags: NSEvent.ModifierFlags = []
+            if modifiers.contains(.command) { flags.insert(.command) }
+            if modifiers.contains(.option) { flags.insert(.option) }
+            if modifiers.contains(.control) { flags.insert(.control) }
+            if modifiers.contains(.shift) { flags.insert(.shift) }
+            let item = NSMenuItem(title: "Stop", action: #selector(stop(_:)), keyEquivalent: String(key.character))
+            item.keyEquivalentModifierMask = flags
+            item.target = self
+            let session = NSMenu(title: "Session")
+            session.addItem(item)
+            let sessionItem = NSMenuItem(title: "Session", action: nil, keyEquivalent: "")
+            sessionItem.submenu = session
+            let bar = KeyWindowMenuBar(title: "Main")
+            bar.addItem(sessionItem)
+            NSApp.mainMenu = bar
+        }
+    }
+
+    /// The stand-in menu bar. A window that is never shown is never the key window, so after the menu bar AppKit drops
+    /// a key pressed in it. This bar hands the key on the way AppKit hands it to the key window: the window's own key
+    /// equivalents first, then the menu bar's, then the window's first responder.
+    final class KeyWindowMenuBar: NSMenu {
+        /// The key last handed on, so a key the menu bar is asked about twice is still pressed once.
+        private var handedOn: TimeInterval?
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard event.type == .keyDown, event.window != nil else { return super.performKeyEquivalent(with: event) }
+            if handedOn == event.timestamp { return true }
+            handedOn = event.timestamp
+            nonisolated(unsafe) let pressed = event
+            let taken = MainActor.assumeIsolated { pressed.window?.performKeyEquivalent(with: pressed) ?? false }
+            if taken || super.performKeyEquivalent(with: event) { return true }
+            MainActor.assumeIsolated { pressed.window?.sendEvent(pressed) }
+            return true
+        }
+    }
+
+    /// A view in a window that is never shown.
+    @MainActor
+    final class KeyHost {
+        let offscreen: NSWindow
+        let hosting: NSView
+
+        init<V: View>(size: CGSize, @ViewBuilder _ view: () -> V) {
+            let root = view()
+                .frame(width: size.width, height: size.height, alignment: .bottom)
+                .background(Theme.dark.background)
+                .ensembleTheme()
+                .environment(\.colorScheme, .dark)
+                .environment(SnapshotRenderer.power)
+            let hosting = NSHostingView(rootView: root)
+            hosting.sizingOptions = []
+            let frame = NSRect(origin: .zero, size: size)
+            offscreen = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            offscreen.isReleasedWhenClosed = false
+            offscreen.contentView = hosting
+            hosting.frame = frame
+            self.hosting = hosting
+            StopKeysCheck.spin(0.5)
+        }
+
+        func key(_ code: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) {
+            StopKeysCheck.send(code, characters, modifiers: modifiers, to: offscreen)
+        }
+
+        func spin(_ seconds: TimeInterval) { StopKeysCheck.spin(seconds) }
+
+        /// The views leave the window before it closes, so their key monitors go with them (`OffscreenKeyHost.close`).
+        func close() {
+            offscreen.contentView = nil
+            spin(0.1)
+            offscreen.close()
+            spin(0.1)
+        }
+
+        func textFields() -> [NSTextField] {
+            func find(_ view: NSView) -> [NSTextField] {
+                var found: [NSTextField] = []
+                if let field = view as? NSTextField, field.isEditable { found.append(field) }
+                for child in view.subviews { found += find(child) }
+                return found
+            }
+            return find(hosting).sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        }
+    }
+
+    /// The real message box over a working session, under whatever `above` draws.
+    @MainActor
+    final class ComposerHost {
+        let store: SessionStore
+        let session: SessionModel
+        let window = WindowState()
+        private let host: KeyHost
+
+        var offscreen: NSWindow { host.offscreen }
+
+        init?(model: ModelRef? = nil, above: AnyView? = nil) {
+            var seed = PreviewData.seed()
+            seed.activities[PreviewData.mainSessionID] = .working
+            seed.permissions.removeAll { $0.sessionID == PreviewData.mainSessionID }
+            if let model, let index = seed.sessions.firstIndex(where: { $0.id == PreviewData.mainSessionID }) {
+                seed.sessions[index].model = model
+            }
+            let store = SessionStore(engine: PreviewEngine(seed: seed, delayScale: 0))
+            store.seed(seed)
+            store.select(PreviewData.mainSessionID)
+            guard let session = store.session(PreviewData.mainSessionID) else { return nil }
+            self.store = store
+            self.session = session
+            window.route = .session
+            let state = window
+            host = KeyHost(size: CGSize(width: 820, height: 360)) {
+                VStack(spacing: 12) {
+                    if let above { above }
+                    ComposerView(store: store, session: session, window: state)
+                }
+                .padding(24)
+            }
+        }
+
+        /// Escape's stop ran: it holds the session's queue.
+        var stopped: Bool { store.isQueueHeld(session.id) }
+        var draft: String { window.draft(for: session.id) }
+        var queued: Int { store.queue(for: session.id).count }
+        func textView() -> NSTextView? {
+            func find(_ view: NSView) -> NSTextView? {
+                if let textView = view as? ComposerNSTextView { return textView }
+                for child in view.subviews { if let found = find(child) { return found } }
+                return nil
+            }
+            return find(host.hosting)
+        }
+
+        func focusMessageBox() {
+            if let textView = textView() { offscreen.makeFirstResponder(textView) }
+            spin(0.2)
+        }
+
+        func typeText(_ text: String) {
+            textView()?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            spin(0.2)
+        }
+
+        func key(_ code: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) {
+            host.key(code, characters, modifiers: modifiers)
+        }
+
+        func textFields() -> [NSTextField] { host.textFields() }
+        func spin(_ seconds: TimeInterval) { host.spin(seconds) }
+        func close() { host.close() }
+    }
+
+    /// A panel whose class name marks it as a popover, holding a view that has the keyboard and closes on Escape the
+    /// way macOS hands it the key (`cancelOperation`).
+    @MainActor
+    final class PopoverProbe {
+        let view = CancelProbeView(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        private let panel: StopKeysPopoverWindow
+
+        init() {
+            panel = StopKeysPopoverWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.contentView = view
+            panel.makeFirstResponder(view)
+            StopKeysCheck.spin(0.2)
+        }
+
+        func key(_ code: UInt16, _ characters: String) { StopKeysCheck.send(code, characters, to: panel) }
+
+        func close() {
+            panel.contentView = nil
+            panel.close()
+            StopKeysCheck.spin(0.1)
+        }
+    }
+
+    final class StopKeysPopoverWindow: NSPanel {}
+
+    final class CancelProbeView: NSView {
+        var cancels = 0
+        override var acceptsFirstResponder: Bool { true }
+        override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
+        override func cancelOperation(_ sender: Any?) { cancels += 1 }
+    }
+
+    /// Counts Escapes that reach the rename field.
+    @MainActor
+    @Observable
+    final class FieldsProbe {
+        var search = ""
+        var rename = "Old title"
+        var exits = 0
+    }
+
+    /// The sidebar's search field and a rename field, side by side.
+    struct FieldsProbeView: View {
+        @Bindable var probe: FieldsProbe
+
+        var body: some View {
+            HStack(spacing: 12) {
+                InputField("Search sessions", text: $probe.search, icon: "magnifyingglass", height: 28)
+                    .frame(width: 240)
+                TextField("", text: $probe.rename)
+                    .textFieldStyle(.plain)
+                    .onExitCommand { probe.exits += 1 }
+                    .frame(width: 240)
+            }
+        }
     }
 }

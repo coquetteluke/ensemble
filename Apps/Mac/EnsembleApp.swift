@@ -289,8 +289,10 @@ struct EnsembleCommands: Commands {
             Button("Send") { if let store = app.store { window.sendDraft(store: store) } }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(app.store == nil)
+            // Command-period, the macOS cancel shortcut. Escape stops the agent from the message box only (`StopKeys`):
+            // as this item's shortcut, the menu bar would take it before any popover, field or page saw it.
             Button("Stop") { if let store = app.store { Task { await store.stop() } } }
-                .keyboardShortcut(.escape, modifiers: [])
+                .keyboardShortcut(StopKeys.menuKey, modifiers: StopKeys.menuModifiers)
                 .disabled(window.route != .session || !(app.store?.selected?.isWorking ?? false))
             Button("Prompt Library") { window.showPromptLibrary.toggle() }
                 .keyboardShortcut("l", modifiers: [.command, .shift])

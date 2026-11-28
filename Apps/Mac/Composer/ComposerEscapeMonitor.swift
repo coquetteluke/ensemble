@@ -2,8 +2,8 @@ import SwiftUI
 import AppKit
 
 /// Takes a bare Escape for the message box while one of its menus (`/` commands, `@` files) is open and the message
-/// field has the keyboard. Session > Stop is a bare Escape too, and menu shortcuts are tried before the field sees
-/// the key, so without this Escape would stop a working agent instead of closing the menu.
+/// field has the keyboard, so the menu closes before anything else sees the key. Escape in the field with no menu open
+/// stops a working agent (`ComposerView.handleKey`); the menu comes first.
 ///
 /// With the keyboard anywhere else (the terminal, a search field, a popover, another window) the key is left alone:
 /// a `/` left in the message box must not swallow Escape for the rest of the app.

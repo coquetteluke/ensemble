@@ -20,10 +20,10 @@ struct MenuDismiss {
 }
 
 extension View {
-    /// A popover menu in the app's own style. Escape closes it and goes no further (a bare Escape is also Session >
-    /// Stop while an agent works, and menu shortcuts are tried before a popover sees the key), and the keyboard
-    /// returns to whatever had it before the menu opened. `onKey` gets every other key pressed without a modifier
-    /// and says whether it used it, so a menu can react to keys without taking the keyboard from the message box.
+    /// A popover menu in the app's own style. Escape closes it and goes no further (the menu leaves the keyboard in the
+    /// message box, where Escape would stop a working agent), and the keyboard returns to whatever had it before the
+    /// menu opened. `onKey` gets every other key pressed without a modifier and says whether it used it, so a menu can
+    /// react to keys without taking the keyboard from the message box.
     func menuPopover<MenuContent: View>(isPresented: Binding<Bool>,
                                         attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds),
                                         arrowEdge: Edge = .bottom,

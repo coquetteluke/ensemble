@@ -3,7 +3,8 @@ import AppKit
 import EnsembleKit
 
 /// Multi-line message field. Return sends, Shift-Return inserts a new line, Shift-Tab cycles the permission mode,
-/// Command-Up and Command-Down walk through the messages already sent (when the composer takes them).
+/// Command-Up and Command-Down walk through the messages already sent (when the composer takes them), Esc goes to the
+/// composer (its menus, then Stop while the agent works).
 /// Grows with its text up to `maxHeight`, then scrolls. Pasting or dropping files or a picture attaches them.
 struct ComposerTextView: NSViewRepresentable {
     @Binding var text: String
@@ -404,6 +405,9 @@ final class ComposerTextEditor {
     func setText(_ text: String, files: [URL], previousFiles: [URL], setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
         coordinator?.setText(text, files: files, previousFiles: previousFiles, setFiles: setFiles) ?? false
     }
+
+    /// The window the message field is in; nil while no field is on screen.
+    var window: NSWindow? { coordinator?.textView?.window }
 
     /// True while the message field has the keyboard. `keyWindow` is the window a key was pressed in: a key pressed
     /// in another window (a popover, a second window) is not the field's.

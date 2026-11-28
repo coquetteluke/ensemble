@@ -295,7 +295,7 @@ enum AppCommandID: String, CaseIterable, Identifiable {
         case .settings: AppShortcut(",")
         case .pairIPhone: AppShortcut("p", [.command, .shift, .option])
         case .sendMessage: AppShortcut(.return, .command)
-        case .stopAgent: AppShortcut(.escape)
+        case .stopAgent: AppShortcut(".")
         case .nextSession: AppShortcut("]", [.command, .shift])
         case .previousSession: AppShortcut("[", [.command, .shift])
         case .jumpNextWaiting: AppShortcut("j", .option)
@@ -437,6 +437,7 @@ enum CommandRegistry {
         ShortcutNote(title: "Send", area: .composer, caps: ["\u{21A9}"]),
         ShortcutNote(title: "Steer now (mid-turn)", area: .composer, caps: ["\u{2325}", "\u{21A9}"]),
         ShortcutNote(title: "New line", area: .composer, caps: ["\u{21E7}", "\u{21A9}"]),
+        ShortcutNote(title: "Stop the agent", area: .composer, caps: ["esc"]),
         ShortcutNote(title: "Next permission mode", area: .composer, caps: ["\u{21E7}", "\u{21E5}"]),
         ShortcutNote(title: "Commands and skills", area: .composer, caps: ["/"]),
         ShortcutNote(title: "Prev / next diff file", area: .view, caps: ["[", "]"]),
