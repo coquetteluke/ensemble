@@ -277,9 +277,10 @@ final class SearchCenter {
         return nil
     }
 
-    func openFile(_ link: FileLink) {
+    func openFile(_ link: FileLink, base overrideBase: String? = nil) {
         if store != nil || rooms != nil {
-            guard let base = activeFileBase, FileLinkCache.diskCheck(link.path, base: base) else { return }
+            guard let base = overrideBase ?? activeFileBase, !base.isEmpty,
+                  FileLinkCache.diskCheck(link.path, base: base) else { return }
         }
         lastOpened = link
         FileViewerOpens.shared.opened()
@@ -308,6 +309,23 @@ final class SearchCenter {
                                       FileLinkCache.diskCheck(link.path, base: base) else { return [] }
                             }
                             return FileActions.menu(for: link) { self.openFile($0) }
+                        })
+    }
+
+    /// File link actions scoped to one split pane's folder: checks containment strictly against that pane's own
+    /// folder and focuses the pane before opening the viewer or menu.
+    func fileLinkActions(for base: String, onInteract: @escaping @MainActor () -> Void) -> FileLinkActions {
+        FileLinkActions(open: { [weak self] link in
+                            onInteract()
+                            self?.openFile(link, base: base)
+                        },
+                        menu: { [weak self] link in
+                            guard let self else { return [] }
+                            if self.store != nil || self.rooms != nil {
+                                guard !base.isEmpty, FileLinkCache.diskCheck(link.path, base: base) else { return [] }
+                            }
+                            onInteract()
+                            return FileActions.menu(for: link) { self.openFile($0, base: base) }
                         })
     }
 }

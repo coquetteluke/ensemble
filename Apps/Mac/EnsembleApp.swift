@@ -291,19 +291,20 @@ struct EnsembleCommands: Commands {
                 .keyboardShortcut("u", modifiers: [.command, .option])
                 .disabled(app.store == nil)
             Divider()
+            let liveTabCount = app.store.map { window.liveTabs(store: $0, rooms: app.rooms).count } ?? 0
             Button("Next Tab") {
                 if let store = app.store { window.selectAdjacentTab(1, store: store, rooms: app.rooms) }
             }
-            .disabled(window.openTabs.count < 2)
+            .disabled(liveTabCount < 2)
             Button("Previous Tab") {
                 if let store = app.store { window.selectAdjacentTab(-1, store: store, rooms: app.rooms) }
             }
-            .disabled(window.openTabs.count < 2)
+            .disabled(liveTabCount < 2)
             Button("Close Tab") {
                 if let store = app.store { window.closeCurrentTab(store: store, rooms: app.rooms) }
             }
             .keyboardShortcut("w", modifiers: [.command, .option])
-            .disabled(window.openTabs.isEmpty)
+            .disabled(liveTabCount == 0)
             Button("Reopen Closed Tab") {
                 if let store = app.store { window.reopenLastClosedTab(store: store, rooms: app.rooms) }
             }

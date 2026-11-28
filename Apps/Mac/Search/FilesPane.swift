@@ -152,6 +152,19 @@ struct FileTreeColumn: View {
                         .textFieldStyle(.plain)
                         .foregroundStyle(theme.textPrimary)
                         .autocorrectionDisabled()
+                        .onExitCommand { if !query.isEmpty { query = "" } }
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(theme.font(size: 11))
+                                .foregroundStyle(theme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear search (Escape)")
+                        .accessibilityLabel("Clear search")
+                    }
                 }
                 if let onClose {
                     IconButton("xmark", help: "Close", size: 22, action: onClose)

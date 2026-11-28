@@ -172,7 +172,10 @@ private struct TerminalTabsView: View {
                                   close: { close(tab) },
                                   beginRename: { beginRename(tab) },
                                   commitRename: { commitRename(tab, focusTerminal: $0) },
-                                  cancelRename: { renaming = nil })
+                                  cancelRename: {
+                                      renaming = nil
+                                      focusToken &+= 1
+                                  })
             }
         }
         .padding(.leading, theme.z(8))
