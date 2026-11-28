@@ -387,7 +387,7 @@ enum SnapshotRenderer {
             SnapshotGroup(["sidebar-linked-sessions"]) { LinkedSessionsSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["task-list-running", "message-pictures", "composer-pictures"]) { TranscriptParitySnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["settings-page"]) { SettingsSnapshots.render(to: $0, zoom: $1) },
-            SnapshotGroup(["menu-", "accounts-google-ai", "accounts-form-menus"]) { MenuSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["menu-", "accounts-google-ai", "accounts-form-menus", "accounts-official-apps"]) { MenuSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["model-fit"]) { ModelFitSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["in-window-"]) { InWindowSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["refine-"]) { UIRefinementSnapshots.render(to: $0, zoom: $1) },

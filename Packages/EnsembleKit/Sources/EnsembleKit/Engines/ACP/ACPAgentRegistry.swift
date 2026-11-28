@@ -148,8 +148,8 @@ public struct ACPAgentInstallation: Sendable, Hashable {
 public enum ACPAgentRegistry {
     /// Google Antigravity CLI (`agy`), on the user's Google AI Pro or Ultra plan. Verified with agy 1.5.10 on
     /// 2026-11-18. Google has suspended accounts whose Antigravity sign-in was used by unofficial tools, so Ensemble
-    /// only runs the official `agy` binary, never touches its sign-in, never calls Google's servers itself, and runs at
-    /// most three agy turns at once by default.
+    /// only runs the official `agy` binary, never touches its sign-in files (Settings signs in only by running agy's own
+    /// `agy acp --login`), never calls Google's servers itself, and runs at most three agy turns at once by default.
     public static let antigravity = ACPAgentDefinition(
         id: "antigravity",
         displayName: "Google Antigravity",

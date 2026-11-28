@@ -21,6 +21,15 @@ struct SignInFlow: Equatable {
     var phase: Phase
 }
 
+/// An official app's own sign-in or sign-out command (`OfficialAppAuthCommand`): what runs now, and how the last
+/// one ended.
+struct OfficialAppRun: Equatable {
+    var running: OfficialAppAuthAction?
+    /// The page a running sign-in printed, for when the browser did not open.
+    var signInPage: URL?
+    var note: AccountNote?
+}
+
 /// Whether Google's Antigravity command line tool (`agy`) is installed, and which version.
 struct AntigravityInstall: Equatable, Sendable {
     var path: String?
@@ -93,8 +102,13 @@ final class AccountsModel {
     /// one row does is not the other's.
     private(set) var notes: [String: AccountNote] = [:]
     private(set) var busy: Set<String> = []
+    /// The official apps' sign-in commands. Snapshots set it to show one running or failed.
+    var officialRuns: [OfficialApp: OfficialAppRun] = [:]
 
     @ObservationIgnored private var pollTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var officialTasks: [OfficialApp: Task<Void, Never>] = [:]
+    /// Runs `claude` and `agy` on a terminal of their own; never touches their sign-in files.
+    @ObservationIgnored private let officialAuth = OfficialAppAuth(runner: OfficialAppTerminalRunner())
 
     init(store: SessionStore) {
         self.store = store
@@ -420,5 +434,90 @@ final class AccountsModel {
     func stopAll() {
         for task in pollTasks.values { task.cancel() }
         pollTasks.removeAll()
+        // A sign-in left waiting for the browser is stopped with the page; a sign-out is quick and finishes.
+        for (app, task) in officialTasks where officialRuns[app]?.running == .signIn { task.cancel() }
+    }
+
+    // MARK: Official apps
+
+    func officialRun(_ app: OfficialApp) -> OfficialAppRun { officialRuns[app] ?? OfficialAppRun() }
+
+    /// Runs the app's own command for `action` (`claude auth logout`, `claude auth login --claudeai`,
+    /// `agy acp --login`), then checks the app's sign-in again. Does nothing while one of its commands runs, or when
+    /// the app offers no command for `action` (agy has no sign-out).
+    func runOfficial(_ app: OfficialApp, _ action: OfficialAppAuthAction) {
+        guard officialRuns[app]?.running == nil, let command = OfficialAppAuthCommand.command(app, action) else { return }
+        officialRuns[app] = OfficialAppRun(running: action)
+        officialTasks[app] = Task { [weak self] in await self?.perform(command) }
+    }
+
+    /// Stops a running sign-in (the command is hung up, as closing its Terminal window would).
+    func cancelOfficial(_ app: OfficialApp) {
+        officialTasks[app]?.cancel()
+    }
+
+    func openSignInPage(_ url: URL) {
+        guard url.scheme == "https" else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    private func perform(_ command: OfficialAppAuthCommand) async {
+        let app = command.app
+        defer { officialTasks[app] = nil }
+        guard let launch = await officialLaunch(app) else {
+            officialRuns[app] = OfficialAppRun(note: AccountNote(text: "\(app.executableName) was not found. Press Check again.", isError: true))
+            return
+        }
+        let outcome = await officialAuth.perform(command, launch: launch) { url in
+            Task { @MainActor [weak self] in
+                guard let self, self.officialRuns[app]?.running == command.action else { return }
+                self.officialRuns[app]?.signInPage = url
+            }
+        }
+        let note: AccountNote?
+        switch outcome {
+        case .succeeded:
+            note = await refreshOfficial(app, after: command.action)
+        case .cancelled:
+            note = AccountNote(text: "Sign-in cancelled", isError: false)
+            _ = await refreshOfficial(app, after: nil)
+        case .failed(let message):
+            note = AccountNote(text: message, isError: true)
+            _ = await refreshOfficial(app, after: nil)
+        }
+        officialRuns[app] = OfficialAppRun(note: note)
+    }
+
+    /// Where the app is and the environment its agents get, so the command signs in or out their account.
+    private func officialLaunch(_ app: OfficialApp) async -> OfficialAppLaunch? {
+        switch app {
+        case .claude:
+            return await claude?.officialAppLaunch()
+        case .antigravity:
+            if let launch = await gemini?.officialAppLaunch() { return launch }
+            return antigravity?.path.map { OfficialAppLaunch.antigravity(executablePath: $0) }
+        }
+    }
+
+    /// Checks the app's sign-in again after its command ran. Returns the note for a command that worked
+    /// (`succeeded`), or nil.
+    private func refreshOfficial(_ app: OfficialApp, after succeeded: OfficialAppAuthAction?) async -> AccountNote? {
+        switch app {
+        case .claude:
+            claudeState = await claude?.authState(refresh: true)
+            claudeLimits = await claude?.planLimits()
+            await store?.refreshProviders()
+            return succeeded.map { AccountNote(text: $0 == .signOut ? "Signed out" : "Signed in", isError: false) }
+        case .antigravity:
+            // agy reads its sign-in when it starts, so it is restarted unless a Gemini reply is running.
+            var restarted: Bool?
+            if succeeded == .signIn { restarted = await gemini?.restartAfterSignIn() }
+            antigravity = await AntigravityInstall.detect()
+            geminiAuth = await gemini?.authState(refresh: true)
+            await store?.refreshProviders()
+            guard succeeded != nil else { return nil }
+            return AccountNote(text: restarted == false ? "Signed in. agy was not restarted because a Gemini reply is running."
+                                                        : "Signed in", isError: false)
+        }
     }
 }

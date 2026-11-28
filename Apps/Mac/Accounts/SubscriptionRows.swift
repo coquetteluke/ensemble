@@ -25,16 +25,32 @@ enum AccountNames {
 
 // MARK: Claude
 
-/// The Claude engine runs the official `claude` command signed in as the user; Ensemble only reads whether it is
-/// installed and signed in, and never touches the login.
+/// The Claude engine runs the official `claude` command signed in as the user. Ensemble reads whether it is
+/// installed and signed in (`claude auth status`), and signs in or out only by running claude's own
+/// `claude auth login` and `claude auth logout`; it never touches the login's files or keychain item.
 struct ClaudeAccountRow: View {
     @Environment(\.theme) private var theme
     let model: AccountsModel
 
+    static let signOutQuestionTitle = "Sign out of Claude?"
+    static let signOutMessage = "Ensemble's Claude sessions cannot run until you sign in again."
+
     var body: some View {
+        let run = model.officialRun(.claude)
         AccountCard {
-            AccountHeader(title: "Claude", subtitle: subtitle, status: status)
-            if let state = model.claudeState {
+            AccountHeader(title: "Claude", subtitle: subtitle, status: status) {
+                OfficialAppAuthButtons(run: run, signOut: signOutQuestion, signOutCommand: command(.signOut),
+                                       signInTitle: signInTitle,
+                                       onSignIn: { model.runOfficial(.claude, .signIn) },
+                                       onCancel: { model.cancelOfficial(.claude) },
+                                       onOpenPage: { model.openSignInPage($0) })
+            }
+            if let waiting = run.waitingText {
+                Text(waiting)
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let state = model.claudeState {
                 if !state.installed {
                     SetupStepsView(steps: [
                         .text("Install the claude command line tool in Terminal:"),
@@ -43,8 +59,8 @@ struct ClaudeAccountRow: View {
                     ])
                 } else if !state.loggedIn {
                     SetupStepsView(steps: [
-                        .text("Run this in Terminal and sign in with your Claude account, then press Check again:"),
-                        .command("claude"),
+                        .text("Sign in runs claude auth login, which opens the Claude sign-in page in your browser. Or run it in Terminal, then press Check again:"),
+                        .command("claude auth login"),
                     ])
                 } else if state.authMethod != nil, state.authMethod != "claude.ai" {
                     Text("This sign-in is not a Claude plan, so subscription agents are billed through it.")
@@ -61,7 +77,24 @@ struct ClaudeAccountRow: View {
                     .font(theme.font(size: 12))
                     .foregroundStyle(theme.textTertiary)
             }
+            AccountNoteText(note: run.note)
         }
+    }
+
+    private func command(_ action: OfficialAppAuthAction) -> String? {
+        OfficialAppAuthCommand.command(.claude, action)?.displayText
+    }
+
+    /// Sign out while signed in (with any method), asked first.
+    private var signOutQuestion: AppQuestion? {
+        guard let state = model.claudeState, state.installed, state.loggedIn else { return nil }
+        return AppQuestion(title: Self.signOutQuestionTitle, message: Self.signOutMessage, confirmTitle: "Sign out",
+                           destructive: true, onConfirm: { model.runOfficial(.claude, .signOut) })
+    }
+
+    private var signInTitle: String? {
+        guard let state = model.claudeState, state.installed, !state.loggedIn else { return nil }
+        return "Sign in"
     }
 
     private var subtitle: String? {
@@ -85,23 +118,53 @@ struct ClaudeAccountRow: View {
 /// Gemini agents run through Google's own `agy`, signed in as the user. The row says what is true now
 /// (`AntigravityAccountState`): not installed, found after launch, not signed in, could not check, or ready with the
 /// number of Gemini models in the picker.
+///
+/// Signing in runs agy's own `agy acp --login`. agy has no sign-out command, so the row has no Sign out: a signed in
+/// row offers Sign in again (the same command) and says why.
 struct AntigravityAccountRow: View {
     @Environment(\.theme) private var theme
+    let model: AccountsModel
     let install: AntigravityInstall?
     /// Nil until `agy` has been looked for.
     let state: AntigravityAccountState?
     let loading: Bool
 
+    static let noSignOut = "agy has no sign-out command. Sign in again runs agy acp --login to sign in with Google again."
+
     var body: some View {
+        let run = model.officialRun(.antigravity)
         AccountCard {
-            AccountHeader(title: "Google AI", subtitle: subtitle, status: status)
-            if let state {
+            AccountHeader(title: "Google AI", subtitle: subtitle, status: status) {
+                OfficialAppAuthButtons(run: run, signInTitle: signInTitle,
+                                       onSignIn: { model.runOfficial(.antigravity, .signIn) },
+                                       onCancel: { model.cancelOfficial(.antigravity) },
+                                       onOpenPage: { model.openSignInPage($0) })
+            }
+            if let waiting = run.waitingText {
+                Text(waiting)
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let state {
                 SetupStepsView(steps: Self.steps(for: state))
             }
+            AccountNoteText(note: run.note)
         }
     }
 
-    /// Install steps when `agy` is missing, the command to run when nobody is signed in, otherwise the state's notes.
+    /// Sign in when nobody is signed in, Sign in again when agy runs; nothing while agy is missing or Ensemble needs
+    /// a restart to find it.
+    private var signInTitle: String? {
+        guard let state, install?.installed == true else { return nil }
+        switch state.availability {
+        case .notSignedIn: return "Sign in"
+        case .ready, .noModels, .problem: return "Sign in again"
+        case .notInstalled, .needsRestart: return nil
+        }
+    }
+
+    /// Install steps when `agy` is missing, the command Sign in runs when nobody is signed in, otherwise the state's
+    /// notes and why there is no Sign out.
     static func steps(for state: AntigravityAccountState) -> [SetupStep] {
         switch state.availability {
         case .notInstalled:
@@ -109,9 +172,12 @@ struct AntigravityAccountRow: View {
              .command("brew install --cask antigravity-cli"),
              .text("Run agy in Terminal to sign in with your Google account, then quit and reopen Ensemble.")]
         case .notSignedIn:
-            state.notes.map { .text($0) } + [.command("agy")]
-        case .needsRestart, .problem, .noModels, .ready:
+            [.text("Sign in runs agy acp --login to sign in with your Google account. Or run it in Terminal, then press Check again:"),
+             .command("agy acp --login")]
+        case .needsRestart:
             state.notes.map { .text($0) }
+        case .problem, .noModels, .ready:
+            state.notes.map { .text($0) } + [.text(noSignOut)]
         }
     }
 

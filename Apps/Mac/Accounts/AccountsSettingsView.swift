@@ -63,7 +63,7 @@ struct AccountsSettingsView: View {
             VStack(alignment: .leading, spacing: theme.z(10)) {
                 AccountsSectionHeader(title: "Official apps")
                 ClaudeAccountRow(model: model)
-                AntigravityAccountRow(install: model.antigravity, state: model.geminiState, loading: model.loading)
+                AntigravityAccountRow(model: model, install: model.antigravity, state: model.geminiState, loading: model.loading)
 
                 if !model.browserSignIns.isEmpty {
                     AccountsSectionHeader(title: "Sign in through the browser")
