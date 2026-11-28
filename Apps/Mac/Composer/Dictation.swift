@@ -214,16 +214,27 @@ final class DictationController {
     }
 }
 
-/// Asks for microphone and speech recognition access the first time, and reports a refusal.
+/// Asks for microphone access the first time, and reports a refusal. Speech recognition access is asked for only when
+/// the older recogniser is used (`speechCheck`): Apple's on-device speech model does not need it.
 enum DictationPermissions {
     static func check() async -> DictationProblem? {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: break
-        case .notDetermined:
-            guard await AVCaptureDevice.requestAccess(for: .audio) else { return .microphoneDenied }
-        case .restricted: return .restricted
-        default: return .microphoneDenied
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: return nil
+        case .undetermined:
+            return await AVAudioApplication.requestRecordPermission() ? nil : .microphoneDenied
+        default:
+            // A refusal saved for an older build can hide behind a fresh install: AVCaptureDevice may still ask.
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized: return nil
+            case .notDetermined: return await AVCaptureDevice.requestAccess(for: .audio) ? nil : .microphoneDenied
+            case .restricted: return .restricted
+            default: return .microphoneDenied
+            }
         }
+    }
+
+    /// Speech recognition access, for `SFSpeechRecognizer`.
+    static func speechCheck() async -> DictationProblem? {
         switch await speechStatus() {
         case .authorized: return nil
         case .restricted: return .restricted
@@ -260,6 +271,7 @@ protocol DictationBackend: AnyObject, Sendable {
 enum DictationEngines {
     static func make(locale: Locale, onDownload: @escaping @Sendable (Bool) -> Void) async throws -> any DictationBackend {
         if let engine = try await AnalyzerDictationEngine.make(locale: locale, onDownload: onDownload) { return engine }
+        if let problem = await DictationPermissions.speechCheck() { throw DictationFailure(message: problem.message) }
         return try DictationEngine(locale: locale)
     }
 

@@ -122,7 +122,7 @@ enum MenuSnapshots {
                 }
                 .padding(24)
             }
-            // Settings > Accounts, "Official apps": signed in (Sign out for Claude, Sign in again for agy, which has no
+            // Settings > Accounts, "Official apps": signed in (Sign out for Claude, Switch account for agy, which has no
             // sign-out), signed out (Sign in), commands running, commands that failed, and the sign-out question.
             save("accounts-official-apps-\(tone)\(suffix)", width: 720, scheme: scheme) {
                 VStack(alignment: .leading, spacing: 10) {

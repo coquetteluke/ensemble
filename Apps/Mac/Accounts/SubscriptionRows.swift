@@ -120,7 +120,7 @@ struct ClaudeAccountRow: View {
 /// number of Gemini models in the picker.
 ///
 /// Signing in runs agy's own `agy acp --login`. agy has no sign-out command, so the row has no Sign out: a signed in
-/// row offers Sign in again (the same command) and says why.
+/// row offers Switch account (the same command, to sign in as someone else).
 struct AntigravityAccountRow: View {
     @Environment(\.theme) private var theme
     let model: AccountsModel
@@ -128,8 +128,6 @@ struct AntigravityAccountRow: View {
     /// Nil until `agy` has been looked for.
     let state: AntigravityAccountState?
     let loading: Bool
-
-    static let noSignOut = "agy has no sign-out command. Sign in again runs agy acp --login to sign in with Google again."
 
     var body: some View {
         let run = model.officialRun(.antigravity)
@@ -152,19 +150,19 @@ struct AntigravityAccountRow: View {
         }
     }
 
-    /// Sign in when nobody is signed in, Sign in again when agy runs; nothing while agy is missing or Ensemble needs
+    /// Sign in when nobody is signed in, Switch account when agy runs; nothing while agy is missing or Ensemble needs
     /// a restart to find it.
     private var signInTitle: String? {
         guard let state, install?.installed == true else { return nil }
         switch state.availability {
         case .notSignedIn: return "Sign in"
-        case .ready, .noModels, .problem: return "Sign in again"
+        case .ready, .noModels, .problem: return "Switch account"
         case .notInstalled, .needsRestart: return nil
         }
     }
 
     /// Install steps when `agy` is missing, the command Sign in runs when nobody is signed in, otherwise the state's
-    /// notes and why there is no Sign out.
+    /// notes.
     static func steps(for state: AntigravityAccountState) -> [SetupStep] {
         switch state.availability {
         case .notInstalled:
@@ -174,10 +172,8 @@ struct AntigravityAccountRow: View {
         case .notSignedIn:
             [.text("Sign in runs agy acp --login to sign in with your Google account. Or run it in Terminal, then press Check again:"),
              .command("agy acp --login")]
-        case .needsRestart:
+        case .needsRestart, .problem, .noModels, .ready:
             state.notes.map { .text($0) }
-        case .problem, .noModels, .ready:
-            state.notes.map { .text($0) } + [.text(noSignOut)]
         }
     }
 

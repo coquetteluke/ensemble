@@ -44,6 +44,8 @@ struct SetupView: View {
     @State private var forward = true
     @State private var folder = ""
     @State private var voice: VoiceState = .off
+    /// The System Settings pane that fixes a refused microphone.
+    @State private var voiceSettingsURL: URL?
     @State private var notifications: NotificationState = .off
     @State private var appeared = false
 
@@ -357,7 +359,14 @@ struct SetupView: View {
                 status: voiceStatus,
                 buttonTitle: voiceButton,
                 busy: { if case .working = voice { true } else { false } }(),
-                action: { Task { await enableVoice() } })
+                action: {
+                    if case .failed = voice, let url = voiceSettingsURL {
+                        NSWorkspace.shared.open(url)
+                        voiceSettingsURL = nil
+                    } else {
+                        Task { await enableVoice() }
+                    }
+                })
             SetupOptionCard(
                 symbol: "bell.badge.fill",
                 title: "Notifications",
@@ -396,7 +405,7 @@ struct SetupView: View {
         case .off: "Turn on"
         case .working: nil
         case .ready: nil
-        case .failed: "Try again"
+        case .failed: voiceSettingsURL == nil ? "Try again" : "Open Settings"
         }
     }
 
@@ -465,7 +474,7 @@ struct SetupView: View {
     }
 
     private func refreshPermissionStates() async {
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, await DictationEngines.modelInstalled() {
+        if AVAudioApplication.shared.recordPermission == .granted, await DictationEngines.modelInstalled() {
             voice = .ready
         }
         let settings = await UNUserNotificationCenterBridge.status()
@@ -480,7 +489,7 @@ struct SetupView: View {
         voice = .working("Asking for microphone access...")
         if let problem = await DictationPermissions.check() {
             voice = .failed(problem.message)
-            if let url = problem.settingsURL { NSWorkspace.shared.open(url) }
+            voiceSettingsURL = problem.settingsURL
             return
         }
         voice = .working("Downloading Apple's speech model. This happens once.")

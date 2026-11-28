@@ -11,7 +11,7 @@ struct OfficialAppAuthButtons: View {
     var signOut: AppQuestion?
     /// The command Sign out runs, shown in its question.
     var signOutCommand: String?
-    /// "Sign in" or "Sign in again"; nil when there is nothing to sign in to.
+    /// "Sign in", "Sign in again" or "Switch account"; nil when there is nothing to sign in to.
     var signInTitle: String?
     let onSignIn: () -> Void
     let onCancel: () -> Void

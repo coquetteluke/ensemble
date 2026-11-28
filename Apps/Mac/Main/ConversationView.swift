@@ -22,6 +22,8 @@ struct ConversationView: View {
     @State private var findIndex = 0
     @State private var findScrollToken = 0
     @State private var fileDropTargeted = false
+    @Environment(\.fileDragHighlight) private var pageDragHighlight
+    @State private var paneDragHighlight = FileDragHighlight()
     @FocusState private var findFieldFocused: Bool
     @Environment(\.transcriptActions) private var parentActions
 
@@ -62,11 +64,6 @@ struct ConversationView: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
-                .overlay {
-                    if fileDropTargeted && SessionDragState.shared.activeSessionID == nil {
-                        fileDropOverlay
-                    }
-                }
                 .modifier(FileDrop(enabled: !isSnapshot, targeted: $fileDropTargeted) { urls in
                     window.attachments[session.id] = ComposerAttachments.adding(urls, to: window.attachments[session.id] ?? [])
                 })
@@ -99,6 +96,10 @@ struct ConversationView: View {
             closeFind(returnFocus: false)
             fileDropTargeted = false
         }
+        // The page's full-size drop overlay shows while a file is over the transcript; in split view, where there is
+        // no page overlay, this pane draws its own.
+        .onChange(of: fileDropTargeted) { _, on in (pageDragHighlight ?? paneDragHighlight).report("transcript", on) }
+        .modifier(PaneDropOverlay(highlight: pageDragHighlight == nil ? paneDragHighlight : nil))
         .onChange(of: findQuery) {
             findIndex = 0
             findScrollToken &+= 1
@@ -111,29 +112,6 @@ struct ConversationView: View {
             }
         }
         .background(FindEscapeMonitor(isActive: showFind, shouldHandle: { showFind }, onEscape: { closeFind(returnFocus: true) }))
-    }
-
-    private var fileDropOverlay: some View {
-        let corner = theme.z(10)
-        return ZStack {
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .fill(theme.accent.opacity(theme.isDark ? 0.07 : 0.05))
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .strokeBorder(theme.accent.opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-            HStack(spacing: theme.z(6)) {
-                Image(systemName: "paperclip")
-                    .font(theme.font(size: 12, weight: .medium))
-                Text("Drop to attach")
-                    .font(theme.font(size: 12.5, weight: .medium))
-            }
-            .foregroundStyle(theme.textPrimary)
-            .padding(.horizontal, theme.z(12))
-            .frame(height: theme.z(28))
-            .background(Capsule().fill(theme.elevated))
-            .overlay(Capsule().strokeBorder(theme.border))
-        }
-        .padding(theme.z(8))
-        .allowsHitTesting(false)
     }
 
     private func closeFind(returnFocus: Bool) {
@@ -493,5 +471,20 @@ private struct FindEscapeMonitor: View {
         guard modifiers.isEmpty, !EscapeKeyMonitor.leavesKeysAlone(for: event), !PopoverWindows.anyOpen else { return false }
         onEscape()
         return true
+    }
+}
+
+/// The drop overlay for a conversation that has no page overlay above it (a split pane).
+private struct PaneDropOverlay: ViewModifier {
+    let highlight: FileDragHighlight?
+
+    func body(content: Content) -> some View {
+        if let highlight {
+            content
+                .environment(\.fileDragHighlight, highlight)
+                .modifier(FileDropOverlayModifier(highlight: highlight))
+        } else {
+            content
+        }
     }
 }

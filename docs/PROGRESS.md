@@ -2,6 +2,13 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (Version 0.1.5)
+
+- Version 0.1.5 (build 6): the setup screen, Apple's on-device speech model for dictation, the full-page drop overlay, files and the mic on the new session page, conversation limits, and the room's work since 0.1.4 (room sessions out of the sidebar, the Gemini model list, drag and drop fixes, bugs left from 2026-11-27).
+- Microphone: Ensemble asks with `AVAudioApplication.requestRecordPermission`, and asks for Speech Recognition only when the older recogniser is used (Apple's speech model does not need it). The setup screen no longer opens System Settings by itself on a refusal; it offers Open Settings. A refusal saved for an older build had hidden Ensemble from the Microphone list (`tccutil reset Microphone com.coquetteluke.ensemble` cleared it on Luke's Mac).
+- One drop overlay: the transcript's own "Drop to attach" box is gone; a file over the transcript lights the full-page overlay (a split pane draws its own).
+- Google AI row: "Switch account" instead of "Sign in again", and no line about agy's missing sign-out command.
+
 ## 2026-11-28 (conversation limits)
 
 - The Mac picker, model fit checks and OpenCode session meter use the provider's input cap when supplied. The picker reads the displayed route's limit, and the meter counts reply space only once. Verified 76 focused tests and built the Mac app against the tested EnsembleKit package.
