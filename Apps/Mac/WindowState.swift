@@ -316,6 +316,14 @@ final class WindowState {
         set { if let host { host.newSessionSubmitToken = newValue } else { newSessionSubmitTokenValue = newValue } }
     }
 
+    private var scheduleEditorValue: ScheduleEditorRequest?
+    /// Open scheduled-task editor and its draft, kept here so switching routes or filling the window with a side pane
+    /// does not lose unsaved edits.
+    var scheduleEditor: ScheduleEditorRequest? {
+        get { host == nil ? scheduleEditorValue : host?.scheduleEditor }
+        set { if let host { host.scheduleEditor = newValue } else { scheduleEditorValue = newValue } }
+    }
+
     // MARK: Split view (kept on the window's state)
 
     /// Sessions side by side; inactive (no panes) when the window shows one session.
@@ -511,7 +519,19 @@ final class WindowState {
         closedTabs.removeAll { $0 == tab }
     }
 
-    /// Closes a tab and activates a neighbour tab if it was the active one.
+    /// Open tabs whose session still exists (and is not archived) or whose room still exists, matching `SessionTabsBar`.
+    func liveTabs(store: SessionStore, rooms: RoomsController?) -> [WorkspaceTab] {
+        openTabs.filter { isLiveTab($0, store: store, rooms: rooms) }
+    }
+
+    private func isLiveTab(_ tab: WorkspaceTab, store: SessionStore, rooms: RoomsController?) -> Bool {
+        switch tab {
+        case .session(let id): store.session(id).map { !$0.info.archived } == true
+        case .room(let id): rooms?.state(id) != nil
+        }
+    }
+
+    /// Closes a tab and activates a live neighbour tab if it was the active one.
     func closeTab(_ tab: WorkspaceTab, store: SessionStore, rooms: RoomsController?) {
         if let host { return host.closeTab(tab, store: store, rooms: rooms) }
         guard let index = openTabs.firstIndex(of: tab) else { return }
@@ -524,8 +544,8 @@ final class WindowState {
         closedTabs.append(tab)
         if closedTabs.count > 20 { closedTabs.removeFirst() }
         guard wasActive else { return }
-        if !openTabs.isEmpty {
-            let nextIndex = min(index, openTabs.count - 1)
+        let liveIndices = openTabs.indices.filter { isLiveTab(openTabs[$0], store: store, rooms: rooms) }
+        if let nextIndex = liveIndices.first(where: { $0 >= index }) ?? liveIndices.last {
             activateTab(openTabs[nextIndex], store: store, rooms: rooms)
         } else {
             store.select(nil)
@@ -561,17 +581,18 @@ final class WindowState {
         }
     }
 
-    /// Moves forward (+1) or backward (-1) across open workspace tabs (Shift-Command-[ / ]).
+    /// Moves forward (+1) or backward (-1) across live open workspace tabs.
     func selectAdjacentTab(_ step: Int, store: SessionStore, rooms: RoomsController?) {
         if let host { return host.selectAdjacentTab(step, store: store, rooms: rooms) }
-        guard openTabs.count >= 2 else { return }
+        let live = liveTabs(store: store, rooms: rooms)
+        guard live.count >= 2 else { return }
         let current: WorkspaceTab? = switch route {
         case .session: store.selectedSessionID.map { .session($0) }
         case .room: rooms?.selectedRoomID.map { .room($0) }
         default: nil
         }
-        let idx = current.flatMap { openTabs.firstIndex(of: $0) } ?? 0
-        let next = openTabs[((idx + step) % openTabs.count + openTabs.count) % openTabs.count]
+        let idx = current.flatMap { live.firstIndex(of: $0) } ?? 0
+        let next = live[((idx + step) % live.count + live.count) % live.count]
         activateTab(next, store: store, rooms: rooms)
     }
 
@@ -672,7 +693,9 @@ final class WindowState {
         guard !text.isEmpty || !files.isEmpty else { return }
         if files.isEmpty, let command = SlashCommands.parse(text),
            runSlashCommand(command.name, arguments: command.arguments, store: store, session: session) {
-            drafts[session.id] = ""
+            if command.name.lowercased() != "btw" || store.sideQuestionUnavailableReason(session.id) == nil {
+                drafts[session.id] = ""
+            }
             return
         }
         drafts[session.id] = ""
@@ -778,14 +801,18 @@ final class WindowState {
         if let host { return host.dropSession(sessionID, paneIndex: paneIndex, after: after, store: store) }
         guard store.session(sessionID) != nil else { return }
         route = .session
-        if let pane = split.pane(showing: sessionID) {
-            focusPane(pane.id, store: store)
-            return
-        }
         if split.isActive {
             let index = min(max(paneIndex, 0), split.panes.count - 1)
+            if let pane = split.pane(showing: sessionID) {
+                let target = after ? index + 1 : index
+                updateSplit { $0.move(pane.id, to: target) }
+                store.select(sessionID)
+                composerFocusToken &+= 1
+                return
+            }
             if split.isFull {
                 show(sessionID, inPane: split.panes[index].id, store: store)
+                registerTab(.session(sessionID))
                 return
             }
             updateSplit { $0.insert(sessionID, at: after ? index + 1 : index) }

@@ -324,12 +324,23 @@ final class TerminalCenter {
 
     /// Made on first use (also while a view is drawn), so not observed; each list is.
     @ObservationIgnored private(set) var lists: [String: TerminalTabList] = [:]
+    /// Shown in the main window (`WindowNotices`) when quitting with programs still running in terminal tabs.
+    private(set) var quitQuestion: AppQuestion?
+    /// Number of mounted `MainView` instances able to draw `quitQuestion` in `WindowNotices`.
+    @ObservationIgnored var mainViewCount = 0
+    @ObservationIgnored private var quitWindowObserver: (any NSObjectProtocol)?
 
     func list(for key: String) -> TerminalTabList {
         if let list = lists[key] { return list }
         let list = TerminalTabList(key: key)
         lists[key] = list
         return list
+    }
+
+    /// Ends every terminal tab for `key` (a deleted session or room) and drops its list.
+    func discard(key: String) {
+        guard let list = lists.removeValue(forKey: key) else { return }
+        for tab in list.tabs { list.close(tab) }
     }
 
     var allTabs: [TerminalTab] { lists.values.flatMap(\.tabs) }
@@ -346,17 +357,84 @@ final class TerminalCenter {
                            confirmTitle: "Close tab", destructive: true, onConfirm: { list.close(tab) })
     }
 
-    /// Asked before the app quits: true to go on. With programs running in terminal tabs it asks once.
-    func confirmQuit() -> Bool {
+    /// Asks in the main window before quitting when programs are still running in terminal tabs; falls back to an
+    /// `NSAlert` only when no main window is visible on screen (closed, minimised or hidden).
+    func requestQuit(in app: NSApplication) -> NSApplication.TerminateReply {
+        if quitQuestion != nil {
+            if let window = visibleMainWindow(in: app) {
+                app.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
+            return .terminateLater
+        }
         let busy = busyTabs
-        guard !busy.isEmpty else { return true }
+        guard !busy.isEmpty else { return .terminateNow }
+        guard let window = visibleMainWindow(in: app) else {
+            return confirmQuitAlert(for: busy) ? .terminateNow : .terminateCancel
+        }
+        let (title, message) = Self.quitCopy(for: busy)
+        quitQuestion = AppQuestion(
+            title: title,
+            message: message,
+            confirmTitle: "Quit",
+            destructive: true,
+            onConfirm: { [weak self] in self?.finishQuit(shouldQuit: true) },
+            onCancel: { [weak self] in self?.finishQuit(shouldQuit: false) }
+        )
+        // If the window closes while waiting, cancel the quit so AppKit never waits forever.
+        quitWindowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.finishQuit(shouldQuit: false) }
+        }
+        app.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        return .terminateLater
+    }
+
+    private func finishQuit(shouldQuit: Bool) {
+        if let observer = quitWindowObserver {
+            NotificationCenter.default.removeObserver(observer)
+            quitWindowObserver = nil
+        }
+        guard quitQuestion != nil else { return }
+        quitQuestion = nil
+        NSApp.reply(toApplicationShouldTerminate: shouldQuit)
+    }
+
+    private func visibleMainWindow(in app: NSApplication) -> NSWindow? {
+        guard !app.isHidden, mainViewCount > 0 else { return nil }
+        return app.windows.first { window in
+            window.isVisible && !window.isMiniaturized && !PopoverWindows.isPopover(window)
+                && !(window is NSPanel) && window.title != "About Ensemble"
+        }
+    }
+
+    private static func quitCopy(for busy: [TerminalTab]) -> (title: String, message: String) {
         let names = busy.map { tab in "\(tab.currentProgramName ?? "a program") in \(tab.title)" }
+        let title = busy.count == 1
+            ? "Quit and end the program in your terminal?"
+            : "Quit and end \(busy.count) programs in your terminal?"
+        let message = "Still running: " + names.joined(separator: ", ") + "."
+        return (title, message)
+    }
+
+    /// Fallback alert when no main window is visible on screen to draw `quitQuestion`.
+    private func confirmQuitAlert(for busy: [TerminalTab]) -> Bool {
+        let (title, message) = Self.quitCopy(for: busy)
         let alert = NSAlert()
-        alert.messageText = busy.count == 1 ? "Quit and end the program in your terminal?" : "Quit and end \(busy.count) programs in your terminal?"
-        alert.informativeText = "Still running: " + names.joined(separator: ", ") + "."
+        alert.messageText = title
+        alert.informativeText = message
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Asked before the app quits: true to go on. Kept for callers outside `NSApplicationDelegate`.
+    func confirmQuit() -> Bool {
+        let busy = busyTabs
+        guard !busy.isEmpty else { return true }
+        return confirmQuitAlert(for: busy)
     }
 
     /// Ends every shell before the app quits, killing any that ignore the hangup, so none outlive the app.

@@ -20,7 +20,9 @@ struct WindowTopBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            IconButton("sidebar.left", help: window.showSidebar ? "Hide sidebar" : "Show sidebar", size: 28) {
+            IconButton("sidebar.left",
+                       help: window.showSidebar ? "Hide sidebar (Control-Command-S)" : "Show sidebar (Control-Command-S)",
+                       size: 28) {
                 window.toggleSidebar()
             }
             .padding(.leading, isFullScreen ? theme.z(12) : Self.trafficLightsWidth)

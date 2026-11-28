@@ -201,7 +201,10 @@ struct SessionTitleControl: View {
         let id = session.id
         Task {
             await store.delete(id)
-            if store.session(id) == nil { attention.forget(id) }
+            if store.session(id) == nil {
+                attention.forget(id)
+                TerminalCenter.shared.discard(key: id)
+            }
         }
     }
 
@@ -250,7 +253,11 @@ struct SessionTitleControl: View {
         case .copyMarkdown:
             SessionTitleControl.copyMarkdown(of: id, store: store)
         case .revealFolder:
-            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: session.directory)
+            if !FileManager.default.fileExists(atPath: session.directory) {
+                store.lastError = "The folder \(Format.abbreviatedPath(session.directory)) no longer exists."
+            } else if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: session.directory) {
+                store.lastError = "Could not show \(Format.abbreviatedPath(session.directory)) in Finder."
+            }
         case .archive:
             Task { await store.archive(id, archived: !state.archived) }
         case .delete:
