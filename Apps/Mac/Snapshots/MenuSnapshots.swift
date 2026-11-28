@@ -43,6 +43,7 @@ enum MenuSnapshots {
         }
 
         let accounts = sampleAccounts()
+        let official = officialSamples()
         for scheme in [ColorScheme.dark, .light] {
             let tone = scheme == .dark ? "dark" : "light"
             // A sidebar row's menu: a plain session, and one that is pinned, unread and already in the split on an
@@ -116,7 +117,28 @@ enum MenuSnapshots {
             save("accounts-google-ai-\(tone)\(suffix)", width: 720, scheme: scheme) {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(geminiStates.enumerated()), id: \.offset) { _, sample in
-                        AntigravityAccountRow(install: sample.install, state: sample.state, loading: false)
+                        AntigravityAccountRow(model: accounts, install: sample.install, state: sample.state, loading: false)
+                    }
+                }
+                .padding(24)
+            }
+            // Settings > Accounts, "Official apps": signed in (Sign out for Claude, Sign in again for agy, which has no
+            // sign-out), signed out (Sign in), commands running, commands that failed, and the sign-out question.
+            save("accounts-official-apps-\(tone)\(suffix)", width: 720, scheme: scheme) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(official.enumerated()), id: \.offset) { _, sample in
+                        MenuSnapshotCaption(text: sample.caption)
+                        ClaudeAccountRow(model: sample.model)
+                        AntigravityAccountRow(model: sample.model, install: sample.model.antigravity, state: sample.model.geminiState,
+                                              loading: false)
+                    }
+                    MenuSnapshotCaption(text: "Sign out question")
+                    MenuSnapshotCard {
+                        QuestionCard(question: AppQuestion(title: ClaudeAccountRow.signOutQuestionTitle, message: ClaudeAccountRow.signOutMessage,
+                                                           confirmTitle: "Sign out", destructive: true),
+                                     width: 300, onCancel: {}, onConfirm: {}) {
+                            CommandLineBox(command: "claude auth logout")
+                        }
                     }
                 }
                 .padding(24)
@@ -189,6 +211,33 @@ enum MenuSnapshots {
             (AntigravityInstall(), AntigravityAccountState(installed: false, engineRunning: false, modelCount: 0)),
         ]
     }()
+
+    /// The official apps' rows signed in, signed out, with their commands running, and after a failed command.
+    private static func officialSampleModel(signedIn: Bool, runs: [OfficialApp: OfficialAppRun] = [:]) -> AccountsModel {
+        let claude = ClaudeAuthState(installed: true, version: "2.1.319", loggedIn: signedIn,
+                                     authMethod: signedIn ? "claude.ai" : nil, subscriptionType: signedIn ? "max" : nil)
+        let model = AccountsModel(integrations: [], claudeState: claude, claudeLimits: nil,
+                                  antigravity: AntigravityInstall(path: "/opt/homebrew/bin/agy", version: "1.5.10"))
+        model.geminiOverride = AntigravityAccountState(installed: true, engineRunning: true, signedIn: signedIn, modelCount: 5)
+        model.officialRuns = runs
+        return model
+    }
+
+    private static func officialSamples() -> [(caption: String, model: AccountsModel)] {
+        let page = URL(string: "https://accounts.google.com/o/oauth2/v2/auth")
+        return [
+            ("Signed in", officialSampleModel(signedIn: true)),
+            ("Signed out", officialSampleModel(signedIn: false)),
+            ("Signing out of Claude, and signing in to Google AI with the page the command printed",
+             officialSampleModel(signedIn: true, runs: [.claude: OfficialAppRun(running: .signOut),
+                                                        .antigravity: OfficialAppRun(running: .signIn, signInPage: page)])),
+            ("Commands that failed",
+             officialSampleModel(signedIn: false, runs: [
+                .claude: OfficialAppRun(note: AccountNote(text: "claude auth login --claudeai failed (exit code 1): Login timed out", isError: true)),
+                .antigravity: OfficialAppRun(note: AccountNote(text: "Sign-in cancelled", isError: false)),
+             ])),
+        ]
+    }
 
     private static let sampleFields: [OpenCodeIntegration.FormField] = [
         OpenCodeIntegration.FormField(key: "location", kind: .string, title: "Location",
@@ -490,6 +539,19 @@ private struct MenuSnapshotCard<Content: View>: View {
             .overlay(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous).strokeBorder(theme.border))
             .compositingGroup()
             .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.14), radius: theme.z(14), y: theme.z(6))
+    }
+}
+
+/// What the rows under it show, in a snapshot with several states.
+private struct MenuSnapshotCaption: View {
+    let text: String
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Text(text)
+            .font(theme.font(size: 11, weight: .semibold))
+            .foregroundStyle(theme.textTertiary)
+            .padding(.top, theme.z(6))
     }
 }
 

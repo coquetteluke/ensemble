@@ -333,6 +333,16 @@ actor ACPEngineCore {
         for id in Array(lives.keys) { lives[id]?.opened = false }
     }
 
+    /// `shutdown`, and the sign-in and model checks forgotten, unless a turn is running (then nothing changes and it
+    /// returns false). Used after the tool's own sign-in command, so the next request starts it with that account.
+    func restartIfIdle() -> Bool {
+        guard !lives.values.contains(where: { $0.running != nil }) else { return false }
+        shutdown()
+        auth = nil
+        catalog = nil
+        return true
+    }
+
     // MARK: Reading
 
     private func receive(line: String, key: ConnectionKey, generation gen: Int) {
