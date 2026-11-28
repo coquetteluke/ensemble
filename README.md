@@ -71,6 +71,12 @@ scripts/make-installer.sh
 
 See [docs/DESIGN.md](docs/DESIGN.md).
 
+## Contributors
+
+- Luke Garito ([@coquetteluke](https://github.com/coquetteluke))
+- ChatGPT (OpenAI), through the [ChatGPT Codex connector](https://github.com/apps/chatgpt-codex-connector)
+- Claude (Anthropic)
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
