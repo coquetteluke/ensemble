@@ -2,6 +2,10 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (Version 0.1.8)
+
+- Version 0.1.8 (build 9): live text for Whisper and the cloud voice models (each pause's words land while you talk), and Send waits for the last words before sending.
+
 ## 2026-11-28 (live text for Whisper and the cloud voice models)
 
 - Whisper and the cloud voice models cut the recording at each pause (0.65 s of quiet after 1.2 s or more of speech, or at 25 s) and transcribe each stretch while you keep talking, in order, so text lands in the message box sentence by sentence. Whisper on this Mac also previews the stretch being spoken every 1.2 s. Send, Return and Option-Return while dictating stop listening and send once the last words are in (`DictationController.finish(then:)`); Send stays clickable while dictating. Verified: the engine's own code, fed a three-sentence recording with pauses and Whisper large-v3-turbo, put each sentence in the box at its pause, word for word, and ended only after the last one; Mac build.
