@@ -334,9 +334,18 @@ final class RoomsController {
         engines[roomID] = nil
     }
 
-    /// Removes the room's saved file. Its engine sessions stay in the session list, as ordinary sessions.
+    /// Removes the room's saved file and moves its agents' sessions, and copies of them, to Archived (they never show in the session list
+    /// while the room exists, and would turn up there as loose rows once it is gone). Its terminal tabs are closed.
     func delete(_ roomID: UUID) {
         let room = state(roomID)
+        // Read before the room goes: its forks and resumed copies are only known as room sessions while it exists.
+        let belonging: Set<String> = {
+            guard let room, let sessions = taggedStore else { return [] }
+            let others = Set(rooms.filter { $0.id != roomID }.flatMap { $0.sessions.values })
+            let own = RoomSessionVisibility.hidden(sessions.sessions.map(\.id), roomSessions: Set(room.sessions.values),
+                                                   parents: sessions.sessionParents, primary: { sessions.primarySessionID(for: $0) })
+            return own.union(room.sessions.values).subtracting(others)
+        }()
         // An agent still in a turn would keep working, and spending, with no room left to manage it.
         if let engine = engines[roomID] {
             let working = engine.agents.filter { activity(of: $0.id, in: engine) == .working }.compactMap { engine.sessionID(for: $0.id) }
@@ -353,6 +362,11 @@ final class RoomsController {
                     sessions.sessionAgentIDs[sid] = nil
                 }
                 for agent in room.spec.agents { sessions.agents[agent.id] = nil }
+                let ids = Array(belonging)
+                Task { for sid in ids where sessions.session(sid)?.info.archived == false { await sessions.archive(sid) } }
+            }
+            if let terminals = TerminalCenter.shared.lists["room:" + roomID.uuidString] {
+                for tab in terminals.tabs { terminals.close(tab) }
             }
         } catch {
             lastError = "Could not delete the room: \(error.localizedDescription)"
@@ -402,9 +416,24 @@ final class RoomsController {
         rooms.filter(\.needsUser).count
     }
 
-    /// Session ids that belong to rooms (the session list may want to hide or tag them).
+    /// Session ids that belong to rooms: every agent's own session. The one rule for what the session list, Search,
+    /// Command-1 to 9 and next or previous session leave out (`hiddenSessions`); the room's row reaches them instead.
     var roomSessionIDs: Set<String> {
         Set(rooms.flatMap { $0.sessions.values })
+    }
+
+    /// The ids in `ids` that belong to a room: its agents' sessions, and forks, resumed copies and engine backing
+    /// sessions of them (`RoomSessionVisibility`). Empty until the saved rooms are read.
+    func hiddenSessions(_ ids: some Sequence<String>, store: SessionStore?) -> Set<String> {
+        guard isLoaded else { return [] }
+        return RoomSessionVisibility.hidden(ids, roomSessions: roomSessionIDs, parents: store?.sessionParents ?? [:],
+                                            primary: { store?.primarySessionID(for: $0) ?? $0 })
+    }
+
+    /// True when the session belongs to a room of the app's controller, so lists of sessions leave it out.
+    static func hidesFromSessionList(_ sessionID: String, store: SessionStore? = nil) -> Bool {
+        guard let rooms = live ?? AgentToolsCenter.shared.rooms else { return false }
+        return !rooms.hiddenSessions([sessionID], store: store ?? rooms.taggedStore ?? AttentionCenter.shared.store).isEmpty
     }
 
     /// Agents by session id, for name and colour on agent text in the shared transcript views.

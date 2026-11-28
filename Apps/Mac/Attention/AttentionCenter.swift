@@ -124,9 +124,17 @@ final class AttentionCenter {
         let defaults = UserDefaults.standard
         let grouping = grouping ?? SidebarGrouping(rawValue: defaults.string(forKey: AttentionSettings.Key.sidebarGrouping) ?? "") ?? .project
         let sort = sort ?? SidebarSort(rawValue: defaults.string(forKey: AttentionSettings.Key.sidebarSort) ?? "") ?? .recent
-        let entries = store.sidebarEntries(marks: marks).filter { $0.matches(search) }
+        let entries = Self.listedEntries(store.sidebarEntries(marks: marks), store: store).filter { $0.matches(search) }
         return SidebarArrangement.arrange(entries, grouping: grouping, sort: sort, parents: store.sessionParents,
                                           folderOrder: AttentionSettings.sidebarFolderOrder)
+    }
+
+    /// The entries the session list shows: room sessions are left out (`RoomsController.hiddenSessions`), since they
+    /// live in their room's row. The sidebar, Search, Command-1 to 9 and next or previous session all go through here.
+    static func listedEntries(_ entries: [SidebarEntry], store: SessionStore, rooms: RoomsController? = nil) -> [SidebarEntry] {
+        guard let rooms = rooms ?? RoomsController.live ?? AgentToolsCenter.shared.rooms else { return entries }
+        let hidden = rooms.hiddenSessions(entries.map(\.id), store: store)
+        return hidden.isEmpty ? entries : entries.filter { !hidden.contains($0.id) }
     }
 
     /// The sessions whose rows the sidebar shows, in its order (Command-1 to 9, next and previous session). A session

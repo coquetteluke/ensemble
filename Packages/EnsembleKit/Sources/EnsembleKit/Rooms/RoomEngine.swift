@@ -64,6 +64,8 @@ public final class RoomEngine {
     let git: (any GitOps)?
 
     @ObservationIgnored var listener: Task<Void, Never>?
+    /// Set by `close()`: nothing is saved after it.
+    @ObservationIgnored public private(set) var closed = false
     @ObservationIgnored var busy: Set<UUID> = []
     /// Agents currently running post-turn async cleanup (`flushHeld` / `collectText`); guarded from new reservations.
     @ObservationIgnored var finishing: Set<UUID> = []
@@ -182,6 +184,7 @@ public final class RoomEngine {
 
     /// Stops listening. Sessions and the board stay.
     public func close() {
+        closed = true
         listener?.cancel()
         listener = nil
         for task in settleTasks.values { task.cancel() }
@@ -254,6 +257,8 @@ public final class RoomEngine {
     }
 
     func persist() {
+        // A deleted room's engine can still be finishing a turn: saving would bring the room back.
+        guard !closed else { return }
         do {
             try store.save(state)
         } catch {
@@ -275,6 +280,7 @@ public final class RoomEngine {
     public func start(task: String) async {
         let task = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty else { return }
+        lastError = nil
         guard !state.phase.isRunActive else {
             lastError = "A run is already going. Stop it before starting another."
             return
@@ -289,6 +295,7 @@ public final class RoomEngine {
     public func send(_ text: String, to agentIDs: [UUID] = [], isPrivate: Bool = false) async {
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        lastError = nil
         var targets = agentIDs.filter { agent($0) != nil }
         if targets.isEmpty, let address = parser.leadingAddress(body) {
             targets = address.toAll ? agents.map(\.id) : address.names.compactMap { agentID(named: $0) }
@@ -360,6 +367,7 @@ public final class RoomEngine {
 
     public func resume() async {
         guard state.isPaused else { return }
+        lastError = nil
         if activeAgentIDs.isEmpty {
             lastError = "Every agent has reached its spending cap. Raise a cap to continue."
             return
@@ -429,7 +437,9 @@ public final class RoomEngine {
             $0.userIsLead = false
             $0.spec.leadAgentID = agentID
         }
-        notice("\(name(agentID)) leads now.")
+        // A blind debate keeps its members behind their aliases until the verdict.
+        let who = state.debate.map { $0.isMasked ? $0.alias(for: agentID) : name(agentID) } ?? name(agentID)
+        notice("\(who) leads now.")
     }
 
     /// Changes an agent's spending cap. Raising it above the agent's spend lets a capped agent take turns again.
@@ -580,6 +590,8 @@ public final class RoomEngine {
         await flushHeld(id)
         let text = await collectText(id, streamed: streamedBuffer)
         finishing.remove(id)
+        // Deleted while the turn's text was read: nothing more is posted or sent.
+        guard !closed else { return }
         if state.cappedAgents.contains(id) {
             if !busy.contains(id) { activity[id] = .capped }
             // A turn that finished as the cap was hit is paid for: show it, but move nothing.
@@ -613,9 +625,9 @@ public final class RoomEngine {
         let parsed = parser.parse(text)
         let purpose = duty ?? state.duties[id]?.first?.purpose ?? .chat
         await postAndRelay(id, parsed: parsed, text: text, purpose: purpose)
-        guard state.run == run, state.phase != .stopped, !state.isPaused else { return }
+        guard !closed, state.run == run, state.phase != .stopped, !state.isPaused else { return }
         await applyDuties(id, parsed: parsed, text: text)
-        guard state.run == run, state.phase != .stopped, !state.isPaused else { return }
+        guard !closed, state.run == run, state.phase != .stopped, !state.isPaused else { return }
         await afterTurn(id, turnDuty: duty, addressed: !parsed.addressed.isEmpty)
     }
 
@@ -714,7 +726,7 @@ public final class RoomEngine {
         let run = state.run
         let allowStopped = state.phase == .stopped && message.channel == .prompt && message.duty == nil && message.nudge == nil
         await flushHeld(id)
-        guard state.run == run, allowStopped || state.phase != .stopped else { return }
+        guard !closed, state.run == run, allowStopped || state.phase != .stopped else { return }
         guard let sid = reserve(id, message) else { return }
         await transmit(id, sid, message, run: run, allowStopped: allowStopped)
     }
@@ -723,14 +735,14 @@ public final class RoomEngine {
     func deliverAll(_ items: [(UUID, OutgoingMessage)]) async {
         let run = state.run
         for id in Set(items.map(\.0)) { await flushHeld(id) }
-        guard state.run == run, state.phase != .stopped else { return }
+        guard !closed, state.run == run, state.phase != .stopped else { return }
         var ready: [(UUID, String, OutgoingMessage)] = []
         for (id, message) in items {
             if let sid = reserve(id, message) { ready.append((id, sid, message)) }
         }
         for (index, item) in ready.enumerated() {
             let (id, sid, message) = item
-            guard state.run == run, !state.isPaused, state.phase != .stopped else {
+            guard !closed, state.run == run, !state.isPaused, state.phase != .stopped else {
                 let requeue = state.run == run && state.isPaused && state.phase != .stopped
                 for remaining in ready[index...] {
                     rollbackReserved(remaining.0, remaining.2, requeue: requeue && isActive(remaining.0))
@@ -744,7 +756,8 @@ public final class RoomEngine {
     /// Records the message's duty and marks the agent busy. Returns the session to send to now, or
     /// `nil` when the message was queued or dropped.
     private func reserve(_ id: UUID, _ message: OutgoingMessage) -> String? {
-        guard isActive(id), let sid = state.sessions[id] else { return nil }
+        // A closed (deleted) room's engine never sends another turn, whichever path got here.
+        guard !closed, isActive(id), let sid = state.sessions[id] else { return nil }
         if state.isPaused || busy.contains(id) || finishing.contains(id) || hasWorkingSubagents(id) {
             update { $0.outbox[id, default: []].append(message) }
             return nil

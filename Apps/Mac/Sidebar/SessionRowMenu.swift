@@ -85,12 +85,17 @@ struct SessionRowMenu: ViewModifier {
     /// The menu's state for this row. Open in Split puts this session beside the one on screen.
     var state: SessionMenuState {
         let id = session.id
+        let primaryID = store.primarySessionID(for: id)
+        // The same rule `store.fork` uses: an engine that cannot fork this session, or a thread across engines, has no Fork.
+        let canFork = store.supportsHistory
+            && ((store.engine as? any EngineForkAvailability)?.canFork(primaryID) ?? true)
+            && !store.threadLinks.hasLinks(for: primaryID)
         return SessionMenuState(
             pinned: pinned,
             unread: attention.marks.isUnread(id),
             completed: attention.marks.isCompleted(id),
             archived: session.info.archived,
-            canFork: store.supportsHistory,
+            canFork: canFork,
             canOpenBeside: window.canOpenBeside(id, store: store),
             shownInSplit: window.split.contains(sessionID: id),
             isSubagent: session.isSubagent
