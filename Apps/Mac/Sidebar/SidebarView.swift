@@ -44,7 +44,8 @@ struct SidebarView: View {
 
     var body: some View {
         let snapshots = store.attentionSnapshots()
-        let allEntries = store.sidebarEntries(snapshots: snapshots, marks: attention.marks)
+        let allEntries = AttentionCenter.listedEntries(store.sidebarEntries(snapshots: snapshots, marks: attention.marks),
+                                                       store: store, rooms: rooms)
         let entries = allEntries.filter { $0.matches(window.searchText) }
         let arrangement = SidebarArrangement.arrange(entries, grouping: grouping, sort: sort, parents: store.sessionParents,
                                                      folderOrder: folderOrder)
@@ -136,7 +137,11 @@ struct SidebarView: View {
                         RoomsSidebarSection(controller: rooms, search: window.searchText, isShowingRoom: window.route == .room,
                                             onSelect: { window.openRoom($0, rooms: rooms) },
                                             onNewRoom: { rooms.beginNewRoom() },
-                                            collapsed: isCollapsed("rooms"), onToggle: { toggle("rooms") })
+                                            collapsed: isCollapsed("rooms"), onToggle: { toggle("rooms") },
+                                            onDeleted: { id in
+                                                window.openTabs.removeAll { $0 == .room(id) }
+                                                window.closedTabs.removeAll { $0 == .room(id) }
+                                            })
                     }
                     if !arrangement.groups.isEmpty || (store.isLoaded && !store.projects.isEmpty) {
                         sessionsSection(arrangement.groups, folders: folders, prompts: prompts)

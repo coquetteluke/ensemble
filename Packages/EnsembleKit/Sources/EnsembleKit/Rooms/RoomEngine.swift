@@ -64,6 +64,8 @@ public final class RoomEngine {
     let git: (any GitOps)?
 
     @ObservationIgnored var listener: Task<Void, Never>?
+    /// Set by `close()`: nothing is saved after it.
+    @ObservationIgnored public private(set) var closed = false
     @ObservationIgnored var busy: Set<UUID> = []
     /// Agents currently running post-turn async cleanup (`flushHeld` / `collectText`); guarded from new reservations.
     @ObservationIgnored var finishing: Set<UUID> = []
@@ -182,6 +184,7 @@ public final class RoomEngine {
 
     /// Stops listening. Sessions and the board stay.
     public func close() {
+        closed = true
         listener?.cancel()
         listener = nil
         for task in settleTasks.values { task.cancel() }
@@ -254,6 +257,8 @@ public final class RoomEngine {
     }
 
     func persist() {
+        // A deleted room's engine can still be finishing a turn: saving would bring the room back.
+        guard !closed else { return }
         do {
             try store.save(state)
         } catch {
@@ -275,6 +280,7 @@ public final class RoomEngine {
     public func start(task: String) async {
         let task = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty else { return }
+        lastError = nil
         guard !state.phase.isRunActive else {
             lastError = "A run is already going. Stop it before starting another."
             return
@@ -289,6 +295,7 @@ public final class RoomEngine {
     public func send(_ text: String, to agentIDs: [UUID] = [], isPrivate: Bool = false) async {
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        lastError = nil
         var targets = agentIDs.filter { agent($0) != nil }
         if targets.isEmpty, let address = parser.leadingAddress(body) {
             targets = address.toAll ? agents.map(\.id) : address.names.compactMap { agentID(named: $0) }
@@ -360,6 +367,7 @@ public final class RoomEngine {
 
     public func resume() async {
         guard state.isPaused else { return }
+        lastError = nil
         if activeAgentIDs.isEmpty {
             lastError = "Every agent has reached its spending cap. Raise a cap to continue."
             return
@@ -429,7 +437,9 @@ public final class RoomEngine {
             $0.userIsLead = false
             $0.spec.leadAgentID = agentID
         }
-        notice("\(name(agentID)) leads now.")
+        // A blind debate keeps its members behind their aliases until the verdict.
+        let who = state.debate.map { $0.isMasked ? $0.alias(for: agentID) : name(agentID) } ?? name(agentID)
+        notice("\(who) leads now.")
     }
 
     /// Changes an agent's spending cap. Raising it above the agent's spend lets a capped agent take turns again.

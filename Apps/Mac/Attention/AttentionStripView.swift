@@ -126,11 +126,12 @@ struct AttentionStripView: View {
             return Set(shown.map { store.rootSessionID(of: $0) })
         }()
         let visibleRoomID: UUID? = window.route == .room ? rooms?.selectedRoomID : nil
-        let hiddenRoomSessions = rooms?.isLoaded == true ? (rooms?.roomSessionIDs ?? []) : []
+        let snapshots = store.attentionSnapshots()
+        let hiddenRoomSessions = rooms?.hiddenSessions(snapshots.map(\.id), store: store) ?? []
 
         var out: [OffscreenAttentionItem] = []
 
-        for snapshot in store.attentionSnapshots() where !hiddenRoomSessions.contains(snapshot.id) && !visibleSessions.contains(snapshot.id) {
+        for snapshot in snapshots where !hiddenRoomSessions.contains(snapshot.id) && !visibleSessions.contains(snapshot.id) {
             guard let session = store.session(snapshot.id) else { continue }
             // The oldest prompt not hidden: hiding one leaves a later prompt of the same session to show.
             if let req = snapshot.prompts.first(where: { !dismissedKeys.contains("req:\($0.id)") }) {
