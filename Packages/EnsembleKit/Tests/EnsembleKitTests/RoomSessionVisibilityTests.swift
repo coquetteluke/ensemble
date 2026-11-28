@@ -42,6 +42,27 @@ import Testing
         #expect(try store.load(spec.id) == nil)
     }
 
+    /// A room deleted while its lead's turn is ending sends nobody a new turn: the assignments never go out.
+    @Test func aClosedEngineSendsNoMoreTurns() async throws {
+        let fake = FakeEngine()
+        fake.on("Alpha", "Task for the room", reply: "PLAN: p\nASSIGN @Alpha: a\nASSIGN @Beta: b", hold: true)
+        fake.on("Alpha", "Your assignment", reply: "DONE")
+        fake.on("Beta", "Your assignment", reply: "DONE")
+        let engine = try await RoomFixtures.engine(RoomFixtures.spec(.team, ["Alpha", "Beta"]), fake: fake)
+        await engine.start(task: "Build it")
+        try await engine.waitFor("Alpha to plan", fake: fake) { _ in fake.isHeld("Alpha") }
+        engine.close()
+        await fake.release("Alpha")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!fake.wakes(to: "Beta").contains { $0.text.contains("Your assignment") })
+        #expect(!fake.wakes(to: "Alpha").contains { $0.text.contains("Your assignment") })
+        // A turn that ends after close (the listener was mid-event) sends nothing on either.
+        await engine.turnEnded(engine.id(of: "Alpha"), outcome: "completed", error: nil)
+        let before = fake.sent.count
+        await engine.send("Anyone there?", to: [engine.id(of: "Beta")])
+        #expect(fake.sent.count == before)
+    }
+
     /// Each user action starts without the last error, so a repeated failure shows again.
     @Test func userActionsClearTheLastError() async throws {
         let fake = FakeEngine()
