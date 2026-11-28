@@ -721,6 +721,10 @@ actor ACPEngineCore {
         let cwd = WorkspaceTrust.resolvedPath(record.directory) ?? record.directory
         // Ensemble's own tools (`AgentToolsServer`) for this session only.
         let tools = configuration.agentTools?.attachment(for: .session(id)).map { [$0.acpServer] } ?? []
+        // The key only works from a helper this very agent process started, so another agent's shell cannot use it.
+        if !tools.isEmpty, let pid = connections[key]?.process.pid {
+            configuration.agentTools?.expect(.agentProcess(pid: pid), for: .session(id))
+        }
         lives[id]?.ensembleToolsAttached = !tools.isEmpty
         let base: JSONValue = ["cwd": .string(cwd), "mcpServers": .array(tools)]
         var setup: ACPSessionSetup?
@@ -1326,8 +1330,10 @@ actor ACPEngineCore {
         guard let old = executableStamp else { return false }
         let now = Self.stamp(of: executableURL())
         guard now?.path != old.path || now?.modified != old.modified else { return false }
+        // Mid-turn the old agent keeps running: the old stamp stays, so the next look tries again.
+        guard restartIfIdle() else { return false }
         executableStamp = nil
-        return restartIfIdle()
+        return true
     }
 
     private func currentCatalog() async -> Catalog? {

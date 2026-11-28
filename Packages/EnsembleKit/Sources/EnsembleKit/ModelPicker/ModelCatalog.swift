@@ -121,6 +121,15 @@ public struct ModelChoice: Hashable, Sendable, Identifiable {
         return refs.contains { $0.providerID == ref.providerID && ModelCatalog.baseID($0.id) == id }
     }
 
+    /// True for another maker's model that Antigravity runs on the Google plan (Claude, GPT-OSS in the Gemini folder).
+    public var runsThroughAntigravity: Bool { tier.hasPrefix(ModelCatalog.antigravityTierPrefix) }
+
+    /// The name for a list row, where a note says how the model runs: without "(through Antigravity)".
+    public var rowName: String {
+        guard runsThroughAntigravity, name.hasSuffix(" " + ACPModelList.throughAntigravity) else { return name }
+        return String(name.dropLast(ACPModelList.throughAntigravity.count + 1))
+    }
+
     /// The route of `ref`'s provider.
     public func route(for ref: ModelRef?) -> ModelRoute? {
         guard let ref, contains(ref) else { return nil }

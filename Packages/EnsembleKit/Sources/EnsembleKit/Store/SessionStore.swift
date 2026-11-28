@@ -558,6 +558,7 @@ public final class SessionStore {
             modelsReadAt = Date()
             if list != models { models = list }
         }
+        await followLocalRuntimeAddresses()
         // The engine listed no model at launch (it was still starting): the first list fills in the store's choice.
         if isLoaded, defaultModel == nil { chooseFallbackDefaultModel() }
         // A key removed or a sign-out can leave the store's own choice without an account, and a key added can bring a

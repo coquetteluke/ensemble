@@ -115,6 +115,16 @@ enum AgentToolsTestError: Error { case connect, noServer }
 /// Starts a server with a recording host in a private folder of the test's own.
 /// Process lookups for tests: the peer (this test process, through a raw client) is "the helper" when `helper`, its
 /// parent is `helperParent`, and the rest of the tree is what the test says.
+/// The raw client's parent, shared with a running server so a test can change it between connections.
+final class AgentToolsLiveParent: Sendable {
+    private let value: Mutex<Int32>
+    init(_ pid: Int32) { value = Mutex(pid) }
+    var pid: Int32 {
+        get { value.withLock { $0 } }
+        set { value.withLock { $0 = newValue } }
+    }
+}
+
 struct AgentToolsFakeProcesses: AgentToolsProcesses {
     var appPID: Int32 = 1000
     var helper = true
@@ -125,8 +135,10 @@ struct AgentToolsFakeProcesses: AgentToolsProcesses {
     var arguments: [Int32: [String]] = [:]
     /// Executables by pid (resolved paths).
     var executables: [Int32: String] = [2000: "/opt/homebrew/Cellar/opencode/2.3.0/bin/opencode"]
+    /// When set, the raw client's parent, changeable after the server started (one connection after another).
+    var liveHelperParent: AgentToolsLiveParent?
 
-    func parent(of pid: Int32) -> Int32? { pid == getpid() ? helperParent : parents[pid] }
+    func parent(of pid: Int32) -> Int32? { pid == getpid() ? (liveHelperParent?.pid ?? helperParent) : parents[pid] }
     func arguments(of pid: Int32) -> [String]? { arguments[pid] }
     func isHelper(_ peer: AgentToolsPeer) -> Bool { helper && peer.pid == getpid() }
     func executable(of pid: Int32) -> String? { executables[pid] }
@@ -411,7 +423,10 @@ func makeAgentToolsServer(limits: AgentToolsServer.Limits = .init(), folders: [S
 
     @Test func onlyExactBindingsMayUseSiteGrants() async throws {
         let config = "/tmp/ensemble-claude-settings-y/agent-tools.json"
-        let processes = AgentToolsFakeProcesses(helperParent: 2000, parents: [2000: 1000], arguments: [2000: ["--mcp-config", config]])
+        // claude is pid 2000 and agy pid 2100, both started by the app; each bridge comes from its own engine.
+        let live = AgentToolsLiveParent(2000)
+        var processes = AgentToolsFakeProcesses(helperParent: 2000, parents: [2000: 1000, 2100: 1000], arguments: [2000: ["--mcp-config", config]])
+        processes.liveHelperParent = live
         let (server, host, path) = try makeAgentToolsServer(folders: ["ses_open": "/work/app"], processes: processes)
         defer { server.stop() }
         let claudeKey = try #require(server.attachment(for: .session("claude"))).key
@@ -421,6 +436,7 @@ func makeAgentToolsServer(limits: AgentToolsServer.Limits = .init(), folders: [S
         let openCodeKey = try #require(server.attachment(for: folder)).key
         server.allow(openCodeSession: "ses_open", on: folder)
         for (index, key) in [claudeKey, agyKey, openCodeKey].enumerated() {
+            live.pid = key == agyKey ? 2100 : 2000
             let client = try AgentToolsRawClient(path: path)
             client.hello(key)
             client.call(index + 1, "browser_console", meta: ["ai.opencode/sessionID": "ses_open"])

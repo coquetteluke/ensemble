@@ -197,7 +197,12 @@ extension SessionStore {
     /// removes these when they hold no uncommitted changes.
     public func isUnused(_ record: SessionWorktreeRecord) -> Bool {
         if let room = record.room { return room.finished }
-        guard let id = record.sessionID, let session = byID[id] else { return true }
+        guard let id = record.sessionID else { return true }
+        guard let session = byID[id] else {
+            // Missing from a list an engine did not answer says nothing. (Settings keeps Remove unused off until the
+            // list has loaded.)
+            return (engine as? EngineRouter)?.lastSessionListComplete != false
+        }
         return session.info.archived
     }
 

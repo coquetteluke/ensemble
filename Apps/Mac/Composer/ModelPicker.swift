@@ -378,7 +378,7 @@ struct ModelPickerView: View {
         let note = note(choice, marks: marks, selected: selected, current: currentOption, several: several, ready: ready)
         VStack(alignment: .leading, spacing: 0) {
             ModelPickerRow(
-                name: choice.name,
+                name: choice.rowName,
                 note: note?.text,
                 noteIsWarning: note?.tone == .warning,
                 // A local model's real context when its runtime says, else the engine's; 32768 reads "32k".
@@ -403,6 +403,7 @@ struct ModelPickerView: View {
         if !ready { return ModelPickerNote("Not set up") }
         if let note = marks.note { return note }
         if selected, several, let current { return ModelPickerNote(current.title) }
+        if choice.runsThroughAntigravity { return ModelPickerNote("Through Antigravity") }
         if let route = choice.primary, route.billing == .free, choice.routes.allSatisfy({ $0.billing == .free }) { return ModelPickerNote("Free") }
         return nil
     }

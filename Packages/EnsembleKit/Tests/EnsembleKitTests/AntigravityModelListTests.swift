@@ -57,6 +57,9 @@ import Testing
                                                "Gemini 3.8 Flash", "Claude Opus 5.5 (through Antigravity)",
                                                "Claude Sonnet 5.5 (through Antigravity)", "GPT-OSS 120B (through Antigravity)"])
         #expect(gemini.older.isEmpty)
+        // List rows drop the label and say it in a note instead.
+        #expect(gemini.current.filter(\.runsThroughAntigravity).map(\.rowName) == ["Claude Opus 5.5", "Claude Sonnet 5.5", "GPT-OSS 120B"])
+        #expect(gemini.current[0].rowName == "Gemini 4 Neon" && !gemini.current[0].runsThroughAntigravity)
         let claude = try #require(folders.first { $0.id == "claude" })
         #expect(claude.all.map(\.name) == ["Opus 5.5"])
         #expect(claude.all[0].routes.map(\.ref.providerID) == ["claude-code"])

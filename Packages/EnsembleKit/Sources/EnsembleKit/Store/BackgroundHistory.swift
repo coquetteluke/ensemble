@@ -32,15 +32,30 @@ public struct BackgroundHistory: Equatable, Sendable {
 
     /// Takes the rows running now. Rows seen before that are missing have finished at `date`. Schedules only wait
     /// for their next run, so they are never tracked. Returns true when the Finished group changed.
+    ///
+    /// A row that shows up running again with the same start had not finished: it was missing only because one
+    /// engine's list could not be read (a failed poll, a service restart). Its Finished row is taken back, so it is
+    /// recorded once, when it really ends.
     @discardableResult
     public mutating func update(running now: [BackgroundWorkItem], at date: Date = Date()) -> Bool {
         let current = Dictionary(now.filter(\.isRunning).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let ended = running.values.filter { current[$0.id] == nil }
             .sorted { ($0.started ?? .distantPast) > ($1.started ?? .distantPast) }
+        let back = current.values.filter { running[$0.id] == nil }
+        let kept = finished.filter { entry in
+            !back.contains { $0.id == entry.item.id && Self.sameStart($0.started, entry.item.started) }
+        }
+        let changed = kept.count != finished.count || !ended.isEmpty
         running = current
-        guard !ended.isEmpty else { return false }
-        finished = Array((ended.map { FinishedBackgroundItem(item: $0, finished: date) } + finished).prefix(limit))
+        guard changed else { return false }
+        finished = Array((ended.map { FinishedBackgroundItem(item: $0, finished: date) } + kept).prefix(limit))
         return true
+    }
+
+    /// Starts read back from the saved file may differ in the last fraction of a second.
+    private static func sameStart(_ a: Date?, _ b: Date?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return abs(a.timeIntervalSince(b)) < 0.001
     }
 
     /// Finished rows that belong to one top-level session.

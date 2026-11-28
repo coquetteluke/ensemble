@@ -326,7 +326,9 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
                                           inputLimit: limit?.input)
     }
 
-    /// Files changed over the whole session (from its first prompt to its newest one).
+    /// Files changed over the whole session (from its first prompt to its newest one). The engine's diff only takes
+    /// your own prompts as its ends, so turns started by synthetic prompts after the last of them (room duties, a
+    /// subagent's report waking its parent) add the patches of their edit tools (`toolChangesAfterTurnDiff`).
     public func changedFiles(_ sessionID: String) async throws -> [FileChange] {
         async let staged = try? stagedRevertMessageID(sessionID)
         async let first: Wire.Page<Wire.Message> = get("/api/session/\(sessionID)/message", query: [
@@ -335,22 +337,34 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
         async let last: Wire.Page<Wire.Message> = get("/api/session/\(sessionID)/message", query: [
             URLQueryItem(name: "type", value: "user"), URLQueryItem(name: "order", value: "desc"), URLQueryItem(name: "limit", value: "1"),
         ])
-        let from: String
-        let to: String
+        async let newestSynthetic: Wire.Page<Wire.Message>? = try? get("/api/session/\(sessionID)/message", query: [
+            URLQueryItem(name: "type", value: "synthetic"), URLQueryItem(name: "order", value: "desc"), URLQueryItem(name: "limit", value: "1"),
+        ])
+        var from: String?
+        var to: String?
         if (await staged ?? nil) != nil {
             // A staged revert (a rewind Redo can still undo) took back its prompt's turn and every later one, but the
             // message list still has them: the range ends at the last prompt the transcript shows.
             let visible = try await visibleUserMessageIDs(sessionID)
-            guard let oldest = visible.first, let newest = visible.last else { return [] }
-            (from, to) = (oldest, newest)
+            (from, to) = (visible.first, visible.last)
         } else {
-            guard let oldest = try await first.data.first?.id, let newest = try await last.data.first?.id else { return [] }
-            (from, to) = (oldest, newest)
+            (from, to) = (try await first.data.first?.id, try await last.data.first?.id)
         }
-        let response: Wire.DataEnvelope<[Wire.FileDiff]> = try await get("/api/session/\(sessionID)/diff", query: [
-            URLQueryItem(name: "from", value: from), URLQueryItem(name: "to", value: to), URLQueryItem(name: "context", value: "3"),
-        ])
-        return response.data.map(FileChange.init(wire:))
+        var changes: [FileChange] = []
+        if let from, let to {
+            let response: Wire.DataEnvelope<[Wire.FileDiff]> = try await get("/api/session/\(sessionID)/diff", query: [
+                URLQueryItem(name: "from", value: from), URLQueryItem(name: "to", value: to), URLQueryItem(name: "context", value: "3"),
+            ])
+            changes = response.data.map(FileChange.init(wire:))
+        }
+        // The whole message list is read only when a synthetic prompt came after your last one.
+        let newestUser = try await last.data.first
+        if let synthetic = await newestSynthetic?.data.first, synthetic.type == "synthetic",
+           newestUser.map({ synthetic.time.created >= $0.time.created }) ?? true {
+            let all = Self.hidingStagedRevert(try await messages(sessionID), boundary: await staged ?? nil)
+            changes = Self.merging(changes, Self.toolChangesAfterTurnDiff(all))
+        }
+        return changes
     }
 
     public func connectors() async throws -> [ConnectorInfo] {

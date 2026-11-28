@@ -147,6 +147,7 @@ public final class EngineRouter: OpenCodeAPI, EngineHistoryControl, EngineModelO
         var scheduleOwners: [String: String] = [:]
         /// Each engine's last good session list, used when that engine fails a later listing.
         var lastSessions: [String: [EngineSession]] = [:]
+        var lastSessionListComplete = true
         var subscribers: [UUID: Subscriber] = [:]
         /// The engine that serves the fallback's work in untrusted folders (`registerForUntrustedFolders`).
         var untrustedID: String?
@@ -459,9 +460,15 @@ public final class EngineRouter: OpenCodeAPI, EngineHistoryControl, EngineModelO
                 }
             }
         }
+        let complete = results.allSatisfy { if case .success = $0.1 { true } else { false } }
+        state.withLock { $0.lastSessionListComplete = complete }
         if !answered, let firstError { throw firstError }
         return merged
     }
+
+    /// False when an engine did not answer the last session list (its sessions may be missing from it, or be its
+    /// earlier answer), so a session absent from the list is not taken as deleted.
+    public var lastSessionListComplete: Bool { state.withLock { $0.lastSessionListComplete } }
 
     /// Subagents go to their parent's engine, new sessions to the engine of the model's provider, and sessions
     /// without a model to the fallback engine (which picks its default model). Work for the fallback in an untrusted
