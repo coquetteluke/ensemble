@@ -35,6 +35,8 @@ final class DictationController {
     private(set) var phase: Phase = .idle
     /// Microphone level, 0 to 1, for the button.
     private(set) var level: Double = 0
+    /// The speech model is downloading (the first time only, a few hundred MB from Apple).
+    private(set) var downloadingModel = false
 
     /// The composer marks where dictated text goes (the cursor or selection) when recording starts.
     @ObservationIgnored var onBegin: (() -> Void)?
@@ -43,7 +45,7 @@ final class DictationController {
     /// No more text will come.
     @ObservationIgnored var onEnd: (() -> Void)?
 
-    @ObservationIgnored private var engine: DictationEngine?
+    @ObservationIgnored private var engine: (any DictationBackend)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var escapeMonitor: Any?
     @ObservationIgnored private var finishTimeout: Task<Void, Never>?
@@ -86,9 +88,17 @@ final class DictationController {
         guard generation == current, phase == .starting else { return }
         onBegin?()
         do {
-            let engine = try DictationEngine(locale: Locale.current)
+            let engine = try await DictationEngines.make(locale: Locale.current, onDownload: { [weak self] downloading in
+                Task { @MainActor in if self?.generation == current { self?.downloadingModel = downloading } }
+            })
+            downloadingModel = false
+            // Stopped while the model was loading.
+            guard generation == current, phase == .starting else {
+                engine.cancel()
+                return
+            }
             self.engine = engine
-            try engine.start(
+            try await engine.start(
                 onText: { [weak self] text, isFinal in
                     Task { @MainActor in self?.received(text, isFinal: isFinal, generation: current) }
                 },
@@ -100,10 +110,14 @@ final class DictationController {
                 })
             phase = .recording
             installEscapeMonitor()
-        } catch let error as DictationEngine.Failure {
+        } catch let error as DictationFailure {
+            downloadingModel = false
+            guard generation == current else { return }
             tearDown(notify: true)
             phase = .unavailable(DictationProblem(message: error.message))
         } catch {
+            downloadingModel = false
+            guard generation == current else { return }
             tearDown(notify: true)
             phase = .unavailable(DictationProblem(message: "Dictation could not start: \(error.localizedDescription)"))
         }
@@ -122,7 +136,7 @@ final class DictationController {
         engine.finish()
         let current = generation
         finishTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(3))
             if self?.generation == current { self?.tearDown(notify: true) }
         }
     }
@@ -154,6 +168,7 @@ final class DictationController {
     }
 
     private func tearDown(notify: Bool) {
+        downloadingModel = false
         finishTimeout?.cancel()
         finishTimeout = nil
         removeEscapeMonitor()
@@ -225,12 +240,247 @@ enum DictationPermissions {
     }
 }
 
-/// The audio and recognition work. Not on the main actor: the microphone tap and the recogniser call back on their
-/// own threads, and only plain values cross back.
-final class DictationEngine: @unchecked Sendable {
-    struct Failure: Error {
-        let message: String
+struct DictationFailure: Error {
+    let message: String
+}
+
+/// One way of turning the microphone into text. `onText` gets the whole transcription so far each time; `isFinal`
+/// true means the recogniser ended by itself. `onEnd` comes once, with a message when something went wrong.
+protocol DictationBackend: AnyObject, Sendable {
+    func start(onText: @escaping @Sendable (String, Bool) -> Void, onLevel: @escaping @Sendable (Double) -> Void,
+               onEnd: @escaping @Sendable (String?) -> Void) async throws
+    /// Stops the microphone; what was heard is still turned into text.
+    func finish()
+    /// Stops at once.
+    func cancel()
+}
+
+/// Picks the best recogniser this Mac has: Apple's on-device speech model (`SpeechTranscriber`, the one Notes and
+/// Voice Memos use, downloaded once), else the dictation model, else the older `SFSpeechRecognizer`.
+enum DictationEngines {
+    static func make(locale: Locale, onDownload: @escaping @Sendable (Bool) -> Void) async throws -> any DictationBackend {
+        if let engine = try await AnalyzerDictationEngine.make(locale: locale, onDownload: onDownload) { return engine }
+        return try DictationEngine(locale: locale)
     }
+
+    /// Downloads the speech model ahead of the first dictation (the setup screen). False when this Mac has none for
+    /// the language, in which case the older recogniser is used and nothing needs downloading.
+    static func prepareModel(locale: Locale = .current) async throws -> Bool {
+        guard let module = await AnalyzerDictationEngine.bestModule(for: locale) else { return false }
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+            try await request.downloadAndInstall()
+        }
+        return true
+    }
+
+    /// True when the speech model for `locale` is on this Mac already.
+    static func modelInstalled(locale: Locale = .current) async -> Bool {
+        guard let module = await AnalyzerDictationEngine.bestModule(for: locale) else { return false }
+        return await AssetInventory.status(forModules: [module]) == .installed
+    }
+}
+
+/// Dictation with `SpeechAnalyzer` (macOS 26): the microphone's audio is converted to the model's format and streamed
+/// in; volatile results replace each other until a final one fixes that stretch of speech.
+final class AnalyzerDictationEngine: DictationBackend, @unchecked Sendable {
+    private enum Model {
+        case speech(SpeechTranscriber)
+        case dictation(DictationTranscriber)
+
+        var module: any SpeechModule {
+            switch self {
+            case .speech(let transcriber): transcriber
+            case .dictation(let transcriber): transcriber
+            }
+        }
+    }
+
+    private let model: Model
+    private let format: AVAudioFormat
+    private let analyzer: SpeechAnalyzer
+    private let audio = AVAudioEngine()
+    private let lock = NSLock()
+    private var converter: AVAudioConverter?
+    private var continuation: AsyncStream<AnalyzerInput>.Continuation?
+    private var resultsTask: Task<Void, Never>?
+    private var lastLevelTime: TimeInterval = 0
+    private var ended = false
+
+    private init(model: Model, format: AVAudioFormat) {
+        self.model = model
+        self.format = format
+        analyzer = SpeechAnalyzer(modules: [model.module])
+    }
+
+    /// The best speech module for `locale`, or nil when this Mac has none.
+    static func bestModule(for locale: Locale) async -> (any SpeechModule)? {
+        await bestModel(for: locale)?.module
+    }
+
+    private static func bestModel(for locale: Locale) async -> Model? {
+        if SpeechTranscriber.isAvailable, let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
+            return .speech(SpeechTranscriber(locale: supported, preset: .progressiveTranscription))
+        }
+        if let supported = await DictationTranscriber.supportedLocale(equivalentTo: locale) {
+            return .dictation(DictationTranscriber(locale: supported, preset: .progressiveLongDictation))
+        }
+        return nil
+    }
+
+    /// Nil when this Mac has no on-device model for the language. Downloads the model the first time.
+    static func make(locale: Locale, onDownload: @escaping @Sendable (Bool) -> Void) async throws -> AnalyzerDictationEngine? {
+        guard let model = await bestModel(for: locale) else { return nil }
+        let module = model.module
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+            onDownload(true)
+            defer { onDownload(false) }
+            do {
+                try await request.downloadAndInstall()
+            } catch {
+                throw DictationFailure(message: "The speech model could not download: \(error.localizedDescription)")
+            }
+        }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else { return nil }
+        return AnalyzerDictationEngine(model: model, format: format)
+    }
+
+    func start(onText: @escaping @Sendable (String, Bool) -> Void, onLevel: @escaping @Sendable (Double) -> Void,
+               onEnd: @escaping @Sendable (String?) -> Void) async throws {
+        let input = audio.inputNode
+        let inputFormat = input.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw DictationFailure(message: "No microphone is available.")
+        }
+        guard let converter = AVAudioConverter(from: inputFormat, to: format) else {
+            throw DictationFailure(message: "The microphone's audio could not be converted for the speech model.")
+        }
+        // Better quality on a downsample than the default.
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
+        let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
+        lock.withLock {
+            self.converter = converter
+            self.continuation = continuation
+        }
+
+        resultsTask = Task { [model, weak self] in
+            var finished = ""
+            var volatile = ""
+            func joined() -> String { Self.join(finished, volatile) }
+            do {
+                switch model {
+                case .speech(let transcriber):
+                    for try await result in transcriber.results {
+                        let text = String(result.text.characters)
+                        if result.isFinal { finished = Self.join(finished, text); volatile = "" } else { volatile = text }
+                        onText(joined(), false)
+                    }
+                case .dictation(let transcriber):
+                    for try await result in transcriber.results {
+                        let text = String(result.text.characters)
+                        if result.isFinal { finished = Self.join(finished, text); volatile = "" } else { volatile = text }
+                        onText(joined(), false)
+                    }
+                }
+                self?.endOnce { onEnd(nil) }
+            } catch is CancellationError {
+                self?.endOnce { onEnd(nil) }
+            } catch {
+                self?.endOnce { onEnd("Dictation stopped: \(error.localizedDescription)") }
+            }
+        }
+
+        do {
+            try await analyzer.prepareToAnalyze(in: format)
+            try await analyzer.start(inputSequence: stream)
+        } catch {
+            resultsTask?.cancel()
+            throw DictationFailure(message: "The speech model could not start: \(error.localizedDescription)")
+        }
+
+        input.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
+            self?.receive(buffer, onLevel: onLevel)
+        }
+        audio.prepare()
+        do {
+            try audio.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            cancel()
+            throw DictationFailure(message: "The microphone could not start: \(error.localizedDescription)")
+        }
+    }
+
+    func finish() {
+        stopAudio()
+        lock.withLock { continuation }?.finish()
+        let analyzer = self.analyzer
+        Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
+    }
+
+    func cancel() {
+        stopAudio()
+        lock.withLock { continuation }?.finish()
+        let analyzer = self.analyzer
+        Task { await analyzer.cancelAndFinishNow() }
+        resultsTask?.cancel()
+    }
+
+    private func endOnce(_ body: () -> Void) {
+        let first = lock.withLock { () -> Bool in
+            guard !ended else { return false }
+            ended = true
+            return true
+        }
+        if first { body() }
+    }
+
+    private func stopAudio() {
+        if audio.isRunning { audio.stop() }
+        audio.inputNode.removeTap(onBus: 0)
+    }
+
+    /// Converts one microphone buffer to the model's format and passes it on.
+    private func receive(_ buffer: AVAudioPCMBuffer, onLevel: @Sendable (Double) -> Void) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (converter, continuation, due) = lock.withLock { () -> (AVAudioConverter?, AsyncStream<AnalyzerInput>.Continuation?, Bool) in
+            let due = now - lastLevelTime > 0.06
+            if due { lastLevelTime = now }
+            return (self.converter, self.continuation, due)
+        }
+        if due { onLevel(DictationEngine.level(of: buffer)) }
+        guard let converter, let continuation else { return }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 32
+        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, inputStatus in
+            if supplied {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            inputStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, output.frameLength > 0 else { return }
+        continuation.yield(AnalyzerInput(buffer: output))
+    }
+
+    /// Joins two stretches of transcription with one space between them.
+    private static func join(_ first: String, _ second: String) -> String {
+        if first.isEmpty { return second.trimmingCharacters(in: .whitespaces) }
+        if second.isEmpty { return first }
+        let needsSpace = !(first.last?.isWhitespace ?? true) && !(second.first?.isWhitespace ?? true)
+        return first + (needsSpace ? " " : "") + second
+    }
+}
+
+/// The audio and recognition work with the older `SFSpeechRecognizer`, for Macs without the on-device speech model.
+/// Not on the main actor: the microphone tap and the recogniser call back on their own threads, and only plain values
+/// cross back.
+final class DictationEngine: DictationBackend, @unchecked Sendable {
+    typealias Failure = DictationFailure
 
     private let recognizer: SFSpeechRecognizer
     private let audio = AVAudioEngine()
@@ -255,7 +505,7 @@ final class DictationEngine: @unchecked Sendable {
     var onDevice: Bool { request.requiresOnDeviceRecognition }
 
     func start(onText: @escaping @Sendable (String, Bool) -> Void, onLevel: @escaping @Sendable (Double) -> Void,
-               onEnd: @escaping @Sendable (String?) -> Void) throws {
+               onEnd: @escaping @Sendable (String?) -> Void) async throws {
         let input = audio.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -315,7 +565,7 @@ final class DictationEngine: @unchecked Sendable {
     }
 
     /// Loudness of a buffer mapped to 0...1 (-50 dB and below is 0).
-    private static func level(of buffer: AVAudioPCMBuffer) -> Double {
+    static func level(of buffer: AVAudioPCMBuffer) -> Double {
         guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
         let count = Int(buffer.frameLength)
         var sum: Float = 0
@@ -366,9 +616,16 @@ struct DictationButton: View {
                         .strokeBorder(theme.danger.opacity(0.35 + 0.65 * dictation.level), lineWidth: theme.z(1.5))
                         .scaleEffect(1 + 0.12 * dictation.level)
                 }
-                Image(systemName: recording ? "mic.fill" : "mic")
-                    .font(theme.font(size: 13.5))
-                    .foregroundStyle(recording ? theme.danger : theme.textSecondary)
+                if dictation.downloadingModel {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.7)
+                } else {
+                    Image(systemName: recording ? "mic.fill" : "mic")
+                        .font(theme.font(size: 13.5))
+                        .foregroundStyle(recording ? theme.danger : theme.textSecondary)
+                        .contentTransition(.symbolEffect(.replace))
+                }
             }
             .frame(width: theme.z(30), height: theme.z(30))
             .contentShape(Circle())
@@ -376,7 +633,8 @@ struct DictationButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(recording ? "Stop dictation (Esc)" : "Dictate")
+        .help(dictation.downloadingModel ? "Downloading the speech model (first use only)"
+              : (recording ? "Stop dictation (Esc)" : "Dictate"))
         .accessibilityLabel(recording ? "Stop dictation" : "Dictate")
     }
 }

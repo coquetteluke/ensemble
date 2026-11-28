@@ -1,0 +1,671 @@
+import SwiftUI
+import AppKit
+import AVFoundation
+import UserNotifications
+import EnsembleKit
+
+/// The setup screen on first launch, over the main window: welcome, look, accounts, a first folder, dictation and
+/// notifications, then a new session in that folder. Every step after the welcome can be skipped; Help > Run Setup
+/// Again shows it again.
+struct SetupView: View {
+    let store: SessionStore
+    let window: WindowState
+    let onFinish: () -> Void
+
+    /// `initialStep` is for snapshots.
+    init(store: SessionStore, window: WindowState, onFinish: @escaping () -> Void, initialStep: Step = .welcome) {
+        self.store = store
+        self.window = window
+        self.onFinish = onFinish
+        _step = State(initialValue: initialStep)
+    }
+
+    enum Step: Int, CaseIterable {
+        case welcome, look, accounts, folder, extras, done
+
+        var title: String {
+            switch self {
+            case .welcome: "Welcome"
+            case .look: "Look"
+            case .accounts: "Models"
+            case .folder: "Folder"
+            case .extras: "Voice and alerts"
+            case .done: "Ready"
+            }
+        }
+    }
+
+    static let completedKey = "setupCompleted"
+
+    @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
+    @AppStorage("appearance") private var appearance = AppearanceSetting.dark.rawValue
+    @State private var step: Step
+    @State private var forward = true
+    @State private var folder = ""
+    @State private var voice: VoiceState = .off
+    @State private var notifications: NotificationState = .off
+    @State private var appeared = false
+
+    enum VoiceState: Equatable {
+        case off
+        case working(String)
+        case ready
+        case failed(String)
+    }
+
+    enum NotificationState: Equatable { case off, on, denied }
+
+    var body: some View {
+        ZStack {
+            backdrop
+            VStack(spacing: 0) {
+                progress
+                    .padding(.top, theme.z(28))
+                ZStack {
+                    page(step)
+                        .id(step)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                            removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                footer
+                    .padding(.horizontal, theme.z(28))
+                    .padding(.bottom, theme.z(24))
+            }
+            .frame(maxWidth: theme.z(720), maxHeight: theme.z(620))
+            .background(RoundedRectangle(cornerRadius: theme.z(20), style: .continuous).fill(theme.background))
+            .overlay(RoundedRectangle(cornerRadius: theme.z(20), style: .continuous).strokeBorder(theme.border))
+            .shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.15), radius: theme.z(40), y: theme.z(12))
+            .padding(theme.z(40))
+            .scaleEffect(appeared || isSnapshot ? 1 : 0.96)
+            .opacity(appeared || isSnapshot ? 1 : 0)
+        }
+        .onAppear {
+            folder = window.newSessionDirectory ?? store.projects.first?.directory ?? ""
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.8)) { appeared = true }
+            Task { await refreshPermissionStates() }
+        }
+        .background { keyShortcuts }
+    }
+
+    // MARK: Frame
+
+    private var backdrop: some View {
+        ZStack {
+            theme.canvas
+            RadialGradient(colors: [theme.accent.opacity(theme.isDark ? 0.22 : 0.14), .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 700)
+            RadialGradient(colors: [theme.accentSecondary.opacity(theme.isDark ? 0.16 : 0.10), .clear],
+                           center: .bottomTrailing, startRadius: 0, endRadius: 650)
+        }
+        .ignoresSafeArea()
+        .contentShape(Rectangle())
+    }
+
+    private var progress: some View {
+        HStack(spacing: theme.z(6)) {
+            ForEach(Step.allCases, id: \.self) { item in
+                Capsule()
+                    .fill(item.rawValue <= step.rawValue ? theme.accent : theme.raisedFill)
+                    .frame(width: item == step ? theme.z(26) : theme.z(8), height: theme.z(6))
+                    .accessibilityHidden(true)
+            }
+        }
+        .animation(.spring(response: 0.4, dampingFraction: 0.75), value: step)
+        .accessibilityElement()
+        .accessibilityLabel("Step \(step.rawValue + 1) of \(Step.allCases.count): \(step.title)")
+    }
+
+    private var footer: some View {
+        HStack(spacing: theme.z(10)) {
+            if step != .welcome && step != .done {
+                Button("Back") { go(-1) }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+            Spacer()
+            if step == .welcome {
+                Button("Skip setup") { onFinish() }
+                    .buttonStyle(.plain)
+                    .font(theme.font(size: 12.5))
+                    .foregroundStyle(theme.textTertiary)
+                    .padding(.trailing, theme.z(6))
+            } else if step != .done, step != .look {
+                Button("Skip") { go(1) }
+                    .buttonStyle(.plain)
+                    .font(theme.font(size: 12.5))
+                    .foregroundStyle(theme.textTertiary)
+                    .padding(.trailing, theme.z(6))
+            }
+            Button(primaryTitle) { primaryAction() }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(step == .folder && folder.isEmpty)
+        }
+    }
+
+    private var primaryTitle: String {
+        switch step {
+        case .welcome: "Get started"
+        case .done: folder.isEmpty ? "Open Ensemble" : "Start a session"
+        default: "Continue"
+        }
+    }
+
+    private func primaryAction() {
+        if step == .done { finish() } else { go(1) }
+    }
+
+    private func go(_ delta: Int) {
+        guard let next = Step(rawValue: step.rawValue + delta) else { return }
+        forward = delta > 0
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { step = next }
+    }
+
+    private func finish() {
+        onFinish()
+        if !folder.isEmpty { window.beginNewSession(in: folder) }
+    }
+
+    /// Return continues, Esc goes back.
+    private var keyShortcuts: some View {
+        ZStack {
+            Button("Continue") { if !(step == .folder && folder.isEmpty) { primaryAction() } }
+                .keyboardShortcut(.defaultAction)
+            Button("Back") { if step != .welcome { go(-1) } }
+                .keyboardShortcut(.cancelAction)
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: Pages
+
+    @ViewBuilder private func page(_ step: Step) -> some View {
+        switch step {
+        case .welcome: welcomePage
+        case .look: lookPage
+        case .accounts: accountsPage
+        case .folder: folderPage
+        case .extras: extrasPage
+        case .done: donePage
+        }
+    }
+
+    private func heading(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: theme.z(6)) {
+            Text(title)
+                .font(theme.font(size: 22, weight: .semibold))
+                .foregroundStyle(theme.textPrimary)
+            Text(detail)
+                .font(theme.font(size: 13))
+                .foregroundStyle(theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var welcomePage: some View {
+        VStack(spacing: theme.z(18)) {
+            Spacer(minLength: 0)
+            WelcomeMark()
+            VStack(spacing: theme.z(8)) {
+                Text("Welcome to Ensemble")
+                    .font(theme.font(size: 28, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Text("Code with several AI models at once, side by side, on your Mac and from your iPhone.")
+                    .font(theme.font(size: 14))
+                    .foregroundStyle(theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: theme.z(420))
+            }
+            HStack(spacing: theme.z(10)) {
+                featurePill("square.split.2x1", "Sessions side by side")
+                featurePill("person.3", "Rooms of agents")
+                featurePill("iphone", "iPhone remote")
+            }
+            .padding(.top, theme.z(6))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, theme.z(40))
+    }
+
+    private func featurePill(_ symbol: String, _ title: String) -> some View {
+        HStack(spacing: theme.z(6)) {
+            Image(systemName: symbol)
+                .font(theme.font(size: 11.5))
+                .foregroundStyle(theme.accent)
+            Text(title)
+                .font(theme.font(size: 12))
+                .foregroundStyle(theme.textSecondary)
+        }
+        .padding(.horizontal, theme.z(11))
+        .frame(height: theme.z(28))
+        .background(Capsule().fill(theme.raisedFill))
+    }
+
+    private var lookPage: some View {
+        VStack(alignment: .leading, spacing: theme.z(22)) {
+            heading("Choose a look", "You can change it any time in Settings.")
+            HStack(spacing: theme.z(14)) {
+                ForEach(AppearanceSetting.allCases) { option in
+                    AppearanceTile(option: option, selected: appearance == option.rawValue) {
+                        withAnimation(.easeOut(duration: 0.25)) { appearance = option.rawValue }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, theme.z(40))
+        .padding(.top, theme.z(28))
+    }
+
+    private var accountsPage: some View {
+        VStack(alignment: .leading, spacing: theme.z(14)) {
+            heading("Connect your models",
+                    "Sign in with a subscription you already pay for, or paste an API key. Connect as many as you like.")
+                .padding(.horizontal, theme.z(40))
+            AccountsSettingsView(store: store)
+                .clipShape(RoundedRectangle(cornerRadius: theme.z(12), style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: theme.z(12), style: .continuous).strokeBorder(theme.border))
+                .padding(.horizontal, theme.z(28))
+        }
+        .padding(.top, theme.z(28))
+        .padding(.bottom, theme.z(12))
+    }
+
+    private var folderPage: some View {
+        VStack(alignment: .leading, spacing: theme.z(18)) {
+            heading("Pick a project folder", "Agents read and edit the files in the folder a session works in.")
+            Button(action: chooseFolder) {
+                HStack(spacing: theme.z(14)) {
+                    Image(systemName: folder.isEmpty ? "folder.badge.plus" : "folder.fill")
+                        .font(theme.font(size: 22))
+                        .foregroundStyle(theme.accent)
+                        .frame(width: theme.z(44), height: theme.z(44))
+                        .background(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).fill(theme.accent.opacity(0.12)))
+                    VStack(alignment: .leading, spacing: theme.z(3)) {
+                        Text(folder.isEmpty ? "Choose a folder" : Format.folderName(folder))
+                            .font(theme.font(size: 14, weight: .medium))
+                            .foregroundStyle(theme.textPrimary)
+                        if !folder.isEmpty {
+                            Text(Format.abbreviatedPath(folder))
+                                .font(theme.font(size: 12))
+                                .foregroundStyle(theme.textTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                    }
+                    Spacer()
+                    Text(folder.isEmpty ? "Choose" : "Change")
+                        .font(theme.font(size: 12.5, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                }
+                .padding(theme.z(14))
+                .background(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous).fill(theme.elevated))
+                .overlay(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous)
+                    .strokeBorder(folder.isEmpty ? theme.border : theme.accent.opacity(0.5)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            let recent = store.projects.map(\.directory).filter { $0 != folder }.prefix(4)
+            if !recent.isEmpty {
+                VStack(alignment: .leading, spacing: theme.z(6)) {
+                    Text("Recent")
+                        .font(theme.font(size: 11.5, weight: .medium))
+                        .foregroundStyle(theme.textTertiary)
+                    ForEach(Array(recent), id: \.self) { path in
+                        Button { withAnimation(.easeOut(duration: 0.15)) { folder = path } } label: {
+                            HStack(spacing: theme.z(8)) {
+                                Image(systemName: "folder")
+                                    .font(theme.font(size: 12))
+                                    .foregroundStyle(theme.textSecondary)
+                                Text(Format.folderName(path))
+                                    .font(theme.font(size: 13))
+                                    .foregroundStyle(theme.textPrimary)
+                                Text(Format.abbreviatedPath(path))
+                                    .font(theme.font(size: 11.5))
+                                    .foregroundStyle(theme.textTertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                                Spacer()
+                            }
+                            .padding(.horizontal, theme.z(10))
+                            .frame(height: theme.z(30))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowButtonStyle(selected: false, cornerRadius: theme.z(7)))
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, theme.z(40))
+        .padding(.top, theme.z(28))
+    }
+
+    private var extrasPage: some View {
+        VStack(alignment: .leading, spacing: theme.z(18)) {
+            heading("Voice and alerts", "Both are optional. macOS asks for permission when you turn them on.")
+            SetupOptionCard(
+                symbol: "mic.fill",
+                title: "Dictation",
+                detail: voiceDetail,
+                status: voiceStatus,
+                buttonTitle: voiceButton,
+                busy: { if case .working = voice { true } else { false } }(),
+                action: { Task { await enableVoice() } })
+            SetupOptionCard(
+                symbol: "bell.badge.fill",
+                title: "Notifications",
+                detail: notifications == .denied
+                    ? "Notifications are off for Ensemble. Turn them on in System Settings > Notifications."
+                    : "Get told when an agent finishes or needs your answer while Ensemble is in the background.",
+                status: notifications == .on ? .done : (notifications == .denied ? .problem : .none),
+                buttonTitle: notifications == .denied ? "Open Settings" : (notifications == .on ? nil : "Turn on"),
+                busy: false,
+                action: { Task { await enableNotifications() } })
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, theme.z(40))
+        .padding(.top, theme.z(28))
+    }
+
+    private var voiceDetail: String {
+        switch voice {
+        case .off: "Talk instead of typing: the mic button in the message box turns speech into text with Apple's on-device speech model. Nothing leaves your Mac."
+        case .working(let what): what
+        case .ready: "Ready. Press the mic button in the message box to dictate, and Esc to stop."
+        case .failed(let message): message
+        }
+    }
+
+    private var voiceStatus: SetupOptionCard.Status {
+        switch voice {
+        case .ready: .done
+        case .failed: .problem
+        default: .none
+        }
+    }
+
+    private var voiceButton: String? {
+        switch voice {
+        case .off: "Turn on"
+        case .working: nil
+        case .ready: nil
+        case .failed: "Try again"
+        }
+    }
+
+    private var donePage: some View {
+        VStack(spacing: theme.z(16)) {
+            Spacer(minLength: 0)
+            ZStack {
+                Circle()
+                    .fill(theme.success.opacity(0.14))
+                    .frame(width: theme.z(84), height: theme.z(84))
+                Image(systemName: "checkmark")
+                    .font(theme.font(size: 34, weight: .bold))
+                    .foregroundStyle(theme.success)
+                    .symbolEffect(.bounce, value: step == .done)
+            }
+            Text("You're all set")
+                .font(theme.font(size: 26, weight: .semibold))
+                .foregroundStyle(theme.textPrimary)
+            Text(folder.isEmpty ? "Start a session from the sidebar whenever you're ready."
+                 : "Your first session starts in \(Format.folderName(folder)).")
+                .font(theme.font(size: 14))
+                .foregroundStyle(theme.textSecondary)
+                .multilineTextAlignment(.center)
+            VStack(alignment: .leading, spacing: theme.z(8)) {
+                shortcutRow("Command-N", "New session")
+                shortcutRow("Shift-Command-N", "New room")
+                shortcutRow("Shift-Command-P", "Command palette")
+            }
+            .padding(theme.z(14))
+            .background(RoundedRectangle(cornerRadius: theme.z(12), style: .continuous).fill(theme.raisedFill))
+            .padding(.top, theme.z(6))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, theme.z(40))
+    }
+
+    private func shortcutRow(_ keys: String, _ title: String) -> some View {
+        HStack(spacing: theme.z(12)) {
+            Text(keys)
+                .font(theme.font(size: 11.5, weight: .medium))
+                .foregroundStyle(theme.textPrimary)
+                .padding(.horizontal, theme.z(7))
+                .frame(height: theme.z(22))
+                .background(RoundedRectangle(cornerRadius: theme.z(5), style: .continuous).fill(theme.elevated))
+                .overlay(RoundedRectangle(cornerRadius: theme.z(5), style: .continuous).strokeBorder(theme.border))
+                .frame(width: theme.z(140), alignment: .leading)
+            Text(title)
+                .font(theme.font(size: 12.5))
+                .foregroundStyle(theme.textSecondary)
+        }
+    }
+
+    // MARK: Actions
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        if !folder.isEmpty { panel.directoryURL = URL(fileURLWithPath: folder) }
+        if panel.runModal() == .OK, let url = panel.url {
+            withAnimation(.easeOut(duration: 0.15)) { folder = url.path }
+        }
+    }
+
+    private func refreshPermissionStates() async {
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, await DictationEngines.modelInstalled() {
+            voice = .ready
+        }
+        let settings = await UNUserNotificationCenterBridge.status()
+        notifications = settings
+    }
+
+    private func enableVoice() async {
+        if let problem = DictationController.buildProblem() {
+            voice = .failed(problem.message)
+            return
+        }
+        voice = .working("Asking for microphone access...")
+        if let problem = await DictationPermissions.check() {
+            voice = .failed(problem.message)
+            if let url = problem.settingsURL { NSWorkspace.shared.open(url) }
+            return
+        }
+        voice = .working("Downloading Apple's speech model. This happens once.")
+        do {
+            _ = try await DictationEngines.prepareModel()
+            voice = .ready
+        } catch {
+            voice = .failed("The speech model could not download: \(error.localizedDescription)")
+        }
+    }
+
+    private func enableNotifications() async {
+        if notifications == .denied {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        let granted = await AttentionNotifier.requestAuthorization()
+        notifications = granted ? .on : .denied
+    }
+}
+
+/// The notification permission as the setup screen shows it.
+enum UNUserNotificationCenterBridge {
+    static func status() async -> SetupView.NotificationState {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral: return .on
+        case .denied: return .denied
+        default: return .off
+        }
+    }
+}
+
+/// One optional feature on the setup screen: icon, name, what it does, and its button or a check.
+private struct SetupOptionCard: View {
+    enum Status { case none, done, problem }
+
+    let symbol: String
+    let title: String
+    let detail: String
+    let status: Status
+    let buttonTitle: String?
+    let busy: Bool
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(alignment: .center, spacing: theme.z(14)) {
+            Image(systemName: symbol)
+                .font(theme.font(size: 17))
+                .foregroundStyle(theme.accent)
+                .frame(width: theme.z(40), height: theme.z(40))
+                .background(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).fill(theme.accent.opacity(0.12)))
+            VStack(alignment: .leading, spacing: theme.z(3)) {
+                Text(title)
+                    .font(theme.font(size: 14, weight: .medium))
+                    .foregroundStyle(theme.textPrimary)
+                Text(detail)
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(status == .problem ? theme.warning : theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: theme.z(10))
+            if busy {
+                ProgressView().controlSize(.small)
+            } else if status == .done {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(theme.font(size: 18))
+                    .foregroundStyle(theme.success)
+                    .transition(.scale.combined(with: .opacity))
+            }
+            if let buttonTitle, !busy {
+                Button(buttonTitle, action: action)
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .padding(theme.z(14))
+        .background(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous).fill(theme.elevated))
+        .overlay(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous).strokeBorder(theme.border))
+        .animation(.easeOut(duration: 0.2), value: status)
+        .animation(.easeOut(duration: 0.2), value: busy)
+    }
+}
+
+/// A small picture of the window in each look, to pick from.
+private struct AppearanceTile: View {
+    let option: AppearanceSetting
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: theme.z(10)) {
+                // On a clear base, so the two halves of "Match system" never make its tile wider than the others.
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: theme.z(150))
+                    .overlay { preview }
+                    .clipShape(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous)
+                        .strokeBorder(selected ? theme.accent : theme.border, lineWidth: selected ? 2 : 1))
+                HStack(spacing: theme.z(6)) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(theme.font(size: 12))
+                        .foregroundStyle(selected ? theme.accent : theme.textTertiary)
+                    Text(option.label)
+                        .font(theme.font(size: 13, weight: selected ? .medium : .regular))
+                        .foregroundStyle(theme.textPrimary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .scaleEffect(hovering && !selected ? 1.02 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var preview: some View {
+        switch option {
+        case .dark: miniWindow(dark: true)
+        case .light: miniWindow(dark: false)
+        case .system:
+            HStack(spacing: 0) {
+                miniWindow(dark: false)
+                miniWindow(dark: true)
+            }
+        }
+    }
+
+    private func miniWindow(dark: Bool) -> some View {
+        let base = dark ? Color(white: 0.11) : Color(white: 0.97)
+        let side = dark ? Color(white: 0.15) : Color(white: 0.92)
+        let line = dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        return HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(0..<4, id: \.self) { index in
+                    Capsule().fill(index == 0 ? theme.accent.opacity(0.8) : line).frame(height: 5)
+                }
+                Spacer()
+            }
+            .padding(8)
+            .frame(width: 44)
+            .background(side)
+            VStack(alignment: .leading, spacing: 6) {
+                Capsule().fill(line).frame(width: 60, height: 5)
+                Capsule().fill(line).frame(width: 80, height: 5)
+                Spacer()
+                RoundedRectangle(cornerRadius: 5).fill(side).frame(height: 18)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(line))
+            }
+            .padding(9)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(base)
+    }
+}
+
+/// Ensemble's mark on the welcome page, with the stars drifting in.
+private struct WelcomeMark: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var shown = false
+    @State private var glow = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(theme.accent.opacity(glow ? 0.22 : 0.10))
+                .frame(width: theme.z(130), height: theme.z(130))
+                .blur(radius: theme.z(24))
+            ConstellationMark(size: 84, badge: true)
+                .scaleEffect(shown || isSnapshot ? 1 : 0.6)
+                .rotationEffect(.degrees(shown || isSnapshot ? 0 : -25))
+                .opacity(shown || isSnapshot ? 1 : 0)
+        }
+        .onAppear {
+            withAnimation(.spring(response: 0.7, dampingFraction: 0.6).delay(0.1)) { shown = true }
+            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { glow = true }
+        }
+    }
+}

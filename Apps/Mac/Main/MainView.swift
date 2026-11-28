@@ -24,6 +24,8 @@ struct MainView: View {
     /// Widths the user dragged the sidebar and the right-hand pane to (before zoom); the pane's per kind of pane.
     @AppStorage("sidebarWidth") private var storedSidebarWidth = Double(MainView.sidebarWidth)
     @AppStorage("sidePaneWidths") private var storedPaneWidths = ""
+    /// The setup screen shows over the window until it is finished or skipped (Help > Run Setup Again resets it).
+    @AppStorage(SetupView.completedKey) private var setupCompleted = false
     @State private var sidebarDragStart: CGFloat?
     @State private var paneDragStart: CGFloat?
     private var isFullScreen: Bool { FullScreenState.shared.isOn }
@@ -210,6 +212,14 @@ struct MainView: View {
             search.jump(to: itemID, in: sessionID)
         }
         .claudeImport(store: store)
+        .overlay {
+            if !isSnapshot && !setupCompleted {
+                SetupView(store: store, window: window) {
+                    withAnimation(.easeOut(duration: 0.3)) { setupCompleted = true }
+                }
+                .transition(.opacity)
+            }
+        }
     }
 
     private var activeRooms: RoomsController? {
@@ -587,7 +597,10 @@ struct CenterColumn: View {
                     .modifier(SessionDropTarget(store: store, window: window))
             } else if let session = store.selected {
                 ConversationView(store: store, session: session, window: window)
-                    .modifier(SessionDropTarget(store: store, window: window))
+                    .modifier(SessionDropTarget(store: store, window: window, onFiles: { urls in
+                        window.attachments[session.id] = ComposerAttachments.adding(urls, to: window.attachments[session.id] ?? [])
+                        window.composerFocusToken &+= 1
+                    }))
             } else {
                 EmptySessionView(store: store, window: window, rooms: rooms)
                     .modifier(SessionDropTarget(store: store, window: window))

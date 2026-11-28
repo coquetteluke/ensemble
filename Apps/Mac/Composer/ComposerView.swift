@@ -27,6 +27,8 @@ struct ComposerView: View {
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(PowerController.self) private var power: PowerController?
+    /// The page's drop overlay, when the page takes files anywhere on it.
+    @Environment(\.fileDragHighlight) private var dragHighlight
     @State private var textHeight: CGFloat = 22
     @State private var showModeMenu = false
     @State private var showModelMenu = false
@@ -177,6 +179,7 @@ struct ComposerView: View {
             liveDictation.cancel()
             textDropTargeted = false
         }
+        .onChange(of: dropTargeted || textDropTargeted) { _, on in dragHighlight?.report("composer", on) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             textDropTargeted = false
         }
@@ -615,37 +618,9 @@ struct ComposerView: View {
     }
 
     private var attachmentChips: some View {
-        AdaptiveScroll(.horizontal, snapshotAlignment: .leading) {
-            HStack(spacing: theme.z(6)) {
-                ForEach(attachments, id: \.self) { url in
-                    let attachment = MessageAttachments.forFiles([url]).first
-                    let isPicture = attachment?.kind == .image
-                    HStack(spacing: theme.z(6)) {
-                        if isPicture {
-                            // A picture shows itself; its name is the tooltip.
-                            PictureThumbnail(path: url.path, label: attachment?.label ?? "Picture", height: 40)
-                                .help(attachment?.label ?? "Picture")
-                        } else {
-                            Image(systemName: "doc")
-                                .font(theme.font(size: 11))
-                                .foregroundStyle(theme.textTertiary)
-                            Text(url.lastPathComponent)
-                                .font(theme.font(size: 12))
-                                .foregroundStyle(theme.textPrimary)
-                                .lineLimit(1)
-                        }
-                        AttachmentRemoveButton(label: "Remove \(attachment?.label ?? url.lastPathComponent)") {
-                            window.attachments[session.id]?.removeAll { $0 == url }
-                        }
-                    }
-                    .padding(.leading, theme.z(isPicture ? 4 : 8))
-                    .padding(.trailing, theme.z(isPicture ? 4 : 8))
-                    .frame(height: theme.z(isPicture ? 48 : 26))
-                    .background(RoundedRectangle(cornerRadius: theme.z(isPicture ? 12 : 7)).fill(theme.hover))
-                }
-            }
+        ComposerAttachmentChips(urls: attachments) { url in
+            window.attachments[session.id]?.removeAll { $0 == url }
         }
-        .scrollIndicators(.hidden)
     }
 
     // MARK: Controls
@@ -1245,22 +1220,14 @@ struct FileDrop: ViewModifier {
         @Binding var targeted: Bool
         let onDrop: @MainActor ([URL]) -> Void
 
-        private static let imageTypes: [UTType] = [.png, .tiff, .jpeg, .heic, .gif, .webP, .image]
-
-        private func isSupported(_ info: DropInfo) -> Bool {
-            if info.hasItemsConforming(to: [SessionDrag.type]) { return false }
-            if MainActor.assumeIsolated({ SessionDragState.shared.activeSessionID != nil }) { return false }
-            return info.hasItemsConforming(to: FileDrop.acceptedTypes)
-        }
-
-        func validateDrop(info: DropInfo) -> Bool { isSupported(info) }
+        func validateDrop(info: DropInfo) -> Bool { FileDrop.isSupported(info) }
 
         func dropEntered(info: DropInfo) {
-            targeted = isSupported(info)
+            targeted = FileDrop.isSupported(info)
         }
 
         func dropUpdated(info: DropInfo) -> DropProposal? {
-            let ok = isSupported(info)
+            let ok = FileDrop.isSupported(info)
             targeted = ok
             return DropProposal(operation: ok ? .copy : .forbidden)
         }
@@ -1271,51 +1238,108 @@ struct FileDrop: ViewModifier {
 
         func performDrop(info: DropInfo) -> Bool {
             targeted = false
-            guard isSupported(info) else { return false }
-            let providers = info.itemProviders(for: FileDrop.acceptedTypes)
-            guard !providers.isEmpty else { return false }
-            var handled = false
-            for provider in providers {
-                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                    handled = true
-                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                        let url: URL? = if let url = item as? URL {
-                            url
-                        } else if let data = item as? Data {
-                            URL(dataRepresentation: data, relativeTo: nil)
-                        } else if let string = item as? String {
-                            URL(string: string)
-                        } else {
-                            nil
-                        }
-                        guard let url, url.isFileURL else { return }
-                        Task { @MainActor in onDrop([url]) }
+            guard FileDrop.isSupported(info) else { return false }
+            return FileDrop.load(info.itemProviders(for: FileDrop.acceptedTypes), onDrop: onDrop)
+        }
+    }
+
+    /// True when the drag over a drop target is a file or picture this takes (not a sidebar session).
+    static func isSupported(_ info: DropInfo) -> Bool {
+        if info.hasItemsConforming(to: [SessionDrag.type]) { return false }
+        if MainActor.assumeIsolated({ SessionDragState.shared.activeSessionID != nil }) { return false }
+        return info.hasItemsConforming(to: FileDrop.acceptedTypes)
+    }
+
+    private static let imageTypes: [UTType] = [.png, .tiff, .jpeg, .heic, .gif, .webP, .image]
+
+    /// Reads dropped files, and pictures without a file (saved as PNGs in the picture cache), and passes each on.
+    /// False when nothing in the drop can be read.
+    static func load(_ providers: [NSItemProvider], onDrop: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        guard !providers.isEmpty else { return false }
+        var handled = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                handled = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL? = if let url = item as? URL {
+                        url
+                    } else if let data = item as? Data {
+                        URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let string = item as? String {
+                        URL(string: string)
+                    } else {
+                        nil
                     }
-                } else if let imageType = Self.imageTypes.first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) {
-                    handled = true
-                    _ = provider.loadDataRepresentation(forTypeIdentifier: imageType.identifier) { data, _ in
-                        guard let data, let png = Self.pngData(from: data, type: imageType) else { return }
-                        Task { @MainActor in
-                            let cache = MessagePictureCache(directory: MessagePictureCache.appDirectory)
-                            if let url = cache.store(data: png) { onDrop([url]) }
-                        }
+                    guard let url, url.isFileURL else { return }
+                    Task { @MainActor in onDrop([url]) }
+                }
+            } else if let imageType = imageTypes.first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) {
+                handled = true
+                _ = provider.loadDataRepresentation(forTypeIdentifier: imageType.identifier) { data, _ in
+                    guard let data, let png = pngData(from: data, type: imageType) else { return }
+                    Task { @MainActor in
+                        let cache = MessagePictureCache(directory: MessagePictureCache.appDirectory)
+                        if let url = cache.store(data: png) { onDrop([url]) }
                     }
                 }
             }
-            return handled
         }
+        return handled
+    }
 
-        /// Keeps PNG bytes as they are; converts TIFF, JPEG, HEIC or other images to PNG for the picture cache.
-        private static func pngData(from data: Data, type: UTType) -> Data? {
-            if type == .png { return data }
-            if let bitmap = NSBitmapImageRep(data: data), let png = bitmap.representation(using: .png, properties: [:]) {
-                return png
-            }
-            if let image = NSImage(data: data), let tiff = image.tiffRepresentation,
-               let bitmap = NSBitmapImageRep(data: tiff) {
-                return bitmap.representation(using: .png, properties: [:])
-            }
-            return nil
+    /// Keeps PNG bytes as they are; converts TIFF, JPEG, HEIC or other images to PNG for the picture cache.
+    private static func pngData(from data: Data, type: UTType) -> Data? {
+        if type == .png { return data }
+        if let bitmap = NSBitmapImageRep(data: data), let png = bitmap.representation(using: .png, properties: [:]) {
+            return png
         }
+        if let image = NSImage(data: data), let tiff = image.tiffRepresentation,
+           let bitmap = NSBitmapImageRep(data: tiff) {
+            return bitmap.representation(using: .png, properties: [:])
+        }
+        return nil
+    }
+}
+
+
+/// The files and pictures attached to a message, above its text: a picture shows itself, a file its name; each has
+/// an x to take it off.
+struct ComposerAttachmentChips: View {
+    let urls: [URL]
+    let onRemove: (URL) -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        AdaptiveScroll(.horizontal, snapshotAlignment: .leading) {
+            HStack(spacing: theme.z(6)) {
+                ForEach(urls, id: \.self) { url in
+                    let attachment = MessageAttachments.forFiles([url]).first
+                    let isPicture = attachment?.kind == .image
+                    HStack(spacing: theme.z(6)) {
+                        if isPicture {
+                            // A picture shows itself; its name is the tooltip.
+                            PictureThumbnail(path: url.path, label: attachment?.label ?? "Picture", height: 40)
+                                .help(attachment?.label ?? "Picture")
+                        } else {
+                            Image(systemName: "doc")
+                                .font(theme.font(size: 11))
+                                .foregroundStyle(theme.textTertiary)
+                            Text(url.lastPathComponent)
+                                .font(theme.font(size: 12))
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(1)
+                        }
+                        AttachmentRemoveButton(label: "Remove \(attachment?.label ?? url.lastPathComponent)") {
+                            onRemove(url)
+                        }
+                    }
+                    .padding(.leading, theme.z(isPicture ? 4 : 8))
+                    .padding(.trailing, theme.z(isPicture ? 4 : 8))
+                    .frame(height: theme.z(isPicture ? 48 : 26))
+                    .background(RoundedRectangle(cornerRadius: theme.z(isPicture ? 12 : 7)).fill(theme.hover))
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
     }
 }

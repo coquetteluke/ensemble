@@ -354,6 +354,7 @@ enum SnapshotRenderer {
             SnapshotGroup(["review-"]) { ReviewSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["import-"]) { ImportSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["trust-"]) { TrustSnapshots.render(to: $0, zoom: $1) },
+            SnapshotGroup(["setup-"]) { SetupSnapshots.render(to: $0, zoom: $1) },
             SnapshotGroup(["background-popover", "background-context-panel", "plan-ring", "limit-card"]) {
                 BackgroundSnapshots.render(to: $0, zoom: $1)
             },

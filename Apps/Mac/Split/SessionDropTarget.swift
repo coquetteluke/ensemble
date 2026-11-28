@@ -65,12 +65,16 @@ enum SessionDrag {
 
 /// Drop a session from the sidebar on the centre to see it beside what is open: the left or right half of the pane
 /// under the pointer shows where it goes. Up to four panes; with four, it replaces the pane it is dropped on.
+/// With `onFiles`, files and pictures dropped anywhere on the page go there too, under the drop overlay. One drop
+/// target takes both, so neither hides the other.
 struct SessionDropTarget: ViewModifier {
     let store: SessionStore
     let window: WindowState
+    var onFiles: (@MainActor ([URL]) -> Void)? = nil
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var hoverX: CGFloat?
+    @State private var fileHighlight = FileDragHighlight()
 
     func body(content: Content) -> some View {
         if isSnapshot {
@@ -84,14 +88,18 @@ struct SessionDropTarget: ViewModifier {
         let dragState = SessionDragState.shared
         return GeometryReader { proxy in
             content
+                .environment(\.fileDragHighlight, onFiles == nil ? nil : fileHighlight)
                 .frame(width: proxy.size.width, height: proxy.size.height)
+                .modifier(FileDropOverlayModifier(highlight: fileHighlight))
                 .overlay(alignment: .topLeading) {
                     if let hoverX, canShowIndicator(at: hoverX, width: proxy.size.width) {
                         indicator(x: hoverX, size: proxy.size)
                     }
                 }
-                .onDrop(of: [SessionDrag.type], delegate: Delegate(
+                .onDrop(of: onFiles == nil ? [SessionDrag.type] : [SessionDrag.type] + FileDrop.acceptedTypes, delegate: Delegate(
                     width: proxy.size.width,
+                    fileHighlight: fileHighlight,
+                    onFiles: onFiles,
                     fractions: fractions,
                     hoverX: $hoverX,
                     canAccept: { x in canAcceptDrop(at: x, width: proxy.size.width) },
@@ -179,6 +187,8 @@ struct SessionDropTarget: ViewModifier {
 
     private struct Delegate: DropDelegate {
         let width: CGFloat
+        let fileHighlight: FileDragHighlight
+        let onFiles: (@MainActor ([URL]) -> Void)?
         let fractions: [Double]
         @Binding var hoverX: CGFloat?
         let canAccept: @MainActor (CGFloat?) -> Bool
@@ -189,27 +199,51 @@ struct SessionDropTarget: ViewModifier {
                 || MainActor.assumeIsolated { SessionDragState.shared.activeSessionID != nil }
         }
 
+        private func matchesFiles(_ info: DropInfo) -> Bool {
+            onFiles != nil && !matchesSession(info) && FileDrop.isSupported(info)
+        }
+
+        private func reportFiles(_ on: Bool) {
+            MainActor.assumeIsolated { fileHighlight.report("page", on) }
+        }
+
         func validateDrop(info: DropInfo) -> Bool {
+            if matchesFiles(info) { return true }
             guard matchesSession(info) else { return false }
             return MainActor.assumeIsolated { canAccept(nil) }
         }
 
         func dropEntered(info: DropInfo) {
+            if matchesFiles(info) {
+                reportFiles(true)
+                return
+            }
             let x = info.location.x
             let valid = matchesSession(info) && MainActor.assumeIsolated { canAccept(x) }
             hoverX = valid ? x : nil
         }
 
         func dropUpdated(info: DropInfo) -> DropProposal? {
+            if matchesFiles(info) {
+                reportFiles(true)
+                return DropProposal(operation: .copy)
+            }
             let x = info.location.x
             let valid = matchesSession(info) && MainActor.assumeIsolated { canAccept(x) }
             hoverX = valid ? x : nil
             return DropProposal(operation: valid ? .move : .forbidden)
         }
 
-        func dropExited(info: DropInfo) { hoverX = nil }
+        func dropExited(info: DropInfo) {
+            hoverX = nil
+            if onFiles != nil { reportFiles(false) }
+        }
 
         func performDrop(info: DropInfo) -> Bool {
+            if let onFiles, matchesFiles(info) {
+                MainActor.assumeIsolated { fileHighlight.clear() }
+                return FileDrop.load(info.itemProviders(for: FileDrop.acceptedTypes), onDrop: onFiles)
+            }
             let x = info.location.x
             hoverX = nil
             // Use the live in-process session id synchronously when present, so a drop never fails if AppKit's

@@ -333,6 +333,11 @@ struct EnsembleCommands: Commands {
             PairIPhoneButton()
         }
 
+        CommandGroup(after: .help) {
+            Button("Run Setup Again") { UserDefaults.standard.set(false, forKey: SetupView.completedKey) }
+                .disabled(app.store == nil)
+        }
+
         CommandGroup(after: .sidebar) {
             Button(window.showSidebar ? "Hide Sidebar" : "Show Sidebar") { window.toggleSidebar() }
                 .keyboardShortcut("s", modifiers: [.command, .control])

@@ -36,6 +36,14 @@ struct NewSessionPage: View {
     @State private var modelPickedByHand = false
     /// Why the app chose the model shown (the folder's default, the app's). Nil for a model picked by hand.
     @State private var modelReason: ModelPickReason?
+    /// Files and pictures that go with the first message.
+    @State private var attachments: [URL] = []
+    @State private var dictation = DictationController()
+    @State private var dropTargeted = false
+    @State private var textDropTargeted = false
+    /// The page takes files dropped anywhere on it, under the drop overlay.
+    @State private var dragHighlight = FileDragHighlight()
+    @State private var pageDropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,6 +89,10 @@ struct NewSessionPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.background)
         .background { cancelShortcut }
+        .modifier(FileDrop(enabled: !isSnapshot, targeted: $pageDropTargeted) { urls in attach(urls) })
+        .modifier(FileDropOverlayModifier(highlight: dragHighlight))
+        .onChange(of: pageDropTargeted) { _, on in dragHighlight.report("page", on) }
+        .onDisappear { dictation.cancel() }
         .task(id: "\(directory)|\(WorkspaceTrust.shared.isTrusted(directory))") {
             guard !directory.isEmpty else { return }
             await store.checkWorktreeAvailability(directory)
@@ -112,7 +124,31 @@ struct NewSessionPage: View {
     // MARK: Message box
 
     private var messageBox: some View {
-        HStack(alignment: .center, spacing: theme.z(10)) {
+        let targeted = dropTargeted || textDropTargeted
+        return VStack(alignment: .leading, spacing: theme.z(10)) {
+            if let problem = dictation.problem {
+                DictationProblemRow(problem: problem) { dictation.dismissProblem() }
+            }
+            if !attachments.isEmpty {
+                ComposerAttachmentChips(urls: attachments) { url in attachments.removeAll { $0 == url } }
+            }
+            messageRow
+        }
+        .padding(.leading, theme.z(16))
+        .padding(.trailing, theme.z(10))
+        .padding(.vertical, theme.z(10))
+        .background(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).fill(theme.elevated))
+        .overlay(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous)
+            .strokeBorder(targeted ? theme.accent : theme.border, lineWidth: targeted ? 1.5 : 1))
+        .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(10), y: theme.z(3))
+        .modifier(FileDrop(enabled: !isSnapshot, targeted: $dropTargeted) { urls in attach(urls) })
+        .onChange(of: targeted) { _, on in dragHighlight.report("composer", on) }
+    }
+
+    private var messageRow: some View {
+        HStack(alignment: .center, spacing: theme.z(6)) {
+            ComposerIconButton(symbol: "paperclip", help: "Attach files", action: attachFiles)
+                .padding(.leading, theme.z(-8))
             ZStack(alignment: .leading) {
                 if text.isEmpty {
                     Text("Describe a task or ask a question")
@@ -132,12 +168,16 @@ struct NewSessionPage: View {
                     textColor: NSColor(theme.textPrimary),
                     accentColor: NSColor(theme.accent),
                     onSubmit: create,
-                    onCycleMode: cycleMode
+                    onCycleMode: cycleMode,
+                    dictation: dictation,
+                    onAttach: attach,
+                    onDropTargeted: { textDropTargeted = $0 }
                 )
                 .frame(height: min(max(textHeight, theme.z(22)), theme.z(220)))
                 }
             }
             .frame(minHeight: theme.z(28))
+            DictationButton(dictation: dictation)
             Button(action: create) {
                 Image(systemName: creating ? "ellipsis" : "arrow.up")
                     .font(theme.font(size: 13, weight: .semibold))
@@ -150,12 +190,21 @@ struct NewSessionPage: View {
             .help("Start the session and send (Return)")
             .accessibilityLabel("Start the session and send")
         }
-        .padding(.leading, theme.z(16))
-        .padding(.trailing, theme.z(10))
-        .padding(.vertical, theme.z(10))
-        .background(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).fill(theme.elevated))
-        .overlay(RoundedRectangle(cornerRadius: theme.z(16), style: .continuous).strokeBorder(theme.border))
-        .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(10), y: theme.z(3))
+    }
+
+    private func attach(_ urls: [URL]) {
+        attachments = ComposerAttachments.adding(urls, to: attachments)
+        window.composerFocusToken &+= 1
+    }
+
+    private func attachFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if !directory.isEmpty { panel.directoryURL = URL(fileURLWithPath: directory) }
+        panel.prompt = "Attach"
+        if panel.runModal() == .OK { attach(panel.urls) }
     }
 
     // MARK: Folder, copy, model, mode
@@ -314,7 +363,8 @@ struct NewSessionPage: View {
     // MARK: Data
 
     private var canSend: Bool {
-        !directory.isEmpty && !creating && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !directory.isEmpty && !creating
+            && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
     private var recentFolders: [String] { store.projects.map(\.directory) }
@@ -413,12 +463,14 @@ struct NewSessionPage: View {
 
     private func create() {
         guard canSend else { return }
+        dictation.cancel()
         creating = true
         error = nil
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = ModelRef(string: modelID)
         let reason = modelReason
         let warnings = fitWarnings
+        let files = attachments
         Task {
             do {
                 let session = try await store.newSession(directory: directory, model: model, permissionMode: mode,
@@ -428,9 +480,10 @@ struct NewSessionPage: View {
                 store.noteModelPick(reason, for: session.id)
                 store.acknowledgeFit(warnings, in: session.id)
                 text = ""
+                attachments = []
                 window.open(session.id, store: store)
                 window.composerFocusToken &+= 1
-                await store.send(message, to: session.id)
+                await store.send(message, files: files, to: session.id)
             } catch {
                 self.error = "Could not start the session: \(error.localizedDescription)"
             }
