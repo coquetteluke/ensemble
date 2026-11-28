@@ -58,6 +58,7 @@ struct MainView: View {
                 search.window = window
                 search.rooms = rooms
                 if !isSnapshot {
+                    FullScreenClickForwarder.shared.start()
                     window.installZoomShortcut()
                     TerminalCenter.shared.mainViewCount += 1
                 }

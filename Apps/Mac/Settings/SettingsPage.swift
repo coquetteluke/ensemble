@@ -274,12 +274,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsBackButton: View {
     let onClose: () -> Void
     @Environment(\.theme) private var theme
-    @State private var pressed = PressMark()
 
     var body: some View {
         Button {
             if SettingsEscape.leaveField(after: NSApp.currentEvent, in: NSApp.keyWindow) { return }
-            pressed.date = Date()
             onClose()
         } label: {
             HStack(spacing: theme.z(4)) {
@@ -295,85 +293,6 @@ struct SettingsBackButton: View {
         .buttonStyle(RowButtonStyle(cornerRadius: theme.z(7)))
         .keyboardShortcut(.cancelAction)
         .help("Back (Esc)")
-        // In full screen macOS slides its title strip over the top of the window when the pointer comes near, and
-        // that strip takes the click meant for Back. The catcher sees a click on Back's spot anyway.
-        .background(ClickCatcher(onClick: {
-            // The button had the click itself: Back has already run.
-            if let date = pressed.date, Date().timeIntervalSince(date) < 0.5 { return }
-            onClose()
-        }))
-    }
-}
-
-/// When Back last ran from the button itself.
-@MainActor
-private final class PressMark {
-    var date: Date?
-}
-
-/// Watches the app's mouse clicks and calls `onClick` for a click that starts and ends on this view's spot on
-/// screen, whichever window or view macOS gave the click to. A second call after the button's own is harmless for
-/// Back (closing Settings twice does nothing).
-private struct ClickCatcher: NSViewRepresentable {
-    let onClick: () -> Void
-
-    func makeNSView(context: Context) -> CatcherView {
-        let view = CatcherView()
-        view.onClick = onClick
-        return view
-    }
-
-    func updateNSView(_ view: CatcherView, context: Context) {
-        view.onClick = onClick
-    }
-
-    static func dismantleNSView(_ view: CatcherView, coordinator: ()) {
-        view.stop()
-    }
-
-    final class CatcherView: NSView {
-        var onClick: (() -> Void)?
-        private var monitor: Any?
-        private var downInside = false
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window == nil { stop() } else { start() }
-        }
-
-        private var screenRect: NSRect? {
-            guard let window, !isHiddenOrHasHiddenAncestor else { return nil }
-            return window.convertToScreen(convert(bounds, to: nil))
-        }
-
-        private func start() {
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-                MainActor.assumeIsolated { self?.handle(event) }
-                return event
-            }
-        }
-
-        func stop() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-        }
-
-        private func handle(_ event: NSEvent) {
-            guard let rect = screenRect else { return }
-            let inside = rect.contains(NSEvent.mouseLocation)
-            if event.type == .leftMouseDown {
-                downInside = inside
-            } else if downInside, inside {
-                downInside = false
-                // Later in this turn of the run loop, after the button's own action if it got the click.
-                DispatchQueue.main.async { [weak self] in self?.onClick?() }
-            } else {
-                downInside = false
-            }
-        }
     }
 }
 
