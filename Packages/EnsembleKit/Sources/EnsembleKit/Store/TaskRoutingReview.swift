@@ -101,12 +101,12 @@ public struct TurnReviewRequest: Equatable, Sendable {
 
 extension SessionStore {
     /// The review a session's newest turn gets, or nil: no model is routed, the session is not a visible top-level
-    /// session, it already runs on the routed model, the turn changed no file or ended without a reply, or that reply
-    /// was already reviewed.
+    /// session, the turn was written by the routed model (the model the session runs, not one staged for its next
+    /// message), the turn changed no file or ended without a reply, or that reply was already reviewed.
     public func turnReviewRequest(for sessionID: String) -> TurnReviewRequest? {
         guard let model = route(for: .reviewEachTurn).model, let session = byID[sessionID], session.id == sessionID,
               session.info.parentID == nil, !session.info.archived, !hiddenSessionIDs.contains(sessionID),
-              !hiddenLinkedSessionIDs.contains(sessionID), !model.isSameModel(as: effectiveModel(for: session)),
+              !hiddenLinkedSessionIDs.contains(sessionID), !model.isSameModel(as: session.info.model),
               TurnReview.changedFiles(inLastTurnOf: session.items),
               let reply = TurnReview.reply(inLastTurnOf: session.items),
               !taskRouting.reviewedReplyIDs.contains(reply.id) else { return nil }

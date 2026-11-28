@@ -61,11 +61,17 @@ extension SessionStore {
         defaultModelIsStoreChoice = choice != nil
     }
 
-    /// A local runtime started, stopped or changed its models. A default model the store chose itself is chosen
-    /// again when it can no longer be used; a default the user chose is never touched, even when it is the model the
-    /// store had chosen.
+    /// A local runtime started, stopped or changed its models (`recheckStoreDefaultModel`).
     func localRuntimesDidChange() {
+        recheckStoreDefaultModel()
+    }
+
+    /// A default model the store chose itself is chosen again when it cannot be used now (its local runtime stopped,
+    /// its provider lost its account, the engine no longer lists it), so a pick made while nothing was usable moves to
+    /// a usable model once one is listed. A default the user chose is never touched, even when it is the model the
+    /// store had chosen. Runs when a local runtime changes and after the model list is reloaded.
+    func recheckStoreDefaultModel() {
         guard defaultModelIsStoreChoice, let current = defaultModel else { return }
-        if localProblem(for: current) != nil { chooseFallbackDefaultModel() }
+        if !(model(for: current).map(isUsable) ?? false) { chooseFallbackDefaultModel() }
     }
 }

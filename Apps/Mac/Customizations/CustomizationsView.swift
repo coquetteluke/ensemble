@@ -34,8 +34,11 @@ struct CustomizationsView: View {
 
     private var header: some View {
         HStack(spacing: theme.z(10)) {
+            // A long path gives way from its start; the badge and the refresh button keep their size.
             folderMenu
+                .layoutPriority(1)
             trustBadge
+                .fixedSize()
             if model.loading {
                 Spinner(size: 11)
             }
@@ -77,7 +80,6 @@ struct CustomizationsView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fixedSize()
         .onHover { folderHovering = $0 }
         // The hover fill's padding should not move the folder or push the trust badge away.
         .padding(.horizontal, -theme.z(6))

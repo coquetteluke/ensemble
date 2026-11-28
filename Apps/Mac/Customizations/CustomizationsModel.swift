@@ -63,6 +63,8 @@ final class CustomizationsModel {
     /// Snapshots show a fixed report and never read files.
     let isFixed: Bool
     private var generation = 0
+    /// The running browser sign-in per MCP server id, so Cancel can stop it.
+    @ObservationIgnored private var signInTasks: [String: Task<Void, Never>] = [:]
 
     init(store: SessionStore?, folder: String? = nil) {
         self.store = store
@@ -180,8 +182,21 @@ final class CustomizationsModel {
     }
 
     /// Starts the server's browser sign-in through OpenCode, opens the page, waits for it to finish (up to ten
-    /// minutes), then reconnects the server.
+    /// minutes), then reconnects the server. `cancelAuthentication` stops the wait.
     func authenticate(_ server: CustomizationMCPServer) async {
+        let task = Task { await signIn(server) }
+        signInTasks[server.id] = task
+        await task.value
+        if signInTasks[server.id] == task { signInTasks[server.id] = nil }
+    }
+
+    /// Stops waiting for the server's browser sign-in: OpenCode drops the attempt, and Authenticate and Restart work
+    /// again.
+    func cancelAuthentication(_ server: CustomizationMCPServer) {
+        signInTasks.removeValue(forKey: server.id)?.cancel()
+    }
+
+    private func signIn(_ server: CustomizationMCPServer) async {
         guard let folder = report?.folder, let integrationID = server.integrationID, let router = store?.engine as? EngineRouter,
               let source = CustomizationsLive.source(for: folder, router: router) else { return }
         busy.insert(server.id)
@@ -189,8 +204,10 @@ final class CustomizationsModel {
             busy.remove(server.id)
             signIns[server.id] = nil
         }
+        var attemptID: String?
         do {
             let attempt = try await source.engine.startMCPSignIn(integrationID: integrationID, directory: folder)
+            attemptID = attempt.attemptID
             signIns[server.id] = SignIn(url: attempt.urlString, instructions: attempt.instructions)
             if let url = URL(string: attempt.urlString), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
                 NSWorkspace.shared.open(url)
@@ -216,9 +233,15 @@ final class CustomizationsModel {
                 }
             }
             actionErrors[server.id] = "The sign-in did not finish in time. Try again."
-        } catch is CancellationError {
-            return
         } catch {
+            // Cancel stops the wait, and a request cut off by it fails with its own error: neither is a failed sign-in.
+            guard !Task.isCancelled, !(error is CancellationError) else {
+                // OpenCode drops the attempt, from a task of its own: this one's requests fail at once.
+                if let attemptID, let client = source.engine as? OpenCodeClient {
+                    Task { try? await client.cancelOAuth(integrationID: integrationID, attemptID: attemptID, directory: folder) }
+                }
+                return
+            }
             actionErrors[server.id] = error.localizedDescription
         }
     }

@@ -86,6 +86,9 @@ struct ComposerTextView: NSViewRepresentable {
             textView.string = text
             context.coordinator.settingText = false
             context.coordinator.updateHeight()
+            // The edits Undo holds were made to the text that was here; replayed on this one they would change the
+            // wrong words, or fail on a range it no longer has.
+            context.coordinator.undo.removeAllActions()
         }
         textView.textColor = textColor
         textView.insertionPointColor = accentColor
@@ -113,11 +116,16 @@ struct ComposerTextView: NSViewRepresentable {
         var settingText = false
         /// The composer is changing the text through `ComposerTextEditor`: it knows, so no cursor notices.
         private var applyingEdit = false
+        /// The field's own Undo history, not the window's, so it can be cleared when a draft comes in from outside
+        /// (another session's, the empty box after a send) without touching any other field's.
+        let undo = UndoManager()
 
         init(_ parent: ComposerTextView) {
             self.parent = parent
             self.lastFocusToken = parent.focusToken
         }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
@@ -174,33 +182,57 @@ struct ComposerTextView: NSViewRepresentable {
                            cursor: (string as NSString).length)
         }
 
-        /// Replaces the whole text and the attached files as one step: Undo takes both back, Redo brings both again.
-        func setText(_ string: String, files: [URL], previousFiles: [URL], setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        /// Replaces the whole text and the attached files as one step (`withFiles`).
+        func setText(_ string: String, files: [URL], previousFiles: [URL], currentFiles: @escaping @MainActor () -> [URL],
+                     setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
+            withFiles(files, previousFiles: previousFiles, currentFiles: currentFiles, setFiles: setFiles) { setText(string) }
+        }
+
+        /// Replaces `range` with `string`, puts the cursor at `cursor` and changes the attached files, as one step
+        /// (`withFiles`).
+        func replace(_ range: NSRange, with string: String, cursor: Int, files: [URL], previousFiles: [URL],
+                     currentFiles: @escaping @MainActor () -> [URL], setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
+            withFiles(files, previousFiles: previousFiles, currentFiles: currentFiles, setFiles: setFiles) {
+                replace(range, with: string, cursor: cursor)
+            }
+        }
+
+        /// Makes `edit` and moves the attached files from `previousFiles` to `files`, as one step: Undo takes the text
+        /// back with the files this step added or took away (a file attached since, by a paste or a drop, stays), Redo
+        /// brings both again.
+        private func withFiles(_ files: [URL], previousFiles: [URL], currentFiles: @escaping @MainActor () -> [URL],
+                               setFiles: @escaping @MainActor ([URL]) -> Void, edit: () -> Bool) -> Bool {
             guard let textView else { return false }
             guard let undo = textView.undoManager else {
-                guard setText(string) else { return false }
+                guard edit() else { return false }
                 setFiles(files)
                 return true
             }
             // Typing just before stays its own step.
             textView.breakUndoCoalescing()
             undo.beginUndoGrouping()
-            let changed = setText(string)
+            let changed = edit()
             if changed {
-                registerFiles(undoing: previousFiles, redoing: files, setFiles: setFiles, in: undo)
+                let added = files.filter { !ComposerAttachments.contains($0, in: previousFiles) }
+                let removed = previousFiles.filter { !ComposerAttachments.contains($0, in: files) }
+                registerFiles(adding: removed, removing: added, currentFiles: currentFiles, setFiles: setFiles, in: undo)
                 setFiles(files)
             }
             undo.endUndoGrouping()
             return changed
         }
 
-        /// Undo puts `undoing` back and registers the opposite step, which is what Redo then runs.
-        private func registerFiles(undoing: [URL], redoing: [URL], setFiles: @escaping @MainActor ([URL]) -> Void,
-                                   in undo: UndoManager) {
-            undo.registerUndo(withTarget: self) { coordinator in
+        /// Undo takes `removing` out of the files attached by then and puts `adding` back, and registers the opposite
+        /// step, which is what Redo then runs.
+        private func registerFiles(adding: [URL], removing: [URL], currentFiles: @escaping @MainActor () -> [URL],
+                                   setFiles: @escaping @MainActor ([URL]) -> Void, in undo: UndoManager) {
+            // The history is the field's own, so its steps hold it weakly (it would never be freed otherwise).
+            undo.registerUndo(withTarget: self) { [weak undo] coordinator in
                 MainActor.assumeIsolated {
-                    setFiles(undoing)
-                    coordinator.registerFiles(undoing: redoing, redoing: undoing, setFiles: setFiles, in: undo)
+                    setFiles(ComposerAttachments.adding(adding, to: ComposerAttachments.removing(removing, from: currentFiles())))
+                    guard let undo else { return }
+                    coordinator.registerFiles(adding: removing, removing: adding, currentFiles: currentFiles, setFiles: setFiles,
+                                              in: undo)
                 }
             }
         }
@@ -400,10 +432,26 @@ final class ComposerTextEditor {
         coordinator?.setText(text) ?? false
     }
 
-    /// Replaces the whole text and puts `files` in place through `setFiles`, as one step: Undo puts the text and
-    /// `previousFiles` back together (a recalled message takes its files away again), Redo brings both again.
-    func setText(_ text: String, files: [URL], previousFiles: [URL], setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
-        coordinator?.setText(text, files: files, previousFiles: previousFiles, setFiles: setFiles) ?? false
+    /// Replaces the whole text and puts `files` in place of `previousFiles` through `setFiles`, as one step: Undo puts
+    /// the text back and takes away only the files this step added (a recalled message's), restoring the ones it took
+    /// away; files attached since stay. `currentFiles` reads the attached files when Undo or Redo runs. Redo brings
+    /// both again.
+    func setText(_ text: String, files: [URL], previousFiles: [URL], currentFiles: @escaping @MainActor () -> [URL],
+                 setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        coordinator?.setText(text, files: files, previousFiles: previousFiles, currentFiles: currentFiles, setFiles: setFiles) ?? false
+    }
+
+    /// `replace(_:with:cursor:)` and the change from `previousFiles` to `files` as one step, the same way as
+    /// `setText(_:files:previousFiles:currentFiles:setFiles:)`: Undo takes a picked file back with its `@word`.
+    func replace(_ range: NSRange, with text: String, cursor: Int, files: [URL], previousFiles: [URL],
+                 currentFiles: @escaping @MainActor () -> [URL], setFiles: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        coordinator?.replace(range, with: text, cursor: cursor, files: files, previousFiles: previousFiles,
+                             currentFiles: currentFiles, setFiles: setFiles) ?? false
+    }
+
+    /// Forgets what Undo holds: the field shows another session's draft now.
+    func clearUndo() {
+        coordinator?.undo.removeAllActions()
     }
 
     /// The window the message field is in; nil while no field is on screen.

@@ -122,7 +122,8 @@ extension SessionStore {
         let source = sessionID.flatMap { byID[$0] }
         let traceSubject = Self.draftTraceSubject(title: title, sessionID: sessionID, directory: directory)
         taskRouting.forgetTrace(for: .commitAndPullRequestText, subject: traceSubject)
-        let ownModel = source.map { effectiveModel(for: $0) } ?? defaultModel
+        // The model the copy below writes with: the one the session runs, not one staged for its next message.
+        let ownModel = source?.info.model ?? defaultModel
         var failedRoute: (name: String, reason: String)?
         if let routed = route(for: .commitAndPullRequestText).model, !routed.isSameModel(as: ownModel) {
             switch await runRoutedText(prompt, model: routed, directory: source?.directory ?? directory, timeout: timeout,

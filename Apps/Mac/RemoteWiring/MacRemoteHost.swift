@@ -107,9 +107,11 @@ final class MacRemoteHost: RemoteHost {
         var dirs: [String] = []
         var seen = Set<String>()
         let sortedSessions = store.sessions.sorted { $0.info.updated > $1.info.updated }
+        // Only folders the Mac takes from the phone (`validatedRemoteFolder`): the phone's new session and room sheets
+        // start on the first one.
         for s in sortedSessions where !s.isSubagent && !isHiddenSession(s.id) {
             let folder = store.projectFolder(for: s)
-            if !folder.isEmpty, seen.insert(folder).inserted {
+            if !folder.isEmpty, seen.insert(folder).inserted, Self.offersFolder(folder) {
                 dirs.append(folder)
                 if dirs.count >= 16 { return dirs }
             }
@@ -117,7 +119,7 @@ final class MacRemoteHost: RemoteHost {
         if let rooms, rooms.isLoaded {
             for state in rooms.rooms {
                 let folder = state.spec.directory
-                if !folder.isEmpty, seen.insert(folder).inserted {
+                if !folder.isEmpty, seen.insert(folder).inserted, Self.offersFolder(folder) {
                     dirs.append(folder)
                     if dirs.count >= 16 { return dirs }
                 }
@@ -296,6 +298,24 @@ final class MacRemoteHost: RemoteHost {
     }
 
     func usageSummary() async -> RemoteUsageSummary {
+        // Claude plan and Google AI plan limits (`RemotePlanSummaries`, Usage/PlanUsageSections.swift).
+        let plans = await RemotePlanSummaries.plans(store: store)
+        // Today and the last 7 days from the usage ledger, as the Mac's Usage view and spending caps count them: what
+        // each day added (a session's running total is all it ever used), with costs only for models billed to an API key.
+        if let tracker = store.usageTracker ?? UsageCenter.shared.tracker {
+            tracker.sample()
+            let today = tracker.report(.today)
+            let week = tracker.report(.week)
+            func phoneUsage(_ line: UsageLine) -> Usage {
+                var usage = line.usage
+                usage.costUSD = line.apiCostUSD
+                return usage
+            }
+            return RemoteUsageSummary(today: phoneUsage(today.total), week: phoneUsage(week.total),
+                                      providers: week.providers.map { RemoteUsageSummary.Row(id: $0.id, label: $0.name, usage: phoneUsage($0)) },
+                                      agents: week.agents.map { RemoteUsageSummary.Row(id: $0.id, label: $0.name, usage: phoneUsage($0)) },
+                                      plans: plans)
+        }
         let today = Calendar.current.startOfDay(for: Date())
         let weekAgo = Date().addingTimeInterval(-7 * 24 * 3600)
         let all = store.sessions.filter { !$0.isSubagent && !isHiddenSession($0.id) }
@@ -307,8 +327,7 @@ final class MacRemoteHost: RemoteHost {
         }
         let rows = byProvider.sorted { $0.value.costUSD > $1.value.costUSD }
             .map { RemoteUsageSummary.Row(id: $0.key, label: $0.key, usage: $0.value) }
-        // Claude plan and Google AI plan limits (`RemotePlanSummaries`, Usage/PlanUsageSections.swift).
-        return RemoteUsageSummary(today: todayUsage, week: weekUsage, providers: rows, plans: await RemotePlanSummaries.plans(store: store))
+        return RemoteUsageSummary(today: todayUsage, week: weekUsage, providers: rows, plans: plans)
     }
 
     // MARK: Live updates
@@ -322,8 +341,10 @@ final class MacRemoteHost: RemoteHost {
             let eventTask = Task { @MainActor [weak self] in
                 for await event in events {
                     guard let self else { break }
+                    let updates = await self.translate(event)
+                    // Read after translate's wait, so a room agent's session registered meanwhile stays out too.
                     let hidden = self.roomAgentSessionIDs
-                    for update in await self.translate(event) {
+                    for update in updates {
                         // Room agents' sessions are part of their room's row.
                         if case .sessionUpserted(let s) = update, hidden.contains(s.id) { continue }
                         continuation.yield(update)
@@ -384,8 +405,9 @@ final class MacRemoteHost: RemoteHost {
 
     private func watchSecondOpinions(_ yield: @escaping @MainActor (RemoteUpdate) -> Void) async {
         var last = secondOpinionsSnapshot()
+        let watch = ChangeWatch { [weak self] in _ = self?.secondOpinionsSnapshot() }
         while !Task.isCancelled {
-            await Self.waitForChange(timeout: .seconds(5)) { [weak self] in _ = self?.secondOpinionsSnapshot() }
+            await watch.next(timeout: .seconds(5))
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
             let next = secondOpinionsSnapshot()
@@ -403,10 +425,16 @@ final class MacRemoteHost: RemoteHost {
     /// pulled or removed, a key was added. Runs until the task is cancelled.
     private func watchModelOptions(_ yield: @escaping @MainActor (RemoteUpdate) -> Void) async {
         var last = await availableModelOptions()
+        let watch = ChangeWatch { [weak self] in self?.readModelListInputs() }
         while !Task.isCancelled {
-            await Self.waitForChange(timeout: .seconds(5)) { [weak self] in self?.readModelListInputs() }
+            await watch.next(timeout: .seconds(5))
             // A reload brings the models and then the runtimes' answers: one update for both.
             try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            // The runtimes are asked again (at most every 30 seconds, `LocalModelsCenter.refresh`): nothing else asks
+            // while the Mac's model picker and Settings stay closed, so one started or stopped after launch would never
+            // reach the phone.
+            await store.localModels?.refresh()
             guard !Task.isCancelled else { return }
             let next = await availableModelOptions()
             guard next != last else { continue }
@@ -443,8 +471,9 @@ final class MacRemoteHost: RemoteHost {
     /// room open). Runs until the task is cancelled.
     private func watchRooms(_ yield: @escaping @MainActor (RemoteUpdate) -> Void) async {
         var last = roomsSeen()
+        let watch = ChangeWatch { [weak self] in _ = self?.roomsSeen() }
         while !Task.isCancelled {
-            await Self.waitForChange(timeout: .seconds(5)) { [weak self] in _ = self?.roomsSeen() }
+            await watch.next(timeout: .seconds(5))
             // Let a burst of changes (a turn ending posts, saves and updates activity) settle into one update.
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
@@ -463,25 +492,19 @@ final class MacRemoteHost: RemoteHost {
         }
     }
 
-    /// Returns once anything `read` reads changes, or after `timeout` (so cancellation is noticed).
-    private static func waitForChange(timeout: Duration, _ read: @escaping @MainActor () -> Void) async {
-        let gate = ChangeGate()
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            gate.arm(continuation)
-            withObservationTracking { read() } onChange: { gate.open() }
-            Task {
-                try? await Task.sleep(for: timeout)
-                gate.open()
-            }
-        }
-    }
-
-    /// Lets the store apply the same event first, then reads its updated summary.
+    /// Lets the store apply the same event first, then reads its updated summary. Nil for a session the Hub does not
+    /// list on its own: a hidden one, or a subagent (it belongs to its parent's row).
     private func refreshedSummary(_ sessionID: String) async -> SessionSummary? {
         try? await Task.sleep(for: .milliseconds(80))
         let primaryID = store.primarySessionID(for: sessionID)
-        guard !isHiddenSession(primaryID) else { return nil }
-        return session(primaryID).map(summary)
+        guard !isHiddenSession(primaryID), let s = session(primaryID), !s.isSubagent else { return nil }
+        return summary(s)
+    }
+
+    /// The session's newest message from the person, as the phone draws it.
+    private func lastUserRow(of s: SessionModel) -> TranscriptItem? {
+        guard let last = s.items.last(where: { if case .user = $0 { true } else { false } }) else { return nil }
+        return RemoteTranscript.remoteRows([last], attachments: s.attachments).items.first
     }
 
     private func translate(_ event: EngineEvent) async -> [RemoteUpdate] {
@@ -530,6 +553,11 @@ final class MacRemoteHost: RemoteHost {
             }
             var out: [RemoteUpdate] = [.activity(sessionID: primaryID, activity: activity)]
             if let summary { out.append(.sessionUpserted(session: summary)) }
+            // A message typed on the Mac, or sent from its queue, comes with no engine event: an open phone chat gets it
+            // as the turn starts, above the answer.
+            if activity == .working, summary != nil, let s = session(primaryID), let row = lastUserRow(of: s) {
+                out.append(.transcriptUpsert(sessionID: primaryID, item: row))
+            }
             return out
         case .usageUpdated(let sid, let usage):
             let primaryID = store.primarySessionID(for: sid)
@@ -538,7 +566,14 @@ final class MacRemoteHost: RemoteHost {
             let primaryID = store.primarySessionID(for: sid)
             seenReasoningItems.removeValue(forKey: primaryID)
             var out: [RemoteUpdate] = [.activity(sessionID: primaryID, activity: .idle)]
-            if let s = await refreshedSummary(primaryID) { out.append(.sessionUpserted(session: s)) }
+            if let summary = await refreshedSummary(primaryID) {
+                out.append(.sessionUpserted(session: summary))
+                // Rows the store adds itself (the turn's error, so the phone offers Retry, "Interrupted", notices) come
+                // with no engine event: an open phone chat gets the whole transcript once the turn is over.
+                if !roomAgentSessionIDs.contains(primaryID), let s = session(primaryID) {
+                    out.append(.transcriptUpdated(transcript: remoteTranscript(for: s)))
+                }
+            }
             return out
         case .sessionCreated(let info), .sessionUpdated(let info):
             guard info.parentID == nil, !isHiddenSession(info.id) else { return [] }
@@ -741,18 +776,7 @@ final class MacRemoteHost: RemoteHost {
         guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDir), isDir.boolValue else {
             throw RemoteError(.badRequest, "That folder does not exist on this Mac.")
         }
-
-        let resolvedParts = resolved.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        let home = WorkspaceTrust.resolvedPath(NSHomeDirectory()) ?? WorkspaceTrust.shared.homeFolder
-        let homeParts = home.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        let isRootOrHomeAncestor = resolved == "/"
-            || resolved == home
-            || (resolvedParts.count <= homeParts.count && Array(homeParts.prefix(resolvedParts.count)) == resolvedParts)
-        let blockedRoots = ["/System", "/Library", "/etc", "/private/etc"]
-        let isBlockedRoot = blockedRoots.contains { resolved == $0 || resolved.hasPrefix($0 + "/") }
-        let sensitiveDotDirs: Set<String> = [".ssh", ".gnupg", ".aws", ".claude", ".config"]
-        let hasSensitiveDotDir = resolvedParts.contains { sensitiveDotDirs.contains($0) }
-        guard !isRootOrHomeAncestor, !isBlockedRoot, !hasSensitiveDotDir else {
+        guard Self.isPhoneUsable(resolved: resolved) else {
             throw RemoteError(.badRequest, "That folder cannot be used from the iPhone.")
         }
 
@@ -773,6 +797,31 @@ final class MacRemoteHost: RemoteHost {
             throw RemoteError(.badRequest, "Choose a trusted or existing project folder on your Mac.")
         }
         return resolved
+    }
+
+    /// Whether the phone may start work in `resolved` (a resolved path): not the root, the home folder or a folder
+    /// above it, not a system folder, and not inside a folder that holds keys or settings.
+    private static func isPhoneUsable(resolved: String) -> Bool {
+        let resolvedParts = resolved.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let home = WorkspaceTrust.resolvedPath(NSHomeDirectory()) ?? WorkspaceTrust.shared.homeFolder
+        let homeParts = home.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let isRootOrHomeAncestor = resolved == "/"
+            || resolved == home
+            || (resolvedParts.count <= homeParts.count && Array(homeParts.prefix(resolvedParts.count)) == resolvedParts)
+        let blockedRoots = ["/System", "/Library", "/etc", "/private/etc"]
+        let isBlockedRoot = blockedRoots.contains { resolved == $0 || resolved.hasPrefix($0 + "/") }
+        let sensitiveDotDirs: Set<String> = [".ssh", ".gnupg", ".aws", ".claude", ".config"]
+        let hasSensitiveDotDir = resolvedParts.contains { sensitiveDotDirs.contains($0) }
+        return !isRootOrHomeAncestor && !isBlockedRoot && !hasSensitiveDotDir
+    }
+
+    /// A recent folder worth offering the phone: it is still there and `isPhoneUsable` allows it. (Every recent folder
+    /// is a known one, which `validatedRemoteFolder` also asks for.)
+    private static func offersFolder(_ folder: String) -> Bool {
+        guard let resolved = WorkspaceTrust.resolvedPath(folder) else { return false }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: resolved, isDirectory: &isDir) && isDir.boolValue
+            && isPhoneUsable(resolved: resolved)
     }
 
     func changeModel(_ request: RemoteChangeModel) async throws {
@@ -1046,15 +1095,84 @@ final class MacRemoteHost: RemoteHost {
     }
 }
 
-/// Resumes a waiting task once, from whichever comes first: an observed change or the timeout.
-private final class ChangeGate: Sendable {
-    private let waiting = Mutex<CheckedContinuation<Void, Never>?>(nil)
+/// Wakes a watcher once anything `read` reads changes, or after a timeout (so cancellation is noticed). One observation
+/// stays registered across waits that time out: Observation cannot drop a registration, so registering on every wait
+/// would leave one behind each time nothing changed.
+@MainActor
+private final class ChangeWatch {
+    private let read: @MainActor () -> Void
+    private let gate = ChangeGate()
 
-    func arm(_ continuation: CheckedContinuation<Void, Never>) {
-        waiting.withLock { $0 = continuation }
+    init(_ read: @escaping @MainActor () -> Void) {
+        self.read = read
     }
 
-    func open() {
-        waiting.withLock { $0.take() }?.resume()
+    /// Returns once something read changed since the last call returned (at once when it already has), or after
+    /// `timeout`.
+    func next(timeout: Duration) async {
+        let gate = gate
+        if gate.needsObservation() {
+            withObservationTracking { read() } onChange: { gate.changed() }
+        }
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            gate.timedOut()
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            gate.arm(continuation)
+        }
+        timer.cancel()
+    }
+}
+
+/// What a `ChangeWatch` shares with its observation's change handler, which may run on any thread.
+private final class ChangeGate: Sendable {
+    private struct State {
+        var waiting: CheckedContinuation<Void, Never>?
+        /// An observation is registered and has not fired.
+        var observing = false
+        /// It fired while nothing waited.
+        var changed = false
+    }
+
+    private let state = Mutex(State())
+
+    /// True when no observation is registered, and from then on one counts as registered: the caller registers it.
+    func needsObservation() -> Bool {
+        state.withLock { state in
+            guard !state.observing else { return false }
+            state.observing = true
+            return true
+        }
+    }
+
+    /// Waits for the next change or timeout, or resumes at once when a change came while nothing waited.
+    func arm(_ continuation: CheckedContinuation<Void, Never>) {
+        let changed = state.withLock { state in
+            guard state.changed else {
+                state.waiting = continuation
+                return false
+            }
+            state.changed = false
+            return true
+        }
+        if changed { continuation.resume() }
+    }
+
+    func changed() {
+        let waiting = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.observing = false
+            guard let waiting = state.waiting.take() else {
+                state.changed = true
+                return nil
+            }
+            return waiting
+        }
+        waiting?.resume()
+    }
+
+    func timedOut() {
+        state.withLock { $0.waiting.take() }?.resume()
     }
 }

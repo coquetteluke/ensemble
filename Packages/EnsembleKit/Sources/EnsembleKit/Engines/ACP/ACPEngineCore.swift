@@ -559,6 +559,7 @@ actor ACPEngineCore {
 
     func setPermissionMode(_ id: String, mode: PermissionMode) async throws {
         var record = try record(id)
+        let previous = record.permissionMode
         record.permissionMode = mode
         store[id] = record
         save()
@@ -577,7 +578,12 @@ actor ACPEngineCore {
             lives[id]?.settingsDirty = true
             return
         }
-        try await applySettings(id, forceMode: true)
+        do {
+            try await applySettings(id, forceMode: true)
+        } catch {
+            restoreSetting(id, unlessChanged: { $0.permissionMode == mode }) { $0.permissionMode = previous }
+            throw error
+        }
     }
 
     func switchModel(_ id: String, model: ModelRef) async throws {
@@ -585,11 +591,28 @@ actor ACPEngineCore {
         guard model.providerID == definition.id else {
             throw ACPEngineError.invalidArgument("\(model) is not a \(definition.displayName) model.")
         }
+        let previous = record.model
         record.model = model
         store[id] = record
         save()
         emit(.sessionUpdated(record.engineSession))
-        try await applyLater(id)
+        do {
+            try await applyLater(id)
+        } catch {
+            restoreSetting(id, unlessChanged: { $0.model == model }) { $0.model = previous }
+            throw error
+        }
+    }
+
+    /// Puts back a setting the agent did not take, as the store does on its side, unless it was changed again while
+    /// the agent was asked. (`applySettings` sends the settings again before the next turn.)
+    private func restoreSetting(_ id: String, unlessChanged stillOurs: (ACPSessionRecord) -> Bool,
+                                _ restore: (inout ACPSessionRecord) -> Void) {
+        guard var record = store[id], stillOurs(record) else { return }
+        restore(&record)
+        store[id] = record
+        save()
+        emit(.sessionUpdated(record.engineSession))
     }
 
     func setEffort(_ id: String, effort: EffortLevel?) async throws {
@@ -597,6 +620,7 @@ actor ACPEngineCore {
         if let effort, let catalog, !catalog.efforts.isEmpty, !catalog.efforts.contains(effort.rawValue) {
             throw ACPEngineError.invalidArgument("\(definition.displayName) has no \(effort.label) effort level.")
         }
+        let previous = record.model
         if record.model == nil {
             guard let effort else { return }
             guard let current = lives[id]?.option(category: "model")?.currentValue else {
@@ -606,10 +630,16 @@ actor ACPEngineCore {
         } else {
             record.model?.variant = effort?.rawValue
         }
+        let wanted = record.model
         store[id] = record
         save()
         emit(.sessionUpdated(record.engineSession))
-        try await applyLater(id)
+        do {
+            try await applyLater(id)
+        } catch {
+            restoreSetting(id, unlessChanged: { $0.model == wanted }) { $0.model = previous }
+            throw error
+        }
     }
 
     private func applyLater(_ id: String) async throws {
@@ -635,17 +665,27 @@ actor ACPEngineCore {
 
     /// Makes sure the session is open in the right agent process, with Ensemble's model, effort and permission mode.
     private func ensureOpen(_ id: String) async throws {
-        if let task = opening[id] { return try await task.value }
-        let record = try record(id)
-        let key = connectionKey(for: record)
-        if let live = lives[id], live.opened, live.connection == key, let gen = live.generation,
-           connections[key]?.process.generation == gen {
-            return
+        if let task = opening[id] {
+            try await task.value
+            if opening[id] == task { opening[id] = nil }
+        } else {
+            let record = try record(id)
+            let key = connectionKey(for: record)
+            if let live = lives[id], live.opened, live.connection == key, let gen = live.generation,
+               connections[key]?.process.generation == gen {
+                return
+            }
+            let task = Task { try await self.open(id, key: key) }
+            opening[id] = task
+            defer { if opening[id] == task { opening[id] = nil } }
+            try await task.value
         }
-        let task = Task { try await self.open(id, key: key) }
-        opening[id] = task
-        defer { opening[id] = nil }
-        try await task.value
+        // The permission mode can cross the Bypass switch while the session opens (`setPermissionMode` only saves it
+        // then): the session opens again in the other process before anything is sent, so a turn never runs in the
+        // skip-permissions process the user just left.
+        if let record = store[id], let live = lives[id], live.opened, live.connection != connectionKey(for: record) {
+            try await ensureOpen(id)
+        }
     }
 
     private func open(_ id: String, key: ConnectionKey) async throws {
@@ -800,8 +840,11 @@ actor ACPEngineCore {
                 // The answer (or a `current_mode_update` before it) must report the mode Ensemble asked for.
                 if lives[id]?.currentModeID != wanted { throw ACPEngineError.modeNotApplied(wanted) }
             }
-        } catch let error as ACPRPCError {
-            throw mapAgentError(error)
+        } catch {
+            // Not (all) applied: the next turn sends the settings again before anything else.
+            lives[id]?.settingsDirty = true
+            if let rpc = error as? ACPRPCError { throw mapAgentError(rpc) }
+            throw error
         }
     }
 
@@ -971,7 +1014,8 @@ actor ACPEngineCore {
 
     private func finishTurn(_ id: String, token: UUID, result: JSONValue?, error: Error?) {
         guard var live = lives[id], let running = live.running, running.token == token else { return }
-        emit(live.transcript.endTurn())
+        let endedNormally = error == nil && !running.interrupting && ACPStopReason(result?["stopReason"]?.stringValue) == .endTurn
+        emit(live.transcript.endTurn(normally: endedNormally))
         live.running = nil
         let outcome: String
         var message: String?
@@ -986,6 +1030,7 @@ actor ACPEngineCore {
                     message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 }
             }
+            requeueSynthetic(id, from: live.queue)
             live.queue.removeAll()
         } else {
             let stop = ACPStopReason(result?["stopReason"]?.stringValue)
@@ -1023,6 +1068,7 @@ actor ACPEngineCore {
             guard !running.interrupting else { return }
             running.interrupting = true
             live.running = running
+            requeueSynthetic(id, from: live.queue)
             live.queue.removeAll()
             lives[id] = live
             clearPending(sessionID: id, answer: true)
@@ -1037,12 +1083,23 @@ actor ACPEngineCore {
                 self.finishTurn(id, token: token, result: ["stopReason": "cancelled"], error: nil)
             }
         } else if !live.queue.isEmpty {
+            requeueSynthetic(id, from: live.queue)
             live.queue.removeAll()
             lives[id] = live
             waitingForSlot.removeAll { $0 == id }
             emit(.executionEnded(sessionID: id, outcome: "interrupted", error: nil))
             emit(.activity(sessionID: id, .idle))
         }
+    }
+
+    /// Puts the board messages of prompts that were dropped before they went out back on the record, ahead of any
+    /// queued since, so the next prompt still carries them.
+    private func requeueSynthetic(_ id: String, from dropped: [PendingPrompt]) {
+        let texts = dropped.flatMap(\.queuedSynthetic)
+        guard !texts.isEmpty, var record = store[id] else { return }
+        record.queuedSynthetic = texts + record.queuedSynthetic
+        store[id] = record
+        save()
     }
 
     /// Withdraws a session's open permission prompts and questions; `answer` also tells the agent "cancelled".

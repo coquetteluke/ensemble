@@ -113,7 +113,9 @@ struct ComposerView: View {
                     }
                 }
         }
-        .background { sideQuestionShortcut }
+        .background {
+            if ownsShortcuts { sideQuestionShortcut }
+        }
         // With a menu open here and the keyboard in the message field, Escape closes the menu and the agent keeps
         // working; with no menu open, Escape in the field stops a working agent (`handleKey`).
         .background(ComposerEscapeMonitor(isActive: !slashMatches.isEmpty || mentionMenuOpen, sessionID: session.id,
@@ -151,7 +153,7 @@ struct ComposerView: View {
         // The rewind sheet for this session (opened from a message's Rewind or `/rewind`).
         .modifier(RewindSheetPresenter(store: store, sessionID: session.id))
         .onChange(of: draft.wrappedValue) {
-            slashSelection = 0
+            slashSelection = firstSlashSelection
             // A draft changed from outside the field (sent, a queued message taken back) has no `@word` to follow.
             let typed = mention.query?.text
             mention.reconcile(with: draft.wrappedValue)
@@ -164,6 +166,8 @@ struct ComposerView: View {
             liveDictation.cancel()
             recall.reset()
             mention.close()
+            // The field stays on screen for the next session; what Undo holds was typed in the last one.
+            textEditor.clearUndo()
         }
         .onDisappear { liveDictation.cancel() }
     }
@@ -235,6 +239,13 @@ struct ComposerView: View {
                 })
     }
 
+    /// In split view every pane has a composer, and a shortcut goes to the first control that has it, not the focused
+    /// one: only the focused pane's composer carries its shortcut.
+    private var ownsShortcuts: Bool {
+        guard let host = window.host, let paneID = window.paneID else { return true }
+        return host.split.focusedID == paneID
+    }
+
     /// Command-semicolon opens the side question panel, or closes the open one.
     private var sideQuestionShortcut: some View {
         Button("Side question") { toggleSideQuestion() }
@@ -274,6 +285,11 @@ struct ComposerView: View {
         mention.close()
         let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if attachments.isEmpty, let command = SlashCommands.parse(text), command.name.lowercased() == "btw" {
+            // A side question that cannot be asked here leaves the typed question in the box; the notice says why.
+            if let reason = store.sideQuestionUnavailableReason(session.id) {
+                store.addNotice(reason, to: session.id)
+                return
+            }
             draft.wrappedValue = ""
             askSideQuestion(command.arguments)
             return
@@ -295,6 +311,13 @@ struct ComposerView: View {
             copy.disabledReason = reason
             return copy
         }
+    }
+
+    /// The row the `/` menu starts on: the command whose whole name was typed, so Return on "/mode" runs mode and not
+    /// model, which is listed before it; else the first row.
+    private var firstSlashSelection: Int {
+        guard let typed = SlashCommands.query(in: currentText)?.lowercased(), !typed.isEmpty else { return 0 }
+        return slashMatches.firstIndex { $0.name.lowercased() == typed } ?? 0
     }
 
     private func handleKey(_ key: ComposerKey) -> Bool {
@@ -379,15 +402,25 @@ struct ComposerView: View {
             let before = attachments
             let after = ComposerAttachments.adding(change.addFiles, to: ComposerAttachments.removing(change.removeFiles, from: before))
             // Through the field, so Undo takes the files back with the text.
-            let sessionID = session.id
-            let setFiles: @MainActor ([URL]) -> Void = { [window] files in window.attachments[sessionID] = files }
-            if !textEditor.setText(change.text, files: after, previousFiles: before, setFiles: setFiles) {
+            if !textEditor.setText(change.text, files: after, previousFiles: before, currentFiles: currentFiles, setFiles: setFiles) {
                 window.attachments[session.id] = after
                 draft.wrappedValue = change.text
             }
             mention.close()
             return true
         }
+    }
+
+    /// The attached files, read when the message field's Undo or Redo runs (it may be long after the change).
+    private var currentFiles: @MainActor () -> [URL] {
+        let sessionID = session.id
+        return { [window] in window.attachments[sessionID] ?? [] }
+    }
+
+    /// Sets the attached files, for the message field's Undo and Redo.
+    private var setFiles: @MainActor ([URL]) -> Void {
+        let sessionID = session.id
+        return { [window] files in window.attachments[sessionID] = files }
     }
 
     // MARK: File mentions
@@ -468,11 +501,15 @@ struct ComposerView: View {
             mention.close()
             return
         }
-        if !textEditor.replace(query.range, with: insertion.replacement, cursor: insertion.cursor) {
+        let before = attachments
+        let after = ComposerAttachments.adding([URL(fileURLWithPath: file.path)], to: before)
+        // Through the field, so Undo takes the file back with its `@word`.
+        if !textEditor.replace(query.range, with: insertion.replacement, cursor: insertion.cursor, files: after,
+                               previousFiles: before, currentFiles: currentFiles, setFiles: setFiles) {
             draft.wrappedValue = insertion.text
+            window.attachments[session.id] = after
         }
         mention.close()
-        attach([URL(fileURLWithPath: file.path)])
     }
 
     /// The message field reports an edit or a cursor move: the `@` menu opens, follows or closes.
@@ -674,18 +711,31 @@ struct ComposerView: View {
                           fast: level.effortInMore && hasFastMode,
                           workInCopy: switchInMore,
                           attach: level.attachInMore,
-                          keepAwake: level.attachInMore && power != nil)
+                          keepAwake: level.attachInMore && power != nil,
+                          promptLibrary: !level.showsPromptLibraryButton)
     }
 
     /// The More menu with what this level moved out of the row; nothing when it moved nothing. Effort's own menu
-    /// (`/effort`, the command palette) opens from here while effort is inside.
+    /// (`/effort`, the command palette) and the Prompt library (Shift-Command-L, `/prompts`) open from here while they
+    /// are inside.
     @ViewBuilder private func moreMenu(_ level: ComposerRowLevel) -> some View {
         let items = moreItems(level)
         if !items.isEmpty {
             ComposerMoreMenu(store: store, session: session, window: window, items: items, options: effortOptions,
-                             onAttach: attachFiles)
+                             onAttach: attachFiles,
+                             onPromptLibrary: {
+                                 // After the menu has closed: its popover and the library's open from the same button.
+                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showPromptLibrary = true }
+                             })
                 .popover(isPresented: items.effort ? $showEffortMenu : .constant(false), arrowEdge: .bottom) {
                     effortMenu
+                }
+                // Its own anchor of the same size, so the button does not carry two popovers.
+                .background {
+                    Color.clear
+                        .popover(isPresented: items.promptLibrary ? $showPromptLibrary : .constant(false), arrowEdge: .bottom) {
+                            promptLibraryPopover
+                        }
                 }
         }
     }
@@ -699,15 +749,19 @@ struct ComposerView: View {
             showPromptLibrary.toggle()
         }
         .popover(isPresented: $showPromptLibrary, arrowEdge: .bottom) {
-            PromptLibraryPopover(currentDraft: draft.wrappedValue, onInsert: { snippet in
-                let existing = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                draft.wrappedValue = existing.isEmpty ? snippet : existing + "\n\n" + snippet
-                window.composerFocusToken &+= 1
-            }, onClose: {
-                showPromptLibrary = false
-            })
-            .ensembleTheme()
+            promptLibraryPopover
         }
+    }
+
+    private var promptLibraryPopover: some View {
+        PromptLibraryPopover(currentDraft: draft.wrappedValue, onInsert: { snippet in
+            let existing = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft.wrappedValue = existing.isEmpty ? snippet : existing + "\n\n" + snippet
+            window.composerFocusToken &+= 1
+        }, onClose: {
+            showPromptLibrary = false
+        })
+        .ensembleTheme()
     }
 
     private func attachFiles() {
@@ -1045,6 +1099,8 @@ enum ComposerRowLevel: Int, Comparable {
 
     var effortInMore: Bool { self >= .more }
     var attachInMore: Bool { self == .compact || self == .truncated }
+    /// The Prompt library has its own button in the row; at the other levels it is in the More menu.
+    var showsPromptLibraryButton: Bool { !attachInMore && self != .twoLines }
 }
 
 /// Text chip with an optional icon and a small chevron (mode and model pickers). Icon-only drops the text (callers give

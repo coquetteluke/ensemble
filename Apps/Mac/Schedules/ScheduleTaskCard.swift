@@ -96,9 +96,21 @@ struct ScheduleTaskCard: View {
                 scheduler.setPaused(!task.paused, taskID: task.id)
             }
             IconButton("pencil", help: "Edit", size: 28, action: onEdit)
-            IconButton("trash", help: "Delete", size: 28) { deleteQuestion = Self.deleteQuestion(task, onDelete: onDelete) }
+            let refusal = Self.deleteRefusal(scheduler, taskID: task.id)
+            IconButton("trash", help: refusal ?? "Delete", size: 28) { deleteQuestion = Self.deleteQuestion(task, onDelete: onDelete) }
+                .disabled(refusal != nil)
                 .questionPopover($deleteQuestion)
         }
+    }
+
+    /// Why the task cannot be deleted now, or nil. Deleting a task deletes its runs, and a run that is going, or still
+    /// has a continued session's own mode to put back, is what puts that mode back and turns its keep-awake switch off.
+    static func deleteRefusal(_ scheduler: TaskScheduler, taskID: UUID) -> String? {
+        if scheduler.hasActiveRun(taskID) { return "Delete: not while a run of this task is going" }
+        if scheduler.runs(for: taskID).contains(where: { $0.modeRestore == .pending }) {
+            return "Delete: not until the session it continued is back in its own mode"
+        }
+        return nil
     }
 
     /// "Delete \u{201C}Morning triage\u{201D}?": the history goes too, the sessions it started stay.

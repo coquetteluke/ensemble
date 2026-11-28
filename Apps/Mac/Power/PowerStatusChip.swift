@@ -49,6 +49,8 @@ struct PowerStatusChip: View {
             .font(theme.font(size: 11.5))
             .foregroundStyle(theme.textTertiary)
             .help(help(level))
+            // Escape closes the popover and goes no further, as in the app's own menus.
+            .background(EscapeKeyMonitor(isActive: showPopover, onEscape: { showPopover = false }))
             .popover(isPresented: $showPopover, arrowEdge: .top) {
                 PowerStatusPopover(name: name)
                     .environment(power)

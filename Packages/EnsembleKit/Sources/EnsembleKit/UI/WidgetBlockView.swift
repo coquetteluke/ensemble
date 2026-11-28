@@ -133,6 +133,38 @@ public enum WidgetDocument {
     }
 }
 
+/// Opens a visual full size inside the window. The Mac app sets it to show `WidgetPageView` as an in-window page;
+/// while it is not set the Mac falls back to `WidgetWindows`.
+public struct VisualPresenter: Sendable {
+    public var open: @MainActor @Sendable (_ source: String, _ kind: WidgetDocument.Kind) -> Void
+
+    public init(open: @escaping @MainActor @Sendable (_ source: String, _ kind: WidgetDocument.Kind) -> Void) {
+        self.open = open
+    }
+}
+
+public extension EnvironmentValues {
+    @Entry var visualPresenter: VisualPresenter? = nil
+}
+
+/// A visual filling the page it is shown on: the same locked-down web view, scrolling allowed.
+public struct WidgetPageView: View {
+    let source: String
+    let kind: WidgetDocument.Kind
+    @Environment(\.theme) private var theme
+
+    public init(source: String, kind: WidgetDocument.Kind = .html) {
+        self.source = source
+        self.kind = kind
+    }
+
+    public var body: some View {
+        WidgetWebView(html: WidgetDocument.html(for: source, kind: kind, theme: theme, scrolls: true), kind: kind,
+                      zoom: theme.scale, scrolls: true, height: .constant(0))
+            .background(theme.codeBackground)
+    }
+}
+
 /// An inline visual from a ```widget block, under a "Made a visual" row: the chevron collapses it, the
 /// buttons open it in its own window and copy its source.
 public struct WidgetBlockView: View {
@@ -141,6 +173,7 @@ public struct WidgetBlockView: View {
     let pending: Bool
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.visualPresenter) private var visualPresenter
     @State private var collapsed: Bool
     @State private var height: CGFloat = 120
     @State private var copied = false
@@ -211,9 +244,10 @@ public struct WidgetBlockView: View {
             Spacer(minLength: theme.z(8))
 
             if !pending {
-                MessageActionButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Open in a window", enabled: true) {
+                MessageActionButton(symbol: "arrow.up.left.and.arrow.down.right",
+                                    help: visualPresenter == nil ? "Open in a window" : "Open full size", enabled: true) {
                     #if os(macOS)
-                    WidgetWindows.show(source: source, theme: theme)
+                    if let visualPresenter { visualPresenter.open(source, .html) } else { WidgetWindows.show(source: source, theme: theme) }
                     #else
                     showFull = true
                     #endif
@@ -251,6 +285,7 @@ public struct SVGBlockView: View {
     let source: String
     let pending: Bool
     @Environment(\.theme) private var theme
+    @Environment(\.visualPresenter) private var visualPresenter
     @State private var height: CGFloat = 120
 
     public init(source: String, pending: Bool = false) {
@@ -280,8 +315,10 @@ public struct SVGBlockView: View {
         var entries = [RowMenuEntry(id: "copy", title: "Copy SVG", symbol: "doc.on.doc") { copyToPasteboard(source) }]
         #if os(macOS)
         let theme = theme
-        entries.append(RowMenuEntry(id: "window", title: "Open in a window", symbol: "arrow.up.left.and.arrow.down.right") {
-            WidgetWindows.show(source: source, kind: .svg, theme: theme)
+        let presenter = visualPresenter
+        entries.append(RowMenuEntry(id: "window", title: presenter == nil ? "Open in a window" : "Open full size",
+                                    symbol: "arrow.up.left.and.arrow.down.right") {
+            if let presenter { presenter.open(source, .svg) } else { WidgetWindows.show(source: source, kind: .svg, theme: theme) }
         })
         #endif
         return entries
@@ -328,7 +365,8 @@ enum SVGImageCache {
     }
 }
 
-/// Opens a visual in its own resizable window (the same locked-down web view, scrolling allowed).
+/// Opens a visual in its own resizable window (the same locked-down web view, scrolling allowed). Only used while the
+/// app has not set `visualPresenter`; the app's rule is in-window pages, never extra windows.
 @MainActor
 enum WidgetWindows {
     private static var open: [NSWindow: WindowCloser] = [:]

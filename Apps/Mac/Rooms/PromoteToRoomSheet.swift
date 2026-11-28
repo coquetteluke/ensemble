@@ -63,7 +63,8 @@ struct PromoteToRoomSheet: View {
             footer
         }
         .padding(theme.z(22))
-        .frame(width: theme.z(560))
+        // Up to its own width, narrower when the centre column is (a large zoom, a wide sidebar).
+        .frame(idealWidth: theme.z(560), maxWidth: theme.z(560))
         .background(theme.background)
         .onAppear(perform: selectDefaultModel)
     }
@@ -168,7 +169,8 @@ struct PromoteToRoomSheet: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: theme.z(4)) {
                     if visibleOptions.isEmpty {
-                        Text("No matching models")
+                        // The list leaves out this chat's own model and models that cannot call tools.
+                        Text(options.isEmpty ? "No other model here can work as an agent" : "No matching models")
                             .font(theme.font(size: 12))
                             .foregroundStyle(theme.textTertiary)
                             .padding(.horizontal, theme.z(8))
@@ -220,10 +222,13 @@ struct PromoteToRoomSheet: View {
     private var starterSection: some View {
         VStack(alignment: .leading, spacing: theme.z(6)) {
             sectionLabel("Opening instruction (optional)")
+            // Left blank with no chat to continue, or in a debate, the room waits for its first message (`promoteSessionToRoom`).
             RoomTextEditor(
-                placeholder: hasConversationMessages
-                    ? "Leave blank to continue straight from the handed-off solo chat"
-                    : "Describe what the room should work on",
+                placeholder: mode == .debate
+                    ? "The question to debate, or leave blank and ask it in the room"
+                    : hasConversationMessages
+                        ? "Leave blank to continue straight from the handed-off solo chat"
+                        : "Describe what the room should work on, or leave blank and tell it in the room",
                 text: $starterPrompt,
                 minHeight: 54,
                 maxHeight: 96

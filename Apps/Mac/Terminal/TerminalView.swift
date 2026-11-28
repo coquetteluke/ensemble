@@ -8,6 +8,9 @@ struct TerminalViewActions {
     var closeTab: () -> Void = {}
     /// Nil when the tab's owner is not a session (a room), so there is no agent to send to.
     var sendSelection: (() -> Void)?
+    /// Shows the terminal's menu (the app's own popover, never a stock one) with these rows at a point in the view,
+    /// in top-left coordinates. Nil shows no menu.
+    var showMenu: (([AppMenuSection], CGPoint) -> Void)?
 }
 
 /// A terminal tab in SwiftUI: the AppKit view that draws the screen and takes keys, inside a scroll view for the
@@ -19,6 +22,9 @@ struct TerminalSurface: NSViewRepresentable {
     /// Bumped to put keyboard focus in the terminal.
     let focusToken: Int
     let actions: TerminalViewActions
+    /// The token a new view starts from: it takes the keyboard when first shown only if `focusToken` has moved past
+    /// it. Nil takes the keyboard straight away.
+    var startFocusToken: Int?
 
     func makeNSView(context: Context) -> TerminalScrollView {
         TerminalScrollView()
@@ -33,10 +39,14 @@ struct TerminalSurface: NSViewRepresentable {
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(focusToken: startFocusToken ?? Int.min) }
 
     final class Coordinator {
-        var focusToken = Int.min
+        var focusToken: Int
+
+        init(focusToken: Int) {
+            self.focusToken = focusToken
+        }
     }
 }
 
@@ -444,19 +454,33 @@ final class TerminalCanvas: NSView, @preconcurrency NSTextInputClient, NSMenuIte
         }
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
-        if mouseReportingWanted(event) { return nil }
-        let menu = NSMenu()
-        menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
+    /// The terminal's menu on a secondary click, at the pointer: the app's own popover menu (`actions.showMenu`).
+    private func showMenu(for event: NSEvent) {
+        guard let scrollView, let present = actions.showMenu else { return }
+        let point = scrollView.convert(event.locationInWindow, from: nil)
+        present(menuSections, CGPoint(x: point.x, y: scrollView.isFlipped ? point.y : scrollView.bounds.height - point.y))
+    }
+
+    /// The menu's rows, as they are when it opens.
+    private var menuSections: [AppMenuSection] {
+        let selected = tab?.hasSelection == true
+        let canPaste = NSPasteboard.general.string(forType: .string) != nil && tab?.isRunning == true
+        var edit = [
+            AppMenuItem(id: "copy", title: "Copy", symbol: "doc.on.doc", enabled: selected) { [weak self] in self?.copy(nil) },
+            AppMenuItem(id: "paste", title: "Paste", symbol: "doc.on.clipboard", enabled: canPaste) { [weak self] in self?.paste(nil) },
+        ]
         if actions.sendSelection != nil {
-            menu.addItem(withTitle: "Send Selection to Agent", action: #selector(sendSelectionToAgent(_:)), keyEquivalent: "")
+            edit.append(AppMenuItem(id: "send", title: "Send selection to agent", symbol: "arrow.up", enabled: selected) { [weak self] in
+                self?.sendSelectionToAgent(nil)
+            })
         }
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Clear Scrollback", action: #selector(clearScrollbackCommand(_:)), keyEquivalent: "")
-        for item in menu.items { item.target = self }
-        return menu
+        return [
+            AppMenuSection(id: "edit", items: edit),
+            AppMenuSection(id: "screen", items: [
+                AppMenuItem(id: "select-all", title: "Select all", symbol: "selection.pin.in.out") { [weak self] in self?.selectAll(nil) },
+                AppMenuItem(id: "clear", title: "Clear scrollback", symbol: "eraser") { [weak self] in self?.clearScrollbackCommand(nil) },
+            ]),
+        ]
     }
 
     // MARK: Mouse
@@ -498,6 +522,12 @@ final class TerminalCanvas: NSView, @preconcurrency NSTextInputClient, NSMenuIte
             return
         }
         reportingMouse = false
+        if event.modifierFlags.contains(.control) {
+            // Control-click opens the menu, as a secondary click does; a drag after it selects nothing.
+            selectionAnchor = nil
+            showMenu(for: event)
+            return
+        }
         guard let position = position(at: convert(event.locationInWindow, from: nil)) else { return }
         dragged = false
         if event.modifierFlags.contains(.shift), let current = tab.selection {
@@ -544,7 +574,7 @@ final class TerminalCanvas: NSView, @preconcurrency NSTextInputClient, NSMenuIte
             reportMouse(event, button: .right, pressed: true)
             return
         }
-        super.rightMouseDown(with: event)
+        showMenu(for: event)
     }
 
     override func rightMouseUp(with event: NSEvent) {

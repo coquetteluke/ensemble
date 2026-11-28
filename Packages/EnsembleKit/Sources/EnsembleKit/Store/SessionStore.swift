@@ -33,8 +33,8 @@ public final class SessionStore {
     /// Used for new sessions when nothing else is chosen. Nil means the first model that can run: once the models are
     /// loaded it is filled in at once, so "First available" in Settings never leaves new sessions without a model.
     /// The model filled in is chosen the way `chooseFallbackDefaultModel` chooses (a usable model first) and counts as
-    /// the store's own choice, so it is chosen again when its local runtime stops. Any other set is the user's choice,
-    /// even of the model the store had chosen itself, and is never replaced.
+    /// the store's own choice, so it is chosen again when it cannot be used now (`recheckStoreDefaultModel`). Any other
+    /// set is the user's choice, even of the model the store had chosen itself, and is never replaced.
     public var defaultModel: ModelRef? {
         didSet {
             guard !isSettingFallbackDefault else { return }
@@ -131,6 +131,11 @@ public final class SessionStore {
     @ObservationIgnored var deliveringSessionIDs: Set<String> = []
     /// Primary session ids currently restarting onto another engine in `changeModel(...)`.
     @ObservationIgnored var restartingSessionIDs: Set<String> = []
+    /// The description of a message's pictures that its send waits for, by primary session id (`deliver`). Stop
+    /// cancels it, and the message is then not sent.
+    @ObservationIgnored var describingPictures: [String: Task<(addition: String, files: [URL])?, Never>] = [:]
+    /// The reread after the engine's event stream came back (`SessionStore+Reconnect.swift`).
+    @ObservationIgnored var reconnectResyncTask: Task<Void, Never>?
     /// Called with the primary session id when a user message is delivered to the engine.
     /// Messages another agent delivered (`message_agent`, framed as untrusted peer data) are not the user's turn, so
     /// they never reach this hook: otherwise each delivery would reset the agent-to-agent hop limit.
@@ -388,7 +393,7 @@ public final class SessionStore {
         do {
             let links = threadLinks.links(for: primaryID)
             let fetched = links.isEmpty
-                ? try await fetchTranscript(primaryID, for: primaryID)
+                ? try await DescribePictures.strip(fetchTranscript(primaryID, for: primaryID))
                 : try await loadMergedTranscript(for: primaryID, links: links)
             guard byID[primaryID] === model else { return }
             model.items = Self.mergeLoadedTranscript(
@@ -488,7 +493,7 @@ public final class SessionStore {
         guard case .user(_, let text, _) = item else { return false }
         for candidate in fetched.reversed() {
             if case .user(_, let fetchedText, _) = candidate {
-                return CrossEngineHandoff.stripHandoff(from: fetchedText) == text
+                return DescribePictures.strip(from: CrossEngineHandoff.stripHandoff(from: fetchedText)) == text
             }
         }
         return false
@@ -529,6 +534,9 @@ public final class SessionStore {
         if let list = try? await engine.models(), list != models { models = list }
         // The engine listed no model at launch (it was still starting): the first list fills in the store's choice.
         if isLoaded, defaultModel == nil { chooseFallbackDefaultModel() }
+        // A key removed or a sign-out can leave the store's own choice without an account, and a key added can bring a
+        // usable model where none was.
+        recheckStoreDefaultModel()
         // A new key can bring image models with it.
         await refreshImageModels()
     }
@@ -667,6 +675,8 @@ public final class SessionStore {
             // The engine's model list changed: a local runtime started or stopped, a model was pulled, a key or the
             // config changed (`SessionStore+LocalModels.swift`).
             if Self.modelListEventTypes.contains(type) { scheduleModelReload() }
+            // The event stream came back: what it missed meanwhile is read again (`SessionStore+Reconnect.swift`).
+            if type == Self.streamConnectedEventType { scheduleReconnectResync() }
         }
     }
 
@@ -815,10 +825,26 @@ public final class SessionStore {
         queueRuntime[primaryID]?.held = false
         noteUserMessageSent(primaryID, text: trimmed)
         // Pictures the session's model cannot read are described by the routed model first (`DescribePictures.swift`).
+        // Nothing runs on the engine meanwhile, so Stop cancels the description and the message is not sent.
         var sentFiles = files
-        if let described = await describedPictures(in: files, for: session) {
-            promptText += described.addition
-            sentFiles = described.files
+        if files.contains(where: DescribePictures.isPicture) {
+            let describing = Task { await describedPictures(in: files, for: session) }
+            describingPictures[primaryID] = describing
+            let described = await describing.value
+            describingPictures[primaryID] = nil
+            if describing.isCancelled {
+                if let preparedSwitch {
+                    await rollbackCrossEngineSwitch(preparedSwitch, for: session)
+                }
+                addNotice("Not sent: stopped while the pictures were described", to: primaryID)
+                session.setActivity(.idle)
+                session.touch()
+                return
+            }
+            if let described {
+                promptText += described.addition
+                sentFiles = described.files
+            }
         }
         do {
             try await engine.prompt(targetBackingID, text: promptText, files: sentFiles)
@@ -843,12 +869,20 @@ public final class SessionStore {
         let stagedModel: ModelRef
         let switchNoticeID: String
         let previousPlanSupport: PlanModeSupport?
+        /// What the switch set on a reused backing session's engine (nil: left as it was). The engine keeps it after a
+        /// rollback.
+        let appliedModel: ModelRef?
+        let appliedPermissionMode: PermissionMode?
     }
 
     /// Reverts a cross-engine switch whose first prompt failed so retrying preserves the full handoff context.
     private func rollbackCrossEngineSwitch(_ prepared: PreparedCrossEngineSwitch, for session: SessionModel) async {
         let primaryID = session.id
         threadLinks.restoreRecord(prepared.previousThreadRecord, for: primaryID)
+        if !prepared.createdNewBackingSession {
+            noteAppliedSettings(model: prepared.appliedModel, mode: prepared.appliedPermissionMode,
+                                forBackingID: prepared.backingSessionID, primaryID: primaryID)
+        }
         if prepared.createdNewBackingSession {
             deletedSessionIDs.insert(prepared.backingSessionID)
             byID.removeValue(forKey: prepared.backingSessionID)
@@ -892,6 +926,9 @@ public final class SessionStore {
         let gitSnapshot = await handoffGitSnapshot(directory: session.directory)
 
         var createdBackingID: String?
+        var reusedBackingID: String?
+        var appliedModel: ModelRef?
+        var appliedPermissionMode: PermissionMode?
         do {
             threadLinks.ensurePrimaryLink(
                 primaryID: primaryID,
@@ -920,11 +957,14 @@ public final class SessionStore {
             ) {
                 targetID = reusable.backingSessionID
                 createdNewBackingSession = false
+                reusedBackingID = targetID
                 if reusable.model != targetModel {
                     try await engine.switchModel(targetID, model: targetModel)
+                    appliedModel = targetModel
                 }
                 if reusable.permissionMode != session.permissionMode {
                     try await engine.setPermissionMode(targetID, mode: session.permissionMode)
+                    appliedPermissionMode = session.permissionMode
                 }
                 let deltaItems = CrossEngineHandoff.deltaItems(
                     from: itemsBeforeSwitch,
@@ -1000,10 +1040,15 @@ public final class SessionStore {
                 previousModelEditTime: modelEditTime,
                 stagedModel: targetModel,
                 switchNoticeID: switchNoticeID,
-                previousPlanSupport: previousPlanSupport
+                previousPlanSupport: previousPlanSupport,
+                appliedModel: appliedModel,
+                appliedPermissionMode: appliedPermissionMode
             )
         } catch {
             threadLinks.restoreRecord(previousRecord, for: primaryID)
+            if let reusedBackingID {
+                noteAppliedSettings(model: appliedModel, mode: appliedPermissionMode, forBackingID: reusedBackingID, primaryID: primaryID)
+            }
             if let createdBackingID {
                 deletedSessionIDs.insert(createdBackingID)
                 byID.removeValue(forKey: createdBackingID)
@@ -1015,6 +1060,13 @@ public final class SessionStore {
             }
             throw error
         }
+    }
+
+    /// A reused backing session keeps on its engine what a switch already set there, even when the switch is rolled
+    /// back, so its link says so too: the next switch then decides what to set from what the engine really has.
+    private func noteAppliedSettings(model: ModelRef?, mode: PermissionMode?, forBackingID backingID: String, primaryID: String) {
+        if let model { threadLinks.updateModel(model, forBackingID: backingID, primaryID: primaryID) }
+        if let mode { threadLinks.updatePermissionMode(mode, forBackingID: backingID, primaryID: primaryID) }
     }
 
     private func engineRegistrationID(forSession sessionID: String, fallbackModel: ModelRef?) async -> String {
@@ -1060,6 +1112,11 @@ public final class SessionStore {
     public func stop(_ sessionID: String) async {
         let primaryID = primarySessionID(for: sessionID)
         holdQueue(primaryID)
+        // A message still waiting for its pictures to be described has not reached the engine: it is not sent.
+        if let describing = describingPictures[primaryID] {
+            describing.cancel()
+            return
+        }
         let targetID = backingSessionID(for: primaryID)
         do { try await engine.interrupt(targetID) } catch { lastError = "Could not stop: \(error.localizedDescription)" }
     }
@@ -1141,8 +1198,16 @@ public final class SessionStore {
     }
 
     public func rename(_ sessionID: String, to title: String) async {
+        if let error = await renameReportingFailure(sessionID, to: title) {
+            lastError = "Could not rename: \(error.localizedDescription)"
+        }
+    }
+
+    /// `rename` that hands back why the engine could not save the title (nil when it saved, or there was nothing to
+    /// rename) instead of showing it, for callers that decide themselves what a failure means.
+    func renameReportingFailure(_ sessionID: String, to title: String) async -> (any Error)? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let session = byID[sessionID], !trimmed.isEmpty else { return }
+        guard let session = byID[sessionID], !trimmed.isEmpty else { return nil }
         let primaryID = session.id
         let previous = session.info.title
         session.info.title = trimmed
@@ -1150,8 +1215,9 @@ public final class SessionStore {
         do { try await engine.renameSession(primaryID, title: trimmed) } catch {
             dropLocalEdit(primaryID, .title, at: edit)
             session.info.title = previous
-            lastError = "Could not rename: \(error.localizedDescription)"
+            return error
         }
+        return nil
     }
 
     public func archive(_ sessionID: String, archived: Bool = true) async {
@@ -1241,6 +1307,9 @@ public final class SessionStore {
             incoming.model = activeModel
         }
         if let existing = byID[incoming.id] {
+            // Another conversation's new backing session whose link is not saved yet (`prepareCrossEngineBackingSession`
+            // waits before saving it): its title and info are not the conversation's.
+            guard existing.id == incoming.id else { return existing }
             existing.info = merge(incoming, over: existing.info)
             if incoming.usage != .zero {
                 foldUsage(incoming.usage, from: incoming.id, into: existing)

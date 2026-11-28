@@ -58,8 +58,13 @@ struct SessionOutlineButton: View {
         .accessibilityLabel("Jump to a message")
         .onChange(of: window.outlineRequestToken) { if !isSnapshot { showList = true } }
         .onChange(of: session.id) { showList = false }
-        // Escape closes the list and goes no further (it is also Session > Stop while the agent works).
-        .background(EscapeKeyMonitor(isActive: showList) { showList = false })
+        // Escape closes the list and goes no further (it is also Session > Stop while the agent works). Return or
+        // Enter closes it too: the list leaves the keyboard in the message box, which would send the draft.
+        .background(EscapeKeyMonitor(isActive: showList, onEscape: { showList = false }, onKey: { key in
+            guard MenuNavigation.closesWithoutPick(key) else { return false }
+            showList = false
+            return true
+        }))
         .popover(isPresented: $showList, arrowEdge: .bottom) {
             SessionOutlineList(entries: TranscriptOutline.entries(session.items, pinned: pins.pinned(in: session.id)),
                                onJump: { entry in

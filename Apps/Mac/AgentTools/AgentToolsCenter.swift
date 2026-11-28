@@ -100,8 +100,11 @@ final class AgentToolsCenter {
         Task { await coordinator.retryImage(cardID) }
     }
 
-    /// Sessions that were archived or deleted: their keys stop working and their cards go.
+    /// Sessions that were archived or deleted: their keys stop working and their cards go. A cross-engine backing
+    /// session is never in the session list, so it can look gone: it closes only with its primary, and a primary's
+    /// second opinions (they run under the primary's id) are cancelled only then too.
     func close(sessions: [String]) {
+        let sessions = sessions.filter { !isBackingSessionOfOpenPrimary($0) }
         var closed = Set(sessions)
         if let store {
             for id in sessions {
@@ -121,6 +124,12 @@ final class AgentToolsCenter {
                 store.generatedImages.removeAll(sessionID: id)
             }
         }
+    }
+
+    /// True for a linked backing session whose primary is listed and not archived.
+    private func isBackingSessionOfOpenPrimary(_ id: String) -> Bool {
+        guard let store, let primary = store.threadLinks.primarySessionID(for: id), primary != id else { return false }
+        return store.session(primary).map { !$0.info.archived } ?? false
     }
 
     /// Resets cross-session agent exchange hop limits when the user sends a message in a session or room.

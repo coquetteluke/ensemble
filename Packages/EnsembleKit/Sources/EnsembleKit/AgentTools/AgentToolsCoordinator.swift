@@ -369,7 +369,11 @@ public final class AgentToolsCoordinator: AgentToolsHost {
         guard let own = environment.session(caller.sessionID) else {
             return .refused("Ensemble has no session for this call.")
         }
-        let session = own.rootID == own.id ? own : (environment.session(own.rootID) ?? own)
+        // A subagent whose top-level session Ensemble does not give out (a hidden helper such as ask_agent's, Second
+        // opinion's or a side question's) is refused like the helper itself, instead of passing as a session of its own.
+        guard let session = own.rootID == own.id ? own : environment.session(own.rootID) else {
+            return .refused("Ensemble has no session for this call.")
+        }
         guard !session.archived else { return .refused("This session is archived.") }
         switch call {
         case .propose(let input):
@@ -853,7 +857,10 @@ public final class AgentToolsCoordinator: AgentToolsHost {
         touch(session.id, action: summary, running: true)
         let outcome = await BrowserAgentDriver.perform(action, on: surface, expectedOrigin: origin)
         touch(session.id, action: summary, running: false)
-        if outcome.signIn { browserStates[session.id, default: AgentBrowserState()].pause = .signIn }
+        // A Take over or Stop pressed while the action ran stays: the sign-in pause would let reads through.
+        if outcome.signIn, browserStates[session.id]?.pause == nil {
+            browserStates[session.id, default: AgentBrowserState()].pause = .signIn
+        }
         return outcome.result
     }
 

@@ -25,6 +25,9 @@ struct SidebarView: View {
 
     /// The session whose row is a title field right now (Rename in the row's menu).
     @State private var renamingID: String?
+    /// What is typed in that field so far (nil until it shows). Kept here, not in the row, so it survives the row
+    /// moving to another group (grouping by state or date) while the field is open.
+    @State private var renameDraft: String?
     /// The user's own folder order (`AttentionSettings.sidebarFolderOrder`), kept in step with UserDefaults.
     @State private var savedFolderOrder = AttentionSettings.sidebarFolderOrder
     /// The folder header being dragged, and the folder it would land next to.
@@ -322,7 +325,10 @@ struct SidebarView: View {
         window.collapsedProjects.contains(id) && window.searchText.isEmpty
     }
 
+    /// Folds are ignored while searching, so a click on a header or chevron then changes nothing: it would otherwise
+    /// flip, unseen, the fold that comes back (and that Command-1 to 9 follow) when the search is cleared.
     private func toggle(_ id: String) {
+        guard window.searchText.isEmpty else { return }
         if window.collapsedProjects.contains(id) { window.collapsedProjects.remove(id) } else { window.collapsedProjects.insert(id) }
     }
 
@@ -333,9 +339,10 @@ struct SidebarView: View {
         let entry = row.entry
         let foldKey = Self.linksKeyPrefix + entry.id
         if let session = store.session(entry.id), renamingID == session.id {
-            SessionRenameRow(title: session.title, depth: row.depth,
+            SessionRenameRow(title: session.title, depth: row.depth, kept: $renameDraft,
                              onCommit: { text, returnKeyboard in
                                  renamingID = nil
+                                 renameDraft = nil
                                  if let title = SessionMenu.cleanedTitle(text, current: session.title) {
                                      let id = session.id
                                      Task { await store.rename(id, to: title) }
@@ -345,6 +352,7 @@ struct SidebarView: View {
                              },
                              onCancel: {
                                  renamingID = nil
+                                 renameDraft = nil
                                  window.composerFocusToken &+= 1
                              })
         } else if let session = store.session(entry.id) {
@@ -371,7 +379,10 @@ struct SidebarView: View {
                                      onRename: {
                                          let id = session.id
                                          // After the menu has closed, or its closing takes the keyboard back from the field.
-                                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { renamingID = id }
+                                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                             renameDraft = nil
+                                             renamingID = id
+                                         }
                                      }))
             // Drag onto the conversation to open it beside what is on screen (split view).
             .onDrag { SessionDrag.provider(for: session.id) }
@@ -700,6 +711,9 @@ struct SessionRow: View {
 struct SessionRenameRow: View {
     let title: String
     var depth = 0
+    /// Where the list keeps the text typed so far (nil until the field shows), so a row drawn again in another group
+    /// picks up where it was. Without one the row keeps its own.
+    var kept: Binding<String?>?
     /// The text, and whether the keyboard should go back to the message box (Return) or stay where a click put it.
     let onCommit: (_ text: String, _ returnKeyboard: Bool) -> Void
     let onCancel: () -> Void
@@ -716,7 +730,7 @@ struct SessionRenameRow: View {
                 Text(title)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                TextField("", text: $draft, prompt: Text("Title").foregroundStyle(theme.textTertiary))
+                TextField("", text: text, prompt: Text("Title").foregroundStyle(theme.textTertiary))
                     .textFieldStyle(.plain)
                     .focused($focused)
                     .onSubmit { finish(returnKeyboard: true) }
@@ -735,7 +749,7 @@ struct SessionRenameRow: View {
         .padding(.trailing, theme.z(6))
         .frame(height: theme.z(30))
         .onAppear {
-            draft = title
+            if let kept { kept.wrappedValue = kept.wrappedValue ?? title } else { draft = title }
             focused = true
         }
         .onChange(of: focused) { _, isFocused in
@@ -748,10 +762,16 @@ struct SessionRenameRow: View {
         }))
     }
 
+    /// The field's text: in the list's keeping when it has a place for it, otherwise the row's own.
+    private var text: Binding<String> {
+        guard let kept else { return $draft }
+        return Binding(get: { kept.wrappedValue ?? title }, set: { kept.wrappedValue = $0 })
+    }
+
     private func finish(returnKeyboard: Bool) {
         guard !finished else { return }
         finished = true
-        onCommit(draft, returnKeyboard)
+        onCommit(text.wrappedValue, returnKeyboard)
     }
 }
 

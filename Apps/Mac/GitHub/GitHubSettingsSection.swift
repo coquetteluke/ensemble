@@ -140,7 +140,13 @@ struct GitHubSettingsSection: View {
         defer { checking = false }
         let service = GitHubService()
         status = await service.cliStatus()
-        helper = await service.hasGlobalCredentialHelper()
+        // Without gh nothing here pushes, and git is not run: on a Mac without the developer tools /usr/bin/git only
+        // opens the system's dialog to install them.
+        if status == .notInstalled {
+            helper = nil
+        } else {
+            helper = await service.hasGlobalCredentialHelper()
+        }
     }
 }
 

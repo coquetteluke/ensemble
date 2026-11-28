@@ -93,6 +93,54 @@ struct DevServerRow: View {
     }
 }
 
+/// A server that still runs although no entry in the file has its name now (renamed or removed since it started):
+/// Stop, and Open while its port answers.
+struct DevServerOrphanRow: View {
+    let page: BrowserPage
+    let key: DevServers.Key
+    let servers: DevServers
+    var onAction: () -> Void = {}
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let status = servers.status(key)
+        HStack(alignment: .center, spacing: theme.z(10)) {
+            Group {
+                if status == .starting {
+                    Spinner(size: 9)
+                } else {
+                    StatusDot(status == .noAnswer ? theme.warning : theme.success, size: 7)
+                }
+            }
+            .frame(width: theme.z(12))
+            VStack(alignment: .leading, spacing: theme.z(2)) {
+                Text(key.name)
+                    .font(theme.font(size: 12.5, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
+                Text("Still running, no longer in \(LaunchConfig.relativePath)")
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: theme.z(8))
+            HStack(spacing: theme.z(6)) {
+                if case .running(let url) = status {
+                    Button("Open") {
+                        page.load(url)
+                        onAction()
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                }
+                Button("Stop") { page.stop(key, servers: servers) }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .padding(.horizontal, theme.z(12))
+        .padding(.vertical, theme.z(9))
+    }
+}
+
 /// The dev servers popover: the folder's `.ensemble/launch.json` entries, or why there are none.
 struct DevServersPopover: View {
     let page: BrowserPage
@@ -124,6 +172,11 @@ struct DevServersPopover: View {
             }
             HLine(color: theme.border)
             content
+            // Servers still running whose entry left the file (or the file itself): still there to stop.
+            ForEach(page.orphanedServers(servers), id: \.self) { key in
+                DevServerOrphanRow(page: page, key: key, servers: servers, onAction: close)
+                HLine(color: theme.border)
+            }
         }
         .frame(width: theme.z(Self.width))
         .background(theme.popover)

@@ -484,10 +484,7 @@ public final class GitHubPullRequestController {
     /// Asks to push (when needed) and open the pull request in the form. A push that git would send anywhere but
     /// the repository shown is refused here, before any confirmation, and checked again when it runs.
     public func requestCreatePullRequest() async {
-        guard let form, !form.trimmedTitle.isEmpty else { return }
-        let request = GitHubPullRequestRequest(remote: form.remote, base: form.base, head: form.head, headRemote: form.headRemote,
-                                               title: form.trimmedTitle,
-                                               body: form.body.trimmingCharacters(in: .whitespacesAndNewlines), draft: form.draft)
+        guard let started = form, !started.trimmedTitle.isEmpty else { return }
         let push = pushPlan
         if let push, let service {
             if let refusal = await pushRefusal(push) {
@@ -501,6 +498,11 @@ public final class GitHubPullRequestController {
                 return
             }
         }
+        // The form was cancelled while the checks ran: nothing is asked. Otherwise the question names the form as it is now.
+        guard let form, !form.trimmedTitle.isEmpty else { return }
+        let request = GitHubPullRequestRequest(remote: form.remote, base: form.base, head: form.head, headRemote: form.headRemote,
+                                               title: form.trimmedTitle,
+                                               body: form.body.trimmingCharacters(in: .whitespacesAndNewlines), draft: form.draft)
         formError = nil
         confirmation = GitHubConfirmation(action: .createPullRequest(push: push, request: request))
     }
@@ -554,6 +556,19 @@ public final class GitHubPullRequestController {
             defer { busy.remove(.pushing) }
             do {
                 if let refusal = await pushRefusal(plan) { throw GitHubError(refusal) }
+                // The question named how many commits go. When the branch has changed since, it is asked again.
+                if let named = plan.commits {
+                    guard let now = await service.count("refs/remotes/\(plan.remoteName)/\(plan.branch)..refs/heads/\(plan.branch)",
+                                                        root: plan.root) else {
+                        throw GitHubError("Could not count the commits on \(plan.branch)")
+                    }
+                    if now != named {
+                        var changed = plan
+                        changed.commits = now
+                        if now > 0 { self.confirmation = GitHubConfirmation(action: .push(changed)) }
+                        break
+                    }
+                }
                 try await service.push(plan)
                 actionError = nil
                 notice = "Pushed \(plan.branch) to \(plan.remoteName)"

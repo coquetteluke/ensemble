@@ -133,8 +133,12 @@ final class ClaudeImportCenter {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var offerChecked = false
+    /// When the card's scan ran.
+    @ObservationIgnored private var offerScannedAt: Date?
 
     static let offeredKey = "claudeImport.offered"
+    /// How long Review shows the card's scan as it is; an older one is scanned again.
+    static let offerLifetime: TimeInterval = 120
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -155,8 +159,12 @@ final class ClaudeImportCenter {
     /// File > Import Claude Sessions...: opens the sheet and scans.
     func show(store: SessionStore) {
         guard model == nil, let engine = Self.engine(for: store) else { return }
-        let reuse = offer
+        // The card's scan only while it is recent: the folders, sessions and "may still be open" marks are as they were
+        // when it ran.
+        let fresh = offerScannedAt.map { Date().timeIntervalSince($0) < Self.offerLifetime } ?? false
+        let reuse = fresh ? offer : nil
         offer = nil
+        offerScannedAt = nil
         let model = makeModel(engine: engine, store: store, scan: reuse)
         self.model = model
         if reuse == nil { Task { await model.load() } }
@@ -170,6 +178,7 @@ final class ClaudeImportCenter {
         guard await engine.hasTranscriptsToImport() else { return }
         let scan = await engine.scanForImport()
         guard scan.hasNewSessions, model == nil, !defaults.bool(forKey: Self.offeredKey) else { return }
+        offerScannedAt = Date()
         withAnimation(.easeOut(duration: 0.2)) { offer = scan }
     }
 
@@ -182,6 +191,7 @@ final class ClaudeImportCenter {
     /// The card's Not now button: it does not come back; the File menu still has the import.
     func declineOffer() {
         defaults.set(true, forKey: Self.offeredKey)
+        offerScannedAt = nil
         withAnimation(.easeOut(duration: 0.15)) { offer = nil }
     }
 

@@ -33,9 +33,9 @@ public enum ClaudeCodeError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .notInstalled:
-            "The claude command is not installed. Install Claude Code from claude.com/claude-code, then sign in with `claude auth login`."
+            "The claude command is not installed. Install it from claude.com/claude-code, then sign in with `claude auth login`."
         case .notSignedIn:
-            "Claude Code is not signed in. Run `claude auth login` in Terminal and sign in with your own Claude account."
+            "The claude command is not signed in. Run `claude auth login` in Terminal and sign in with your own Claude account."
         case .unsupportedPlatform:
             "Claude agents run on the Mac only."
         case .notSupported(let what):
@@ -45,9 +45,9 @@ public enum ClaudeCodeError: Error, LocalizedError, Equatable, Sendable {
         case .invalidArgument(let message):
             message
         case .processFailed(let message):
-            "Claude Code stopped: \(message)"
+            "The claude command stopped: \(message)"
         case .controlFailed(let message):
-            "Claude Code did not accept the request: \(message)"
+            "The claude command did not accept the request: \(message)"
         case .keychain(let message):
             "Keychain error: \(message)"
         case .folderNotTrusted(let directory):

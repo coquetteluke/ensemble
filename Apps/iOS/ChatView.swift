@@ -941,7 +941,8 @@ struct ChatView: View {
     }
 
     private func send() {
-        let text = (model.drafts[sessionID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = model.drafts[sessionID] ?? ""
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = model.pendingAttachments[sessionID] ?? []
         guard !text.isEmpty || !attachments.isEmpty else { return }
         sendHaptic += 1
@@ -956,7 +957,12 @@ struct ChatView: View {
                     uploadIDs.append(id)
                 }
                 try await client.send(text, to: to, agent: agent, attachmentIDs: uploadIDs)
-                model.drafts[sessionID] = nil
+                // Only what was sent leaves the box: text typed while the uploads and the send ran stays.
+                let now = model.drafts[sessionID] ?? ""
+                if now.hasPrefix(typed) {
+                    let rest = String(now.dropFirst(typed.count).drop(while: \.isWhitespace))
+                    model.drafts[sessionID] = rest.isEmpty ? nil : rest
+                }
                 model.pendingAttachments[sessionID] = nil
             } catch {
                 actionError = error.localizedDescription

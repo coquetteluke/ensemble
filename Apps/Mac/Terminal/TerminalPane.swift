@@ -59,7 +59,11 @@ struct TerminalPane: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(theme.panel)
-        .onAppear { openedFor = TerminalOwner.current(store: store, rooms: rooms, route: route)?.key }
+        .onAppear {
+            openedFor = TerminalOwner.current(store: store, rooms: rooms, route: route)?.key
+            // Opening the pane puts the keyboard in its terminal. Showing another session's tabs later does not.
+            focusToken &+= 1
+        }
     }
 
     private var header: some View {
@@ -94,6 +98,28 @@ private struct TerminalTabsView: View {
     @State private var renaming: UUID?
     @State private var renameDraft = ""
     @State private var sent = false
+    /// `focusToken` when these tabs came on screen. A terminal shown later takes the keyboard only once the token has
+    /// moved past it, so showing another session's tabs (a click in the sidebar or in a split pane's message box)
+    /// leaves the keyboard where that click put it.
+    @State private var shownFocusToken: Int
+    /// The tab whose close button asks before ending the program running in it.
+    @State private var closing: (tabID: UUID, question: AppQuestion)?
+    /// The terminal's menu: its rows as they were when it opened, and where the click landed.
+    @State private var terminalMenu: [AppMenuSection] = []
+    @State private var terminalMenuPoint = CGPoint.zero
+    @State private var terminalMenuOpen = false
+    @State private var terminalMenuKeys = AppMenuKeys()
+
+    init(list: TerminalTabList, owner: TerminalOwner, store: SessionStore, startsShell: Bool, focusToken: Binding<Int>,
+         onClose: @escaping () -> Void) {
+        self.list = list
+        self.owner = owner
+        self.store = store
+        self.startsShell = startsShell
+        _focusToken = focusToken
+        self.onClose = onClose
+        _shownFocusToken = State(initialValue: focusToken.wrappedValue)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -103,11 +129,7 @@ private struct TerminalTabsView: View {
         }
         .onAppear {
             guard !isSnapshot else { return }
-            if list.tabs.isEmpty {
-                if startsShell { newTab() }
-            } else {
-                focusToken &+= 1
-            }
+            if list.tabs.isEmpty, startsShell { newTab() }
         }
         .onChange(of: startsShell) { _, starts in
             // The pane's first appearance sets which session it opened for, just after this view appeared.
@@ -145,11 +167,11 @@ private struct TerminalTabsView: View {
         HStack(spacing: theme.z(2)) {
             ForEach(list.tabs) { tab in
                 TerminalTabButton(tab: tab, selected: tab.id == list.selected?.id, renaming: renaming == tab.id,
-                                  draft: $renameDraft,
+                                  draft: $renameDraft, closeQuestion: closeQuestion(for: tab),
                                   select: { list.select(tab) },
                                   close: { close(tab) },
                                   beginRename: { beginRename(tab) },
-                                  commitRename: { commitRename(tab) },
+                                  commitRename: { commitRename(tab, focusTerminal: $0) },
                                   cancelRename: { renaming = nil })
             }
         }
@@ -198,7 +220,16 @@ private struct TerminalTabsView: View {
         } else {
             TerminalSurface(tab: tab, palette: palette, fontSize: theme.z(12), focusToken: focusToken,
                             actions: TerminalViewActions(newTab: newTab, closeTab: { close(tab) },
-                                                         sendSelection: owner.sessionID == nil ? nil : { sendSelection(of: tab) }))
+                                                         sendSelection: owner.sessionID == nil ? nil : { sendSelection(of: tab) },
+                                                         showMenu: showTerminalMenu),
+                            startFocusToken: shownFocusToken)
+                .menuPopover(isPresented: $terminalMenuOpen,
+                             attachmentAnchor: .rect(.rect(CGRect(x: terminalMenuPoint.x, y: terminalMenuPoint.y, width: 1, height: 1))),
+                             onKey: { key, dismiss in terminalMenuKeys.handle(key, sections: terminalMenu, dismiss: dismiss) }) { dismiss in
+                    AppMenuList(sections: terminalMenu, width: 220, highlighted: terminalMenuKeys.highlighted) { item in
+                        AppMenuKeys.pick(item, dismiss: dismiss)
+                    }
+                }
         }
     }
 
@@ -252,20 +283,43 @@ private struct TerminalTabsView: View {
         focusToken &+= 1
     }
 
+    /// Closes the tab, or asks first on its close button when a program is running in it.
     private func close(_ tab: TerminalTab) {
-        TerminalCenter.shared.requestClose(tab, in: list, window: NSApp.keyWindow)
+        if let question = TerminalCenter.shared.closeQuestion(for: tab, in: list) {
+            closing = (tab.id, question)
+        } else {
+            list.close(tab)
+        }
+    }
+
+    private func closeQuestion(for tab: TerminalTab) -> Binding<AppQuestion?> {
+        Binding(get: { closing?.tabID == tab.id ? closing?.question : nil },
+                set: { if $0 == nil, closing?.tabID == tab.id { closing = nil } })
+    }
+
+    /// The terminal's menu at the pointer, with the rows it gave as the click landed.
+    private func showTerminalMenu(_ sections: [AppMenuSection], at point: CGPoint) {
+        terminalMenu = sections
+        terminalMenuPoint = point
+        terminalMenuKeys.highlighted = nil
+        terminalMenuOpen = true
     }
 
     private func beginRename(_ tab: TerminalTab) {
+        // A rename still open on another tab keeps what was typed there.
+        if let open = list.tabs.first(where: { $0.id == renaming && $0.id != tab.id }) { commitRename(open, focusTerminal: false) }
         renameDraft = tab.title
         renaming = tab.id
     }
 
-    private func commitRename(_ tab: TerminalTab) {
+    /// Saves the name typed for `tab`. Return puts the keyboard back in the terminal; a click elsewhere leaves it where
+    /// the click put it.
+    private func commitRename(_ tab: TerminalTab, focusTerminal: Bool) {
+        guard renaming == tab.id else { return }
         let name = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         tab.customTitle = name.isEmpty || name == Format.folderName(tab.directory) ? nil : name
         renaming = nil
-        focusToken &+= 1
+        if focusTerminal { focusToken &+= 1 }
     }
 
     private func sendSelection(of tab: TerminalTab) {
@@ -287,10 +341,13 @@ private struct TerminalTabButton: View {
     let selected: Bool
     let renaming: Bool
     @Binding var draft: String
+    /// Asked on the close button before ending a program that runs in the tab.
+    @Binding var closeQuestion: AppQuestion?
     let select: () -> Void
     let close: () -> Void
     let beginRename: () -> Void
-    let commitRename: () -> Void
+    /// True puts the keyboard back in the terminal (Return); false leaves it where a click put it.
+    let commitRename: (_ focusTerminal: Bool) -> Void
     let cancelRename: () -> Void
 
     @Environment(\.theme) private var theme
@@ -311,8 +368,12 @@ private struct TerminalTabButton: View {
                     .frame(width: theme.z(120))
                     .focused($fieldFocused)
                     .onAppear { fieldFocused = true }
-                    .onSubmit(commitRename)
+                    .onSubmit { commitRename(true) }
                     .onExitCommand(perform: cancelRename)
+                    // A click elsewhere saves the name, as the sidebar's rename does.
+                    .onChange(of: fieldFocused) { _, focused in
+                        if !focused { commitRename(false) }
+                    }
             } else {
                 Text(tab.title)
                     .font(theme.font(size: 12, weight: selected ? .medium : .regular))
@@ -333,9 +394,10 @@ private struct TerminalTabButton: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .opacity(selected || hovering ? 1 : 0)
+            .opacity(selected || hovering || closeQuestion != nil ? 1 : 0)
             .help("Close tab (Command-W)")
             .accessibilityLabel("Close terminal tab")
+            .questionPopover($closeQuestion)
         }
         .padding(.leading, theme.z(10))
         .padding(.trailing, theme.z(5))

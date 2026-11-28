@@ -112,6 +112,15 @@ struct RemotePairingView: View {
 
             devicesSection
 
+            // A Keychain failure (a Regenerate code that did not go through) while a code is still shown. Without a code
+            // the QR panel says it, and a failed start says it on the status line.
+            if let error = controller.tokenError, controller.qrImage != nil, controller.phase != .failed(error) {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(theme.font(size: 12.5))
+                    .foregroundStyle(theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if confirmRegenerate {
                 regenerateConfirmation
             } else {
@@ -247,7 +256,8 @@ struct RemotePairingView: View {
                     .foregroundStyle(theme.textTertiary)
             } else {
                 ForEach(hosts, id: \.self) { host in
-                    Text("\(host):\(String(controller.port))")
+                    // An IPv6 address in brackets, so the port does not read as part of it (as on the Listening on line).
+                    Text(host.contains(":") ? "[\(host)]:\(String(controller.port))" : "\(host):\(String(controller.port))")
                         .font(theme.font(size: 12.5, design: .monospaced))
                         .textSelection(.enabled)
                 }

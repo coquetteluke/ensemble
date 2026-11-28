@@ -25,6 +25,8 @@ struct ScheduleEditorSheet: View {
     @State private var draft: ScheduledTask
     @State private var bypassConfirmed: Bool
     @State private var billing: [String: ModelBilling]?
+    /// True once a model was picked in this editor: a new task's model no longer follows its folder's default.
+    @State private var modelPickedByHand = false
 
     init(store: SessionStore, request: ScheduleEditorRequest, now: Date? = nil, trustLineOverride: NewSessionTrustLine?? = nil,
          bypassConfirmed: Bool? = nil, embedded: Bool = false, onClose: (() -> Void)? = nil,
@@ -110,12 +112,17 @@ struct ScheduleEditorSheet: View {
             HLine()
             footer
         }
-        .frame(width: theme.z(580))
-        .frame(maxHeight: embedded ? .infinity : nil, alignment: .top)
+        // On the page it fits the centre column however narrow it is, so Save stays in view; as a sheet it has its own width.
+        .frame(width: embedded ? nil : theme.z(580))
+        .frame(maxWidth: embedded ? theme.z(580) : nil, maxHeight: embedded ? .infinity : nil, alignment: .top)
         .background(theme.background)
         .task {
             guard !isSnapshot, let source = store.engine as? any EngineModelBilling else { return }
             billing = try? await source.modelBilling()
+        }
+        .onChange(of: draft.directory) {
+            // Another folder brings its own default model, unless a model was picked by hand in this editor.
+            if request.isNew, !modelPickedByHand { draft.model = store.defaultModel(forFolder: draft.directory) }
         }
     }
 
@@ -186,6 +193,7 @@ struct ScheduleEditorSheet: View {
         ScheduleChip(symbol: "cpu", text: store.modelName(draft.model)) { dismiss in
             ModelMenuContent(models: store.models, current: draft.model, billing: billing) { ref in
                 draft.model = ref
+                modelPickedByHand = true
                 dismiss()
             }
         }

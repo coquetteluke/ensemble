@@ -66,6 +66,12 @@ public struct HubFilter: Equatable, Sendable {
         return result
     }
 
+    /// The project folder a session's folder counts under: a session copy counts as its project, as in the sidebar
+    /// (`SessionWorktreePaths.projectFolder`).
+    public static func projectDirectory(_ path: String) -> String {
+        normalizedDirectory(SessionWorktreePaths.projectFolder(for: normalizedDirectory(path)))
+    }
+
     /// Builds deduplicated project filter chips, disambiguating duplicate folder names with their parent name.
     public static func projects(from entries: [HubProjectEntry]) -> [HubProjectOption] {
         struct Aggregate {
@@ -75,7 +81,7 @@ public struct HubFilter: Equatable, Sendable {
         }
         var grouped: [String: Aggregate] = [:]
         for entry in entries {
-            let dir = normalizedDirectory(entry.directory)
+            let dir = projectDirectory(entry.directory)
             guard !dir.isEmpty else { continue }
             if var existing = grouped[dir] {
                 existing.count += 1
@@ -151,7 +157,7 @@ public struct HubFilter: Equatable, Sendable {
             return false
         }
         if let selectedDirectory {
-            if Self.normalizedDirectory(directory) != Self.normalizedDirectory(selectedDirectory) {
+            if Self.projectDirectory(directory) != Self.normalizedDirectory(selectedDirectory) {
                 return false
             }
         }

@@ -81,6 +81,10 @@ public final class RemoteClient {
 
     @ObservationIgnored public var handshakeTimeout: Duration = .seconds(6)
     @ObservationIgnored public var requestTimeout: Duration = .seconds(15)
+    /// How long a send waits for the Mac (never less than `requestTimeout`). The Mac answers once the message is
+    /// delivered, which can mean a picture model describing the photos first (up to two minutes) or a model switch
+    /// getting ready. Giving up sooner showed a failed send that the Mac then delivered, and sending again doubled it.
+    @ObservationIgnored public var sendTimeout: Duration = .seconds(180)
     @ObservationIgnored public var pingInterval: Duration = .seconds(20)
     @ObservationIgnored public var maxBackoffSeconds: Double = 30
     /// How long to wait for a direct connection after the relay completes its handshake first.
@@ -771,7 +775,7 @@ public final class RemoteClient {
 
     /// Sends a request and waits for its reply. Replies are applied to the model before this returns.
     @discardableResult
-    private func request(_ message: RemoteClientMessage) async throws -> RemoteServerMessage {
+    private func request(_ message: RemoteClientMessage, timeout: Duration? = nil) async throws -> RemoteServerMessage {
         if let host = localHost {
             guard state.isConnected else { throw RemoteError(.failed, "Not connected") }
             let reply = await RemoteDispatcher.respond(to: message, host: host)
@@ -782,7 +786,7 @@ public final class RemoteClient {
         guard socket != nil, channel != nil, state.isConnected else { throw RemoteError(.failed, "Not connected to the Mac") }
         let id = nextRequestID()
         let plaintext = try RemoteCoding.encode(RemoteClientFrame(message, id: id))
-        let timeout = requestTimeout
+        let timeout = timeout ?? requestTimeout
         return try await withCheckedThrowingContinuation { continuation in
             // Sealed and handed to the socket in one step on this actor, so frames go out in counter order.
             guard let socket, var current = channel else {
@@ -913,7 +917,7 @@ public final class RemoteClient {
             text: text,
             agent: agent,
             attachmentIDs: attachmentIDs.isEmpty ? nil : attachmentIDs
-        )))
+        )), timeout: max(sendTimeout, requestTimeout))
     }
 
     /// Uploads a photo or file in chunks so it can be attached to the next `send(...)` call.
@@ -1205,6 +1209,8 @@ public final class RemoteClient {
             if openTranscript?.roomID == room.id {
                 openTranscript?.permissionMode = room.permissionMode
                 openTranscript?.agents = room.agents
+                // The Mac sends no activity for a room's chat; the room's own state is it (as in `RemoteRoomBridge`).
+                openTranscript?.activity = room.state == .running ? .working : .idle
             }
         case .roomRemoved(let id):
             rooms.removeAll { $0.id == id }

@@ -62,7 +62,10 @@ struct PlanLimitStatusItem: View {
         }
         let lines = meter.windows.map { window in
             var line = "\(PlanLimitsView.label(for: window.name)): \(Format.wholePercent(window.fraction)) used"
-            if let reset = window.resetsAt { line += ", " + PlanLimitRow.resetText(reset, now: now, prefix: "resets ") }
+            // agy gives an untouched Google AI window a reset of now plus the window, which is no real time; the usage
+            // popover leaves it out too (`AntigravityPlanUsage.Bucket.showsReset`).
+            let resetIsReal = plan != .googleAI || window.fraction > 0
+            if let reset = window.resetsAt, resetIsReal { line += ", " + PlanLimitRow.resetText(reset, now: now, prefix: "resets ") }
             return line
         }
         let heading = plan == .claude ? [] : [[plan.title, group].compactMap { $0 }.joined(separator: ", ")]

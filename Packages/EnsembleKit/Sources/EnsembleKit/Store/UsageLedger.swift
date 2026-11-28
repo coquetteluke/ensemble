@@ -32,7 +32,8 @@ public enum UsageRange: String, CaseIterable, Codable, Hashable, Sendable, Ident
 
 /// What one session added on one day with one model. A session that changes model during a day has one entry per
 /// model, so each provider keeps what it cost. Files saved before that hold one entry per day and session, named after
-/// the session's last model that day; they read as they are.
+/// the session's last model that day; they read as they are. Who paid is kept with the entry, so a provider that moves
+/// from an API key to a sign-in later does not change what its past use cost.
 public struct UsageEntry: Codable, Hashable, Sendable {
     /// `yyyy-MM-dd` in the local calendar.
     public var day: String
@@ -47,9 +48,12 @@ public struct UsageEntry: Codable, Hashable, Sendable {
     /// The room agent's name, or the model's name for a plain session.
     public var agentName: String
     public var usage: Usage
+    /// Who paid for it, as known when it was counted. Nil when that was not known (who pays had not been read yet, or a
+    /// file saved before this was kept): the billing known now is used then.
+    public var billing: ModelBilling?
 
     public init(day: String, sessionID: String, rootSessionID: String, title: String, directory: String, providerID: String,
-                modelID: String, agentName: String, usage: Usage) {
+                modelID: String, agentName: String, usage: Usage, billing: ModelBilling? = nil) {
         self.day = day
         self.sessionID = sessionID
         self.rootSessionID = rootSessionID
@@ -59,6 +63,7 @@ public struct UsageEntry: Codable, Hashable, Sendable {
         self.modelID = modelID
         self.agentName = agentName
         self.usage = usage
+        self.billing = billing
     }
 }
 
@@ -74,9 +79,11 @@ public struct UsageSample: Hashable, Sendable {
     public var total: Usage
     /// The session's last activity (for growth that happened while Ensemble was closed).
     public var updated: Date
+    /// Who pays for the model now; nil when that is not known yet.
+    public var billing: ModelBilling?
 
     public init(sessionID: String, rootSessionID: String, title: String, directory: String, providerID: String, modelID: String,
-                agentName: String, total: Usage, updated: Date) {
+                agentName: String, total: Usage, updated: Date, billing: ModelBilling? = nil) {
         self.sessionID = sessionID
         self.rootSessionID = rootSessionID
         self.title = title
@@ -86,6 +93,7 @@ public struct UsageSample: Hashable, Sendable {
         self.agentName = agentName
         self.total = total
         self.updated = updated
+        self.billing = billing
     }
 }
 
@@ -122,7 +130,8 @@ public struct UsageLedger: Codable, Equatable, Sendable {
     /// true when the ledger changed.
     ///
     /// The entry is found by day, session, provider and model: what an earlier model added that day stays with that
-    /// model and its provider, which the daily spending caps count by.
+    /// model and its provider, which the daily spending caps count by. A change of who pays starts another entry, so
+    /// what was paid before keeps its billing; an entry or sample whose billing is not known goes with the other.
     @discardableResult
     public mutating func record(_ sample: UsageSample, day: String) -> Bool {
         let previous = counted[sample.sessionID]
@@ -131,20 +140,30 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         let added = previous.map { Self.growth(from: $0, to: sample.total) } ?? sample.total
         guard added != .zero else { return true }
         var match: Int?
+        var unknownBilling: Int?
         var unnamed: Int?
         for index in entries.indices where entries[index].day == day && entries[index].sessionID == sample.sessionID {
             // Every entry of the session that day carries its newest title.
             entries[index].title = sample.title
             if entries[index].providerID == sample.providerID && entries[index].modelID == sample.modelID {
-                match = index
+                if entries[index].billing == sample.billing {
+                    match = index
+                } else if entries[index].billing == nil || sample.billing == nil {
+                    unknownBilling = unknownBilling ?? index
+                }
             } else if entries[index].providerID.isEmpty && entries[index].modelID.isEmpty {
                 unnamed = index
             }
+        }
+        if match == nil, let unknownBilling {
+            match = unknownBilling
+            if entries[unknownBilling].billing == nil { entries[unknownBilling].billing = sample.billing }
         }
         // Use booked before the engine said which model the session runs belongs to that model once it is known.
         if match == nil, let unnamed {
             entries[unnamed].providerID = sample.providerID
             entries[unnamed].modelID = sample.modelID
+            if entries[unnamed].billing == nil { entries[unnamed].billing = sample.billing }
             match = unnamed
         }
         if let match {
@@ -153,7 +172,7 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         } else {
             entries.append(UsageEntry(day: day, sessionID: sample.sessionID, rootSessionID: sample.rootSessionID, title: sample.title,
                                       directory: sample.directory, providerID: sample.providerID, modelID: sample.modelID,
-                                      agentName: sample.agentName, usage: added))
+                                      agentName: sample.agentName, usage: added, billing: sample.billing))
         }
         return true
     }
@@ -183,8 +202,9 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         entries.reduce(0) { $0 + (($1.day == day && $1.providerID == providerID) ? $1.usage.costUSD : 0) }
     }
 
-    /// Totals for `range`, grouped by provider, model, agent and session. `billing` says who pays for a model; costs
-    /// count only for models billed to an API key. `providerName` names a provider id, `modelName` a model.
+    /// Totals for `range`, grouped by provider, model, agent and session. Each entry counts as billed the way it was when
+    /// it was counted; `billing` says who pays for a model whose entry does not know. Costs count only for use billed to
+    /// an API key. `providerName` names a provider id, `modelName` a model.
     public func report(_ range: UsageRange, now: Date, calendar: Calendar,
                        billing: (_ providerID: String, _ modelID: String) -> ModelBilling,
                        providerName: (String) -> String,
@@ -198,7 +218,7 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         var sessions: [String: UsageLine] = [:]
         var agentProviders: [String: Set<String>] = [:]
         for entry in selected {
-            let kind = billing(entry.providerID, entry.modelID)
+            let kind = entry.billing ?? billing(entry.providerID, entry.modelID)
             total.add(entry.usage, billing: kind)
             providers[entry.providerID, default: UsageLine(id: entry.providerID, name: providerName(entry.providerID))]
                 .add(entry.usage, billing: kind)

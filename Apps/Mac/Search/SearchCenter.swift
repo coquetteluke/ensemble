@@ -25,6 +25,8 @@ final class SearchCenter {
     var query = "" { didSet { if query != oldValue { scheduleSearch() } } }
     var filter: TranscriptSearchFilter = .all { didSet { if filter != oldValue { scheduleSearch(delay: .zero) } } }
     private(set) var results: [TranscriptSearchResult] = []
+    /// What `results` were found for. Until the search for newer text returns they belong to the old text.
+    @ObservationIgnored private var resultsKey: SearchKey?
     /// True once a search for the current text has finished.
     private(set) var hasSearched = false
     var selection = 0
@@ -44,12 +46,19 @@ final class SearchCenter {
         Self.startActions.filter { $0 != .newRoom || rooms != nil }.map { Row(sessionID: "", itemID: nil, command: $0) }
     }
 
-    /// Takes the sessions as the sidebar sees them and rebuilds the start screen's groups.
+    /// Takes the sessions as the sidebar sees them and rebuilds the start screen's groups. The selected row stays
+    /// selected where it moved to (a session changing state moves between groups).
     func updateStart(_ entries: [SidebarEntry]) {
         let rebuilt = SearchStart.build(entries)
         guard rebuilt != start else { return }
+        let previous = showsStart && rows.indices.contains(selection) ? rows[selection] : nil
         start = rebuilt
-        if showsStart { selection = min(selection, max(0, rows.count - 1)) }
+        guard showsStart else { return }
+        if let previous, let index = rows.firstIndex(of: previous) {
+            selection = index
+        } else {
+            selection = min(selection, max(0, rows.count - 1))
+        }
     }
 
     // Palette
@@ -146,37 +155,70 @@ final class SearchCenter {
         selection = min(max(0, selection + delta), count - 1)
     }
 
-    func nextFilter() {
+    func nextFilter() { stepFilter(1) }
+
+    /// Shift-Tab: the filter before this one.
+    func previousFilter() { stepFilter(-1) }
+
+    /// Moves through the filters, wrapping, past This folder while no session is open.
+    private func stepFilter(_ step: Int) {
         let all = TranscriptSearchFilter.allCases
-        var next = all[((all.firstIndex(of: filter) ?? 0) + 1) % all.count]
-        if next == .folder, currentFolder == nil { next = all[((all.firstIndex(of: next) ?? 0) + 1) % all.count] }
+        func after(_ current: TranscriptSearchFilter) -> TranscriptSearchFilter {
+            all[((all.firstIndex(of: current) ?? 0) + step + all.count) % all.count]
+        }
+        var next = after(filter)
+        if next == .folder, currentFolder == nil { next = after(next) }
         filter = next
     }
 
     /// Runs the search again (the index changed while the overlay is open).
     func refresh() { scheduleSearch(delay: .zero) }
 
+    /// The text, filter and folder a search is for.
+    private struct SearchKey: Equatable {
+        var text: String
+        var filter: TranscriptSearchFilter
+        var folder: String?
+    }
+
+    private var currentKey: SearchKey { SearchKey(text: query, filter: filter, folder: currentFolder) }
+
     private func scheduleSearch(delay: Duration = .milliseconds(90)) {
         searchTask?.cancel()
         guard let indexer else { return }
-        let text = query
-        let filter = filter
-        let folder = currentFolder
+        let key = currentKey
         searchTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
-            let found = await indexer.search(text, filter: filter, folder: folder)
+            let found = await indexer.search(key.text, filter: key.filter, folder: key.folder)
             guard !Task.isCancelled, let self else { return }
             let previous = self.rows.indices.contains(self.selection) ? self.rows[self.selection] : nil
             self.results = found
+            self.resultsKey = key
             self.hasSearched = true
             // Keep the selected row when it is still there (the index refreshed); otherwise start at the top.
             if let previous, let index = self.rows.firstIndex(of: previous) { self.selection = index } else { self.selection = 0 }
         }
     }
 
-    /// Opens the selected row.
+    /// Opens the selected row. Return pressed before the search for the typed text returned (results still from the
+    /// text before) searches now and opens the first row found.
     func openSelected(window: WindowState) {
+        if !showsStart, let indexer, resultsKey != currentKey {
+            searchTask?.cancel()
+            let key = currentKey
+            searchTask = Task { [weak self] in
+                let found = await indexer.search(key.text, filter: key.filter, folder: key.folder)
+                guard !Task.isCancelled, let self else { return }
+                self.results = found
+                self.resultsKey = key
+                self.hasSearched = true
+                self.selection = 0
+                guard self.overlay == .search, let first = self.rows.first else { return }
+                self.open(first, window: window)
+            }
+            return
+        }
         let rows = rows
         guard rows.indices.contains(selection) else { return }
         open(rows[selection], window: window)
@@ -240,6 +282,7 @@ final class SearchCenter {
             guard let base = activeFileBase, FileLinkCache.diskCheck(link.path, base: base) else { return }
         }
         lastOpened = link
+        FileViewerOpens.shared.opened()
         guard let window else {
             withAnimation(.easeOut(duration: 0.18)) { detachedPreview = link }
             return

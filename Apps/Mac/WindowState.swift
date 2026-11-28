@@ -283,10 +283,37 @@ final class WindowState {
     @ObservationIgnored private var preZenContextPanel = true
 
     private var showPromptLibraryValue = false
-    /// Opens the reusable Prompt Library popover or sheet (Shift-Command-L).
+    /// Opens the reusable Prompt Library popover or sheet (Shift-Command-L), on the focused pane's composer in split view.
     var showPromptLibrary: Bool {
-        get { host?.showPromptLibrary ?? showPromptLibraryValue }
-        set { if let host { host.showPromptLibrary = newValue } else { showPromptLibraryValue = newValue } }
+        get { activePane?.showPromptLibrary ?? showPromptLibraryValue }
+        set { if let pane = activePane { pane.showPromptLibrary = newValue } else { showPromptLibraryValue = newValue } }
+    }
+
+    private var dismissedAttentionKeysValue: Set<String> = []
+    /// Waiting-for-you banners hidden with their X (`AttentionStripView`). Kept here so every copy of the strip (under
+    /// the title row, over a page, over a side panel that fills the window) hides the same ones.
+    var dismissedAttentionKeys: Set<String> {
+        get { host?.dismissedAttentionKeys ?? dismissedAttentionKeysValue }
+        set { if let host { host.dismissedAttentionKeys = newValue } else { dismissedAttentionKeysValue = newValue } }
+    }
+
+    private var centerPageOpenValue = false
+    /// A screen the centre shows in place of its page (New room, Import, Add agents) is open. MainView keeps it set.
+    var centerPageOpen: Bool {
+        get { host?.centerPageOpen ?? centerPageOpenValue }
+        set { if let host { host.centerPageOpen = newValue } else { centerPageOpenValue = newValue } }
+    }
+
+    /// The centre's message box is out of view: a screen in the centre or a side panel that fills the window covers it.
+    var composerCovered: Bool {
+        centerPageOpen || (sidePaneMaximized && showContextPanel && sidePane != .context)
+    }
+
+    private var newSessionSubmitTokenValue = 0
+    /// Bumped by Session > Send (Command-Return) on the new-session page, which starts the session as Return does.
+    var newSessionSubmitToken: Int {
+        get { host?.newSessionSubmitToken ?? newSessionSubmitTokenValue }
+        set { if let host { host.newSessionSubmitToken = newValue } else { newSessionSubmitTokenValue = newValue } }
     }
 
     // MARK: Split view (kept on the window's state)
@@ -627,8 +654,14 @@ final class WindowState {
 
     /// Sends the draft and attachments of the session this composer belongs to: the pane's own session for a split
     /// pane's state, else the selected session (the focused pane's in split view). On the Session Hub it sends the
-    /// open reply box instead (Command-Return).
+    /// open reply box instead (Command-Return), and on the new-session page it starts the session. Nothing is sent
+    /// while the message box is out of view.
     func sendDraft(store: SessionStore) {
+        guard !composerCovered else { return }
+        if route == .newSession {
+            newSessionSubmitToken &+= 1
+            return
+        }
         if host == nil, route == .hub {
             if let id = hubReplySessionID { sendHubReply(to: id, store: store) }
             return
@@ -674,13 +707,15 @@ final class WindowState {
     func closeHubReply() { hubReplySessionID = nil }
 
     /// Sends a Hub reply box's draft as a message to that session (queued while its agent works) and closes the box.
-    /// Slash commands are not run from the Hub; the text goes as it is.
+    /// Slash commands are not run from the Hub; the text goes as it is, with the files attached to it in the composer.
     func sendHubReply(to sessionID: String, store: SessionStore) {
         let text = draft(for: sessionID).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, store.session(sessionID) != nil else { return }
+        let files = attachments[sessionID] ?? []
         drafts[sessionID] = ""
+        attachments[sessionID] = []
         if hubReplySessionID == sessionID { hubReplySessionID = nil }
-        Task { await store.send(text, to: sessionID) }
+        Task { await store.send(text, files: files, to: sessionID) }
     }
 
     // MARK: Split view

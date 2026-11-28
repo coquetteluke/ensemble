@@ -87,7 +87,7 @@ struct SettingsView: View {
                     onPair: { showPairing = true },
                     onStartDemo: { model.startDemo() },
                     onUnpair: {
-                        if client.isInProcess { model.unpair() } else { confirmUnpair = true }
+                        if client.isInProcess { model.leaveDemo() } else { confirmUnpair = true }
                     }
                 )
             }

@@ -79,9 +79,12 @@ public struct LocalModel: Codable, Hashable, Sendable, Identifiable {
         return tag == "cloud" || tag.hasSuffix("-cloud")
     }
 
-    /// True when the engine's model `providerID/modelID` is listed by a local runtime and runs elsewhere.
+    /// True when the engine's model `providerID/modelID` is listed by a local runtime and runs elsewhere: an Ollama
+    /// cloud id under Ollama, or under a server Ensemble wrote into OpenCode's config (an Ollama the user added lists
+    /// its cloud models there too, and the provider id does not say which runtime it is).
     public static func runsElsewhere(providerID: String?, modelID: String?) -> Bool {
-        guard providerID == LocalRuntime.ollama.id, let modelID else { return false }
+        guard let providerID, providerID == LocalRuntime.ollama.id || LocalRuntime.isRegisteredByEnsemble(providerID: providerID),
+              let modelID else { return false }
         return isOllamaCloudID(modelID)
     }
 }

@@ -61,7 +61,7 @@ extension SessionStore {
         return modelChoices.pickReasons[session.id]
     }
 
-    /// Records why the app chose a session's model. Picking a model by hand clears it (`requestModelChange`).
+    /// Records why the app chose a session's model. Picking a model by hand clears it (`changeModel`).
     public func noteModelPick(_ reason: ModelPickReason?, for sessionID: String) {
         modelChoices.pickReasons[primarySessionID(for: sessionID)] = reason
     }

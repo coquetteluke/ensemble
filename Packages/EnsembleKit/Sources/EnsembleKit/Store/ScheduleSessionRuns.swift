@@ -9,7 +9,8 @@ extension SessionStore: ScheduleRunner {
         if let sessionID = task.continueSessionID {
             guard let session = byID[sessionID] else { return "The session it continues was deleted." }
             if isRunning(sessionID) || !(queues[sessionID] ?? []).isEmpty { return "The session it continues was busy." }
-            model = session.info.model ?? model
+            // The model the prompt goes out on: a staged next-message model counts, as it does in `deliver`.
+            model = effectiveModel(for: session) ?? model
         }
         return spendingCapRefusal(model: model)?.message
     }
@@ -21,7 +22,10 @@ extension SessionStore: ScheduleRunner {
             // Set on the engine even when the store already shows the task's mode: after a relaunch the store's mode
             // can be a guess, and the run must not inherit a looser mode the engine still holds.
             if restore == nil {
-                do { try await engine.setPermissionMode(sessionID, mode: task.permissionMode) } catch { throw ScheduleRunError.modeNotSet }
+                // On the engine session that receives the prompt (a cross-engine backing one after a switch).
+                let targetID = backingSessionID(for: session.id)
+                do { try await engine.setPermissionMode(targetID, mode: task.permissionMode) } catch { throw ScheduleRunError.modeNotSet }
+                threadLinks.updatePermissionMode(task.permissionMode, forBackingID: targetID, primaryID: session.id)
                 permissionRulesChecked.insert(sessionID)
             } else {
                 await setPermissionMode(task.permissionMode, for: sessionID)
@@ -56,15 +60,20 @@ extension SessionStore: ScheduleRunner {
         // After a relaunch the store's mode may be a guess, so the engine is set even when it already shows `mode`.
         // Tightening is safe mid-turn (the next tool call asks); loosening waits until nothing runs.
         if isRunning(sessionID), mode.looseness >= applied.looseness { return .busy }
-        if mode == .plan {
-            await setPermissionMode(mode, for: sessionID)
-            return session.permissionMode == mode ? .restored : .failed
+        // Plan is put back here rather than through `setPermissionMode`: that would record the task's mode as the one
+        // before Plan (so Proceed would offer it) and show an error on every retry.
+        if mode == .plan, session.permissionMode != .plan {
+            let support = await loadPlanModeSupport(for: session.id)
+            guard support.isSupported else { return .failed }
         }
         let previous = session.permissionMode
         session.permissionMode = mode
         permissionRulesChecked.insert(sessionID)
+        // On the engine session that receives prompts (a cross-engine backing one after a switch).
+        let targetID = backingSessionID(for: session.id)
         do {
-            try await engine.setPermissionMode(sessionID, mode: mode)
+            try await engine.setPermissionMode(targetID, mode: mode)
+            threadLinks.updatePermissionMode(mode, forBackingID: targetID, primaryID: session.id)
             return .restored
         } catch {
             // No alert: the scheduler tries again later.

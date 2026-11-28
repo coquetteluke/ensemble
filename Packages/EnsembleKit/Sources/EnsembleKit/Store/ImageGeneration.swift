@@ -302,12 +302,20 @@ public final class GeneratedImageStore {
     public private(set) var saveError: String?
 
     @ObservationIgnored public private(set) var fileURL: URL?
+    /// Requests that reached a provider, by card id, with the card's date. Kept apart from the cards, so the daily limit
+    /// still counts a request after a relaunch when its card was taken away, its session deleted, it was still generating
+    /// at quit, or it fell past `keepLimit`. The last `sentKeptFor` is kept.
+    @ObservationIgnored private var sentRequests: [String: Date] = [:]
     /// Cards kept; the oldest go first.
     public static let keepLimit = 400
+    /// How long a request is remembered for the daily limit.
+    static let sentKeptFor: TimeInterval = 2 * 86_400
 
     struct FileBody: Codable {
         var version = 1
         var images: [Wire.Lossy<GeneratedImage>] = []
+        /// `sentRequests`; missing in files saved before it was kept.
+        var sent: [String: Date]?
     }
 
     public init(fileURL: URL? = nil) {
@@ -325,6 +333,7 @@ public final class GeneratedImageStore {
     public func configure(fileURL: URL?) {
         self.fileURL = fileURL
         records = []
+        sentRequests = [:]
         saveError = nil
         load()
     }
@@ -345,15 +354,18 @@ public final class GeneratedImageStore {
         records.first { $0.id == id }
     }
 
-    /// Requests that reached a provider on the day `date` is in, across all sessions.
+    /// Requests that reached a provider on the day `date` is in, across all sessions, cards taken away included.
     public func sentCount(onDayOf date: Date, calendar: Calendar = .autoupdatingCurrent) -> Int {
-        records.reduce(0) { $0 + (($1.sentToProvider && calendar.isDate($1.created, inSameDayAs: date)) ? 1 : 0) }
+        var ids = Set(records.filter { $0.sentToProvider && calendar.isDate($0.created, inSameDayAs: date) }.map(\.id))
+        for (id, created) in sentRequests where calendar.isDate(created, inSameDayAs: date) { ids.insert(id) }
+        return ids.count
     }
 
     // MARK: Changes
 
     public func add(_ image: GeneratedImage) {
         records.append(image)
+        noteSent(image)
         if records.count > Self.keepLimit { records.removeFirst(records.count - Self.keepLimit) }
         save()
     }
@@ -362,7 +374,12 @@ public final class GeneratedImageStore {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let before = records[index]
         change(&records[index])
+        noteSent(records[index])
         if records[index] != before { save() }
+    }
+
+    private func noteSent(_ image: GeneratedImage) {
+        if image.sentToProvider, sentRequests[image.id] == nil { sentRequests[image.id] = image.created }
     }
 
     /// Takes a card away. The picture's file stays.
@@ -382,6 +399,8 @@ public final class GeneratedImageStore {
     /// Replaces every card (snapshots and previews).
     public func replace(_ images: [GeneratedImage]) {
         records = images
+        sentRequests = [:]
+        for image in images { noteSent(image) }
         save()
     }
 
@@ -393,13 +412,20 @@ public final class GeneratedImageStore {
         decoder.dateDecodingStrategy = .iso8601
         guard let body = try? decoder.decode(FileBody.self, from: data) else { return }
         records = body.images.compactMap(\.value)
+        sentRequests = Self.recent(body.sent ?? [:])
+    }
+
+    private static func recent(_ sent: [String: Date]) -> [String: Date] {
+        let cutoff = Date().addingTimeInterval(-sentKeptFor)
+        return sent.filter { $0.value >= cutoff }
     }
 
     /// Only settled cards are written: a card that was still asking or generating when the app quit has no answer to
     /// come back to.
     private func save() {
         guard let fileURL else { return }
-        let body = FileBody(images: records.filter(\.status.isSettled).map(Wire.Lossy.init(value:)))
+        sentRequests = Self.recent(sentRequests)
+        let body = FileBody(images: records.filter(\.status.isSettled).map(Wire.Lossy.init(value:)), sent: sentRequests)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601

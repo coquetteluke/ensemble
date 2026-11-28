@@ -10,10 +10,11 @@ struct AttentionStripView: View {
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(AttentionCenter.self) private var injectedAttention: AttentionCenter?
-    /// Item IDs dismissed by the user for this session (reappear if a new request arrives).
-    @State private var dismissedKeys: Set<String> = []
 
     private var attention: AttentionCenter { injectedAttention ?? .shared }
+    /// Item IDs dismissed by the user (a new request has a new ID, so it shows). Kept by the attention centre, so a
+    /// strip built again (the layout changed) still leaves them hidden.
+    private var dismissedKeys: Set<String> { attention.dismissedBannerKeys }
 
     var body: some View {
         let items = offscreenWaitingItems
@@ -76,7 +77,7 @@ struct AttentionStripView: View {
                     .help("Jump to this waiting item (Option-J)")
 
                     IconButton("xmark", help: "Hide this banner", size: 22) {
-                        dismissedKeys.insert(first.dismissKey)
+                        attention.dismissedBannerKeys.insert(first.dismissKey)
                     }
                 }
             }
@@ -116,10 +117,13 @@ struct AttentionStripView: View {
     /// Waiting items belonging to sessions or rooms NOT currently visible on screen.
     private var offscreenWaitingItems: [OffscreenAttentionItem] {
         guard window.route == .session || window.route == .room else { return [] }
+        let dismissedKeys = self.dismissedKeys
+        // `attentionSnapshots()` lists top-level sessions with their subagents' prompts folded in, so a pane showing a
+        // subagent counts as its top-level session (as `AttentionCenter` counts it).
         let visibleSessions: Set<String> = {
             guard window.route == .session else { return [] }
-            if window.split.isActive { return Set(window.split.panes.map(\.sessionID)) }
-            return store.selectedSessionID.map { [$0] } ?? []
+            let shown = window.split.isActive ? window.split.panes.map(\.sessionID) : (store.selectedSessionID.map { [$0] } ?? [])
+            return Set(shown.map { store.rootSessionID(of: $0) })
         }()
         let visibleRoomID: UUID? = window.route == .room ? rooms?.selectedRoomID : nil
         let hiddenRoomSessions = rooms?.isLoaded == true ? (rooms?.roomSessionIDs ?? []) : []
@@ -128,9 +132,9 @@ struct AttentionStripView: View {
 
         for snapshot in store.attentionSnapshots() where !hiddenRoomSessions.contains(snapshot.id) && !visibleSessions.contains(snapshot.id) {
             guard let session = store.session(snapshot.id) else { continue }
-            if let req = snapshot.prompts.first {
+            // The oldest prompt not hidden: hiding one leaves a later prompt of the same session to show.
+            if let req = snapshot.prompts.first(where: { !dismissedKeys.contains("req:\($0.id)") }) {
                 let key = "req:\(req.id)"
-                if dismissedKeys.contains(key) { continue }
                 let summary: String
                 let mono: Bool
                 let quick: PermissionRequest?
@@ -159,9 +163,9 @@ struct AttentionStripView: View {
             for room in rooms.rooms where room.id != visibleRoomID {
                 let reqs = room.sessions.values.flatMap { rooms.permissions[$0] ?? [] }
                     .sorted { ($0.created, $0.id) < ($1.created, $1.id) }
-                if let req = reqs.first {
+                if !reqs.isEmpty {
+                    guard let req = reqs.first(where: { !dismissedKeys.contains("roomreq:\($0.id)") }) else { continue }
                     let key = "roomreq:\(req.id)"
-                    if dismissedKeys.contains(key) { continue }
                     let root = rooms.roomSession(for: req.sessionID) ?? req.sessionID
                     let agentName = room.sessions.first { $0.value == root }
                         .flatMap { pair in room.spec.agents.first { $0.id == pair.key }?.name }

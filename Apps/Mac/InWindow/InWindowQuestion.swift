@@ -282,7 +282,7 @@ struct InWindowPage<Content: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(theme.background)
         // While the screen is busy Escape does nothing, and still goes no further.
-        .background(PageEscapeMonitor(isActive: !isSnapshot, onEscape: { if canClose { onClose() } }))
+        .background(PageEscapeMonitor(isActive: !isSnapshot, canClose: canClose, onEscape: onClose))
     }
 
     private var header: some View {
@@ -330,9 +330,11 @@ struct PageBackButton: View {
 }
 
 /// Takes a bare Escape for a page shown in the window while `isActive`, unless a popover is open over it: that
-/// popover closes first, and the page stays.
+/// popover closes first, and the page stays. An open or save panel, and input-method text, keep their Escape.
 struct PageEscapeMonitor: View {
     let isActive: Bool
+    /// False while the page is busy: Escape is taken and does nothing.
+    var canClose = true
     let onEscape: () -> Void
     @State private var monitor: Any?
 
@@ -340,6 +342,8 @@ struct PageEscapeMonitor: View {
         Color.clear
             .onAppear(perform: sync)
             .onChange(of: isActive) { sync() }
+            // The monitor keeps the values it was made with, so it is made again when the page gets busy or idle.
+            .onChange(of: canClose) { remove(); sync() }
             .onDisappear(perform: remove)
     }
 
@@ -351,10 +355,11 @@ struct PageEscapeMonitor: View {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 53,
-                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return event }
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                  !MainActor.assumeIsolated({ EscapeKeyMonitor.leavesKeysAlone(for: event) }) else { return event }
             let taken = MainActor.assumeIsolated { () -> Bool in
                 guard QuestionKeys.escapeClosesPage(popoverOpen: PopoverWindows.anyOpen) else { return false }
-                onEscape()
+                if canClose { onEscape() }
                 return true
             }
             return taken ? nil : event

@@ -50,6 +50,8 @@ struct SearchOverlayHost: View {
                 }
                 .padding(.top, theme.z(overlay == .shortcuts ? 64 : 92))
                 .padding(.horizontal, theme.z(24))
+                // The panels fit what is left of the window (at a high zoom they scroll instead of running off it).
+                .padding(.bottom, theme.z(24))
             }
             .ignoresSafeArea()
             .transition(.opacity)
@@ -93,6 +95,9 @@ private struct OverlayKeyMonitor: View {
 
     private func handle(_ event: NSEvent) -> Bool {
         guard let overlay = search.overlay else { return false }
+        // Input-method text in the field (Return confirms it, the arrows pick a candidate, Esc cancels it) or an open
+        // or save panel: the keys are theirs.
+        guard !EscapeKeyMonitor.leavesKeysAlone(for: event) else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         switch event.keyCode {
         case 53: // Esc
@@ -113,8 +118,11 @@ private struct OverlayKeyMonitor: View {
             case .shortcuts: search.close()
             }
             return true
-        case 48 where overlay == .search && modifiers.isEmpty: // Tab
-            search.nextFilter()
+        case 48 where modifiers.isEmpty || modifiers == .shift: // Tab, Shift-Tab
+            // Always taken: let through, Tab would move the keyboard out of the overlay to a field in the window behind.
+            if overlay == .search {
+                if modifiers.isEmpty { search.nextFilter() } else { search.previousFilter() }
+            }
             return true
         default:
             return false
@@ -147,7 +155,7 @@ private struct OverlayKeyMonitor: View {
 
 // MARK: - Shared pieces
 
-/// The floating card the overlays sit in.
+/// The floating card the overlays sit in: `width` wide, or narrower when the window is (at a high zoom).
 struct OverlayCard<Content: View>: View {
     var width: CGFloat
     @ViewBuilder let content: Content
@@ -155,7 +163,7 @@ struct OverlayCard<Content: View>: View {
 
     var body: some View {
         content
-            .frame(width: theme.z(width))
+            .frame(idealWidth: theme.z(width), maxWidth: theme.z(width))
             .clipShape(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: theme.z(14), style: .continuous).strokeBorder(theme.border))
             .background(

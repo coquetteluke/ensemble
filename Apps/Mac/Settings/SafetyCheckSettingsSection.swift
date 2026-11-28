@@ -24,12 +24,19 @@ struct SafetyCheckSettingsSection: View {
     var body: some View {
         let check = store.safetyCheck
         Section {
+            // A chosen model that is not cheap keeps the check off until the switch is turned on, so the switch shows off.
             Toggle("Let a model approve routine commands", isOn: Binding(
-                get: { check.isOn },
+                get: { check.isOn && !check.chosenModelNeedsSwitch },
                 set: { enabledSetting = $0 ? "on" : "off" }
             ))
             SettingsPicker("Model", selection: $modelSetting, options: modelOptions(check.models), menuWidth: 380)
                 .disabled(!check.isOn)
+            if check.chosenModelNeedsSwitch {
+                Text("This model costs more than $1 per million input tokens or $5 per million output tokens, so the check stays off until you turn the switch on.")
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Toggle("Also check commands in Accept edits", isOn: $checkAcceptEdits)
                 .disabled(!check.isOn)
         } header: {
@@ -91,5 +98,15 @@ struct SafetyCheckSettingsSection: View {
         if let provider = model.providerName, !provider.isEmpty { parts.append(provider) }
         parts.append(model.priceLabel)
         return parts.joined(separator: ", ")
+    }
+}
+
+extension SafetyCheckState {
+    /// True when the switch was never chosen and the model chosen in Settings is not cheap (`SafetyCheckModel.isCheap`):
+    /// `readiness` then leaves every session unchecked until the switch is turned on.
+    var chosenModelNeedsSwitch: Bool {
+        guard settings.enabled == nil, let chosen = settings.model,
+              let model = models.first(where: { $0.ref.isSameModel(as: chosen) }) else { return false }
+        return !model.isCheap
     }
 }

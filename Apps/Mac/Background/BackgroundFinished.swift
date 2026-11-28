@@ -13,6 +13,9 @@ final class BackgroundHistoryCenter {
 
     private let saved: BackgroundHistoryStore
     var history: BackgroundHistory { saved.history }
+    @ObservationIgnored private weak var watched: SessionStore?
+    @ObservationIgnored private var watchedRunning: [String]?
+    @ObservationIgnored private var generation = 0
 
     init(saved: BackgroundHistoryStore = BackgroundHistoryStore()) {
         self.saved = saved
@@ -21,6 +24,33 @@ final class BackgroundHistoryCenter {
     /// Call whenever the set of running rows changes.
     func sync(_ store: SessionStore, at date: Date = Date()) {
         saved.update(running: store.backgroundItems, at: date)
+    }
+
+    /// Follows the store's running rows from now on and records each change when it happens, whether or not a window
+    /// shows the list (the app keeps running with its window closed). Safe to call again.
+    func watch(_ store: SessionStore) {
+        guard watched !== store else { return }
+        watched = store
+        watchedRunning = nil
+        observe()
+    }
+
+    private func observe() {
+        guard let store = watched else { return }
+        generation &+= 1
+        let mine = generation
+        let running = withObservationTracking {
+            store.backgroundItems.filter(\.isRunning).map(\.id)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == mine else { return }
+                self.observe()
+            }
+        }
+        // A row that stops being reported has finished: keep it for the list's Finished group.
+        guard running != watchedRunning else { return }
+        watchedRunning = running
+        sync(store)
     }
 
     func clearFinished() {

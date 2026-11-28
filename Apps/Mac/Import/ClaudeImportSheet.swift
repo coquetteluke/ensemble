@@ -33,7 +33,9 @@ struct ClaudeImportSheet: View {
                 finished(result)
             }
         }
-        .frame(width: theme.z(640))
+        // On the page it narrows with the centre column rather than spilling past it.
+        .frame(width: showsTitle ? theme.z(640) : nil)
+        .frame(maxWidth: showsTitle ? nil : theme.z(640))
         .background(theme.background)
     }
 
@@ -95,12 +97,15 @@ struct ClaudeImportSheet: View {
                 .padding(.horizontal, theme.z(22))
                 .padding(.bottom, theme.z(8))
             // Everything between the selection bar and the buttons scrolls when the screen is too short for it
-            // (a small screen or a large zoom), so the buttons always stay in view.
+            // (a small screen or a large zoom), so the buttons always stay in view. On the page it takes the height
+            // the window leaves it, down to 150 points.
             AdaptiveScroll {
                 middle(scan)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { middleHeight = $0 }
             }
-            .frame(height: isSnapshot ? nil : max(theme.z(150), min(middleHeight, maxMiddleHeight)))
+            .frame(height: isSnapshot || !showsTitle ? nil : max(theme.z(150), min(middleHeight, maxMiddleHeight)))
+            .frame(minHeight: fitsPage ? theme.z(150) : nil, idealHeight: fitsPage ? max(theme.z(150), middleHeight) : nil,
+                   maxHeight: fitsPage ? max(theme.z(150), middleHeight) : nil)
             HLine()
             footer
                 .padding(.horizontal, theme.z(22))
@@ -128,6 +133,10 @@ struct ClaudeImportSheet: View {
         .padding(.horizontal, theme.z(22))
         .padding(.bottom, theme.z(16))
     }
+
+    /// On the page in the window, which gives the screen its height (`InWindowPage` with `scrolls: false`): the middle
+    /// fits what is left.
+    private var fitsPage: Bool { !showsTitle && !isSnapshot }
 
     /// The screen's height less the header, selection bar, buttons and some margin.
     private var maxMiddleHeight: CGFloat {

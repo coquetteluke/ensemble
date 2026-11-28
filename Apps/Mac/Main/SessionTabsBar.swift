@@ -22,6 +22,7 @@ struct SessionTabsBar: View {
     @Bindable var window: WindowState
     var rooms: RoomsController?
     var leadingInset: CGFloat = 0
+    /// Room for the window's toolbar buttons, at 100% zoom: zoomed here, like the buttons themselves.
     var trailingInset: CGFloat = 0
     @Environment(\.theme) private var theme
     @Environment(AttentionCenter.self) private var injectedAttention: AttentionCenter?
@@ -55,7 +56,7 @@ struct SessionTabsBar: View {
                 IconButton("plus", help: "New session tab (Command-N)", size: 22) {
                     window.beginNewSession()
                 }
-                .padding(.trailing, theme.z(8) + trailingInset)
+                .padding(.trailing, theme.z(8 + trailingInset))
             }
             .frame(height: theme.z(34))
             .background(theme.panel.opacity(theme.isDark ? 0.65 : 0.7))
@@ -100,6 +101,8 @@ struct SessionTabsBar: View {
         case .session(let id):
             if store.needsYouCount(id) > 0 { return .needsYou(store.needsYouCount(id)) }
             if store.isRunning(id) { return .running }
+            // A session the user marked completed shows no failed or unread mark, as in the sidebar.
+            if attention.marks.isCompleted(id) { return .idle }
             if store.session(id)?.activity == .failed { return .failed }
             if attention.marks.isUnread(id) { return .unread }
             return .idle

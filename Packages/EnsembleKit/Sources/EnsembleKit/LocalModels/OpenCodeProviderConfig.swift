@@ -42,9 +42,12 @@ public struct ProviderEntry: Hashable, Sendable {
 
     /// The entry for `server` with its chat models. A model's context is the one it runs with, else the most it
     /// supports, else `unknownContext`; it may answer with a quarter of that, at most 8192 tokens. Tool calling is
-    /// written as possible unless the runtime or a test said no.
+    /// written as possible unless the runtime or a test said no. A model id the server lists twice is written once, the
+    /// first time: a key twice in one object is not strict JSON, and the file could not be read back.
     public init(server: LocalServer, models: [LocalModel]) {
-        self.init(id: server.id, name: server.name, baseURL: server.openAIBaseURL, models: models.filter(\.isChatModel).map { model in
+        var seen = Set<String>()
+        let chatModels = models.filter { $0.isChatModel && seen.insert($0.modelID).inserted }
+        self.init(id: server.id, name: server.name, baseURL: server.openAIBaseURL, models: chatModels.map { model in
             let context = model.runningContext ?? model.trainedContext ?? Self.unknownContext
             return Model(id: model.modelID, name: model.name, context: context, output: min(8192, max(256, context / 4)),
                          tools: model.tools != .no, vision: model.vision == .yes)

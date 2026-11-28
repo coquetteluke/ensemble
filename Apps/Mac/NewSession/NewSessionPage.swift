@@ -101,6 +101,11 @@ struct NewSessionPage: View {
             // The model list arrived after the page opened.
             if modelID.isEmpty { applyDefaultModel() }
         }
+        .onChange(of: store.defaultModelChoice(forFolder: directory).model) {
+            // The default changed under the page (a local runtime stopped, or the folder's default can no longer run):
+            // a model the app chose follows it. A model picked by hand stays.
+            if !modelPickedByHand { applyDefaultModel() }
+        }
     }
 
     // MARK: Message box
@@ -233,9 +238,9 @@ struct NewSessionPage: View {
     private func folderDefaultBox(short: Bool) -> some View {
         let on = isFolderDefault
         let name = selectedModelName
-        let folder = Format.folderName(directory)
+        let folder = Format.folderName(ruleFolder)
         return Button {
-            store.folderRules.setDefaultModel(on ? nil : ModelRef(string: modelID), for: directory)
+            store.folderRules.setDefaultModel(on ? nil : ModelRef(string: modelID), for: ruleFolder)
             // The folder's default changed under the page: a model the app chose follows it (unticking goes back to
             // the default model), and its reason is the new one. A model picked by hand stays.
             if !modelPickedByHand { applyDefaultModel() }
@@ -326,9 +331,13 @@ struct NewSessionPage: View {
 
     private var showsFolderDefaultOption: Bool { !directory.isEmpty && !modelID.isEmpty }
 
+    /// The folder the "Always use" box saves its rule for: the project folder for a session copy, which is where
+    /// `SessionStore.defaultModelChoice(forFolder:)` looks.
+    private var ruleFolder: String { SessionWorktreePaths.projectFolder(for: directory) }
+
     /// True when this folder's own default is the model shown.
     private var isFolderDefault: Bool {
-        guard let saved = store.folderRules.ownRule(for: directory)?.defaultModel, let shown = ModelRef(string: modelID) else {
+        guard let saved = store.folderRules.ownRule(for: ruleFolder)?.defaultModel, let shown = ModelRef(string: modelID) else {
             return false
         }
         return saved.providerID == shown.providerID && saved.id == shown.id

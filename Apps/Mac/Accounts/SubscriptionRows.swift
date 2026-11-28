@@ -148,7 +148,7 @@ struct BrowserSignInRow: View {
         chosenMethodID.flatMap { id in methods.first { $0.methodID == id } }
     }
     private var flow: SignInFlow? { model.flows[integration.id] }
-    private var busy: Bool { model.busy.contains(integration.id) }
+    private var busy: Bool { model.isBusy(integration.id, .oauth) }
 
     var body: some View {
         AccountCard {
@@ -173,7 +173,7 @@ struct BrowserSignInRow: View {
                     .font(theme.font(size: 11.5))
                     .foregroundStyle(theme.warning)
             }
-            AccountNoteText(note: model.notes[integration.id])
+            AccountNoteText(note: model.note(integration.id, .oauth))
         }
     }
 
@@ -209,7 +209,13 @@ struct BrowserSignInRow: View {
     }
 
     private var status: AccountStatus {
-        if flow != nil { return .working("Signing in") }
+        // A failed or timed out sign-in stays on show until Close, so the header says so instead of spinning.
+        switch flow?.phase {
+        case .waiting, .finishing: return .working("Signing in")
+        case .failed: return .warning("Sign-in failed")
+        case .expired: return .warning("Sign-in timed out")
+        case nil: break
+        }
         if integration.needsAuth { return .warning("Sign in again") }
         return integration.isSignedIn ? .good("Signed in") : .off("Not signed in")
     }
@@ -315,7 +321,7 @@ struct CloudAccountRow: View {
     @State private var expanded = false
 
     private var method: OpenCodeIntegration.Method? { integration.externalMethods.first }
-    private var busy: Bool { model.busy.contains(integration.id) }
+    private var busy: Bool { model.isBusy(integration.id, .external) }
 
     var body: some View {
         AccountCard {
@@ -336,7 +342,7 @@ struct CloudAccountRow: View {
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(busy)
             }
-            AccountNoteText(note: model.notes[integration.id])
+            AccountNoteText(note: model.note(integration.id, .external))
         }
     }
 
@@ -389,7 +395,7 @@ struct KeyAccountRow: View {
     @State private var values: [String: String] = [:]
     @State private var open = false
 
-    private var busy: Bool { model.busy.contains(integration.id) }
+    private var busy: Bool { model.isBusy(integration.id, .key) }
     private var storedKeys: [OpenCodeIntegration.Connection] { integration.connections(method: .key) }
 
     var body: some View {
@@ -433,7 +439,7 @@ struct KeyAccountRow: View {
                     .font(theme.font(size: 11.5))
                     .foregroundStyle(theme.warning)
             }
-            AccountNoteText(note: model.notes[integration.id])
+            AccountNoteText(note: model.note(integration.id, .key))
         }
     }
 
@@ -445,6 +451,8 @@ struct KeyAccountRow: View {
     private func save() {
         let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return }
+        // A required field left empty sends nothing, so the key stays in the field until it can be sent.
+        guard !model.keyFieldMissing(integration, values: values) else { return }
         key = ""
         Task {
             if await model.saveKey(integration, key: typed, values: values) { open = false }

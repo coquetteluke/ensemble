@@ -35,6 +35,10 @@ final class AttentionCenter {
     }
     private(set) var extraCount = 0
 
+    /// Waiting items whose banner the user hid (`AttentionStripView`), by request: kept here rather than in the strip,
+    /// because the strip is drawn in more than one place and is built again whenever the window's layout changes.
+    var dismissedBannerKeys: Set<String> = []
+
     /// Called for every event with whether it alerted (tests and diagnostics).
     @ObservationIgnored var eventObserver: (@MainActor (SessionAttentionEvent, _ alerted: Bool) -> Void)?
 
@@ -173,10 +177,11 @@ final class AttentionCenter {
     func setCompleted(_ sessionID: String, _ on: Bool) { marks.setCompleted(sessionID, on) }
     func setUnread(_ sessionID: String, _ on: Bool) { marks.setUnread(sessionID, on) }
 
-    /// Forgets a deleted session's marks and notifications.
+    /// Forgets a deleted session's marks, notifications and inbox entries.
     func forget(_ sessionID: String) {
         marks.forget(sessionID)
         removeNotifications(for: sessionID)
+        NotificationInbox.shared.forget(sessionID: sessionID)
     }
 
     /// Applies the Dock badge and menu bar settings to the current totals.
@@ -246,16 +251,29 @@ final class AttentionCenter {
         }
     }
 
-    /// The top-level sessions on screen: every split pane's, or the selected one's. None when Ensemble is not in front,
-    /// its window is hidden or miniaturized, or it shows something else.
+    /// The top-level sessions on screen: every split pane's, the selected one's, or in room view the room's agents'.
+    /// None when Ensemble is not in front, its window is hidden or miniaturized, or it shows something else.
     private func visibleSessions(store: SessionStore, window: WindowState) -> Set<String> {
         let windowShown = mainWindow.map { $0.isVisible && !$0.isMiniaturized } ?? true
-        return Self.visibleSessions(store: store, window: window, appActive: NSApp.isActive, windowShown: windowShown)
+        return Self.visibleSessions(store: store, window: window, appActive: NSApp.isActive, windowShown: windowShown,
+                                    roomSessions: window.route == .room ? Self.selectedRoomSessions() : [])
+    }
+
+    /// The agent sessions of the room the window shows. Room agents' sessions are top-level sessions in the store, so
+    /// without them every agent turn in the room on screen would alert.
+    private static func selectedRoomSessions() -> Set<String> {
+        guard let rooms = RoomsController.live ?? AgentToolsCenter.shared.rooms, let id = rooms.selectedRoomID,
+              let room = rooms.state(id) else { return [] }
+        return Set(room.sessions.values)
     }
 
     /// `visibleSessions` from plain values (the snapshot run checks it). A pane showing a subagent counts as its parent.
-    static func visibleSessions(store: SessionStore, window: WindowState, appActive: Bool, windowShown: Bool) -> Set<String> {
-        guard appActive, windowShown, window.route == .session else { return [] }
+    /// In room view, `roomSessions` are on screen.
+    static func visibleSessions(store: SessionStore, window: WindowState, appActive: Bool, windowShown: Bool,
+                                roomSessions: Set<String> = []) -> Set<String> {
+        guard appActive, windowShown else { return [] }
+        if window.route == .room { return roomSessions }
+        guard window.route == .session else { return [] }
         let shown = window.split.isActive ? window.split.panes.map(\.sessionID) : (store.selectedSessionID.map { [$0] } ?? [])
         return Set(shown.compactMap { id in store.session(id).map { $0.info.parentID ?? $0.id } })
     }

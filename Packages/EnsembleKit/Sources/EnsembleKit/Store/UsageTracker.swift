@@ -139,7 +139,8 @@ public final class UsageTracker {
             let model = session.info.model
             let sample = UsageSample(sessionID: session.id, rootSessionID: root.id, title: root.title, directory: root.directory,
                                      providerID: model?.providerID ?? "", modelID: model?.id ?? "",
-                                     agentName: agentName(for: session, in: store), total: total, updated: session.info.updated)
+                                     agentName: agentName(for: session, in: store), total: total, updated: session.info.updated,
+                                     billing: model.flatMap { knownBilling(providerID: $0.providerID, modelID: $0.id) })
             // Growth from before this launch, and sessions seen for the first time, go on their last activity day.
             let day = (firstLook || !seenBefore) ? UsageLedger.dayKey(min(session.info.updated, current), calendar: calendar) : today
             if ledger.record(sample, day: day) { changed = true }
@@ -169,7 +170,8 @@ public final class UsageTracker {
         let name = store.map { $0.modelName(model) } ?? model.id
         let sample = UsageSample(sessionID: id, rootSessionID: rootSessionID, title: root?.info.title ?? "",
                                  directory: root?.directory ?? "", providerID: model.providerID, modelID: model.id,
-                                 agentName: name, total: (ledger.counted[id] ?? .zero) + usage, updated: now())
+                                 agentName: name, total: (ledger.counted[id] ?? .zero) + usage, updated: now(),
+                                 billing: billing ?? knownBilling(providerID: model.providerID, modelID: model.id))
         if ledger.record(sample, day: UsageLedger.dayKey(now(), calendar: calendar)) { scheduleSave() }
     }
 
@@ -213,6 +215,12 @@ public final class UsageTracker {
         if billing[ModelBilling.key(for: ref)] == nil, let extra = extraBilling[ModelBilling.key(for: ref)] { return extra }
         let fallback: ModelBilling = Self.subscriptionProviders.contains(providerID) ? .subscription : .apiKey
         return ModelBilling.lookup(ref, in: billing, fallback: fallback)
+    }
+
+    /// Who pays for a model, once the engine has said who pays for anything; nil before (the ledger then uses the
+    /// billing known when its report is made).
+    func knownBilling(providerID: String, modelID: String) -> ModelBilling? {
+        billing.isEmpty ? nil : billing(providerID: providerID, modelID: modelID)
     }
 
     /// Who pays for a provider's models: its own entry, else its models' (API key if any model is), else the fallback.

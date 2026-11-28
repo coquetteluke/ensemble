@@ -107,6 +107,11 @@ final class NotificationInbox {
         items.removeAll()
     }
 
+    /// Drops a deleted session's entries.
+    func forget(sessionID: String) {
+        items.removeAll { $0.sessionID == sessionID }
+    }
+
     func filtered(by filter: NotificationInboxFilter) -> [NotificationInboxItem] {
         switch filter {
         case .all: items
@@ -300,6 +305,11 @@ struct NotificationInboxPopover: View {
         if let roomID = item.roomID, let rooms {
             window.openRoom(roomID, rooms: rooms)
         } else if let sessionID = item.sessionID {
+            // A session deleted since is not opened (it would leave an empty page, or empty a split pane): its entries go.
+            guard store.session(sessionID) != nil else {
+                if store.isLoaded { inbox.forget(sessionID: sessionID) }
+                return
+            }
             window.open(sessionID, store: store)
         }
         onClose()

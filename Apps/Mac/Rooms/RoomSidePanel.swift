@@ -82,7 +82,7 @@ struct RoomSidePanel: View {
         .padding(.top, theme.z(4))
     }
 
-    /// A member's menu: its transcript, its session, and making it the lead (the judge in a debate).
+    /// A member's menu: its transcript, its session, and making it the lead (the judge in a debate or a compete room).
     private func memberMenu(_ agent: AgentSpec) -> [AppMenuSection] {
         var items = [AppMenuItem(id: "transcript", title: "Show transcript", symbol: "text.bubble") { selectedAgentID = agent.id }]
         if let openSession, let sid = engine.sessionID(for: agent.id) {
@@ -91,7 +91,8 @@ struct RoomSidePanel: View {
             })
         }
         if engine.state.spec.mode != .solo && engine.leadID != agent.id {
-            items.append(AppMenuItem(id: "lead", title: engine.state.runMode == .debate ? "Make judge" : "Make lead",
+            let judges = engine.state.runMode == .debate || engine.state.runMode == .compete
+            items.append(AppMenuItem(id: "lead", title: judges ? "Make judge" : "Make lead",
                                      symbol: "person.badge.shield.checkmark") { engine.setLead(agent.id) })
         }
         return [AppMenuSection(id: "member", items: items)]
@@ -164,7 +165,6 @@ private struct AgentPanelRow: View {
 
     var body: some View {
         let spent = engine.state.usage[agent.id]?.costUSD ?? 0
-        let maskedAlias = engine.state.debate?.isMasked == true ? engine.state.debate?.alias(for: agent.id) : nil
         VStack(alignment: .leading, spacing: theme.z(4)) {
                 HStack(spacing: theme.z(7)) {
                     if maskedAlias != nil {
@@ -237,15 +237,20 @@ private struct AgentPanelRow: View {
         .onTapGesture(perform: action)
         .onHover { hovering = $0 }
         .padding(.horizontal, theme.z(-8))
-        .help("Show \(agent.name)'s session")
+        .help("Show \(maskedAlias ?? agent.name)'s session")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(agent.name), \(member.role.label), \(member.state.label)\(member.step.map { ", \($0)" } ?? "")")
+        .accessibilityLabel("\(maskedAlias ?? agent.name), \(member.role.label), \(member.state.label)\(member.step.map { ", \($0)" } ?? "")")
         .accessibilityAddTraits(.isButton)
+    }
+
+    /// While a blind debate hides who is who, the agent's alias ("Response A").
+    private var maskedAlias: String? {
+        engine.state.debate?.isMasked == true ? engine.state.debate?.alias(for: agent.id) : nil
     }
 
     private var capEditor: some View {
         VStack(alignment: .leading, spacing: theme.z(10)) {
-            Text("Spending cap for \(agent.name)")
+            Text("Spending cap for \(maskedAlias ?? agent.name)")
                 .font(theme.font(size: 12.5, weight: .semibold))
             InputField("No cap", text: $capText, icon: "dollarsign", height: 28)
                 .frame(width: theme.z(180))
@@ -256,7 +261,9 @@ private struct AgentPanelRow: View {
                     editingCap = false
                 }
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(!capText.trimmingCharacters(in: .whitespaces).isEmpty && Double(capText.replacingOccurrences(of: "$", with: "")) == nil)
+                // "inf" parses too, and a room with an endless cap cannot be saved (JSON has no infinity).
+                .disabled(!capText.trimmingCharacters(in: .whitespaces).isEmpty
+                          && Double(capText.replacingOccurrences(of: "$", with: ""))?.isFinite != true)
                 Button("Remove cap") {
                     engine.setSpendingCap(nil, for: agent.id)
                     editingCap = false
@@ -318,6 +325,9 @@ private struct TeamPanelSection: View {
     let engine: RoomEngine
     @Environment(\.theme) private var theme
     @State private var showWholePlan = false
+    /// The plan's height cut to five lines, and in full: Show all is offered only when the cut hides something.
+    @State private var cutPlanHeight: CGFloat = 0
+    @State private var fullPlanHeight: CGFloat = 0
 
     var body: some View {
         let state = engine.state
@@ -342,10 +352,23 @@ private struct TeamPanelSection: View {
                         .lineLimit(showWholePlan ? nil : 5)
                         .fixedSize(horizontal: false, vertical: true)
                         .selectableText()
-                    Button(showWholePlan ? "Show less" : "Show all") { showWholePlan.toggle() }
-                        .buttonStyle(.plain)
-                        .font(theme.font(size: 11.5))
-                        .foregroundStyle(theme.textTertiary)
+                        .background(alignment: .topLeading) {
+                            // The whole plan at the same width, unseen, to tell whether five lines cut it.
+                            Text(plan)
+                                .font(theme.font(size: 12))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .hidden()
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullPlanHeight = $0 }
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            if !showWholePlan { cutPlanHeight = $0 }
+                        }
+                    if showWholePlan || fullPlanHeight > cutPlanHeight + 1 {
+                        Button(showWholePlan ? "Show less" : "Show all") { showWholePlan.toggle() }
+                            .buttonStyle(.plain)
+                            .font(theme.font(size: 11.5))
+                            .foregroundStyle(theme.textTertiary)
+                    }
                 }
                 .padding(.top, theme.z(4))
             }
@@ -582,7 +605,8 @@ private struct RoundTablePanelSection: View {
         let state = engine.state
         VStack(alignment: .leading, spacing: theme.z(10)) {
             if let rt = state.roundTable {
-                if state.phase == .discussing {
+                // A run stopped during the discussion has no builder yet: it stays the discussion, not a build.
+                if state.phase == .discussing || rt.builderID == nil {
                     RoomSectionTitle(text: "Discussion", trailing: "Round \(min(rt.round, rt.maxRounds)) of \(rt.maxRounds)")
                     ForEach(Array(rt.order.enumerated()), id: \.element) { index, id in
                         if let agent = engine.agent(id) {
@@ -590,7 +614,7 @@ private struct RoundTablePanelSection: View {
                                 Text("\(index + 1)").foregroundStyle(theme.textTertiary).frame(width: theme.z(12))
                                 AgentDot(hex: agent.colorHex, size: 7)
                                 Text(agent.name).foregroundStyle(theme.textPrimary)
-                                if rt.currentSpeaker == id { RoomTag(text: "Speaking", color: theme.accent) }
+                                if state.phase == .discussing && rt.currentSpeaker == id { RoomTag(text: "Speaking", color: theme.accent) }
                                 Spacer(minLength: 4)
                                 if rt.agreed.contains(id) {
                                     Label("Agrees", systemImage: "checkmark").foregroundStyle(theme.success)
@@ -662,6 +686,7 @@ struct AgentSessionPanel: View {
     var following = false
     let onClose: () -> Void
     @Environment(\.theme) private var theme
+    @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.transcriptActions) private var roomActions
     @Environment(\.interactionStore) private var store
 
@@ -676,6 +701,8 @@ struct AgentSessionPanel: View {
 
     var body: some View {
         let transcript = controller.transcripts[sessionID]
+        // While a blind debate hides who is who: the alias, and no names or colours in the transcript either.
+        let blindAlias = engine.state.debate?.isMasked == true ? engine.state.debate?.alias(for: agent.id) : nil
         VStack(alignment: .leading, spacing: theme.z(0)) {
             HStack(spacing: theme.z(8)) {
                 Button(action: onClose) {
@@ -699,39 +726,52 @@ struct AgentSessionPanel: View {
             .padding(.horizontal, theme.z(14))
             .padding(.bottom, theme.z(10))
             HStack(spacing: theme.z(8)) {
-                AgentHeader(agent: agent, models: controller.models(for: engine.state.spec.directory))
+                AgentHeader(agent: agent, models: controller.models(for: engine.state.spec.directory), blindAlias: blindAlias)
                 if following {
                     RoomTag(text: "Following", color: theme.accent)
                         .help("Follow is on: this panel moves to whichever agent is working")
                 }
                 Spacer(minLength: 4)
-                ActivityBadge(activity: controller.activity(of: agent.id, in: engine), color: Color(hexString: agent.colorHex))
+                ActivityBadge(activity: controller.activity(of: agent.id, in: engine),
+                              color: blindAlias != nil ? theme.accent : Color(hexString: agent.colorHex))
             }
             .padding(.horizontal, theme.z(14))
             .padding(.bottom, theme.z(10))
             HLine()
-            AdaptiveScroll(.vertical, snapshotAlignment: .bottom) {
-                VStack(alignment: .leading, spacing: theme.z(0)) {
-                    if let transcript, transcript.loaded, !transcript.items.isEmpty {
-                        TranscriptList(items: transcript.items, resolutions: transcript.resolutions,
-                                       agents: Dictionary(engine.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
-                            .environment(\.transcriptActions, panelActions)
-                    } else if transcript?.loaded != true {
-                        HStack(spacing: theme.z(8)) {
-                            Spinner(size: 11)
-                            Text("Loading").font(theme.font(size: 12.5)).foregroundStyle(theme.textTertiary)
-                        }
-                    } else {
-                        Text("Nothing in this session yet.")
-                            .font(theme.font(size: 12.5))
-                            .foregroundStyle(theme.textTertiary)
-                    }
+            Group {
+                if isSnapshot {
+                    AdaptiveScroll(.vertical, snapshotAlignment: .bottom) { transcriptBody(transcript, blindAlias: blindAlias) }
+                } else {
+                    // Opens at the newest output and keeps it in view as the agent writes; a new agent starts there again.
+                    ScrollView(.vertical) { transcriptBody(transcript, blindAlias: blindAlias) }
+                        .defaultScrollAnchor(.bottom)
+                        .id(sessionID)
                 }
-                .padding(theme.z(14))
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .environment(\.sessionDirectory, engine.state.spec.directory)
         }
         .task(id: sessionID) { _ = controller.transcript(for: sessionID, agentID: agent.id) }
+    }
+
+    private func transcriptBody(_ transcript: AgentTranscript?, blindAlias: String?) -> some View {
+        VStack(alignment: .leading, spacing: theme.z(0)) {
+            if let transcript, transcript.loaded, !transcript.items.isEmpty {
+                TranscriptList(items: transcript.items, resolutions: transcript.resolutions,
+                               agents: blindAlias != nil ? [:] : Dictionary(engine.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+                               onRetry: transcript.loadFailed ? { Task { await controller.loadTranscript(transcript) } } : nil)
+                    .environment(\.transcriptActions, panelActions)
+            } else if transcript?.loaded != true {
+                HStack(spacing: theme.z(8)) {
+                    Spinner(size: 11)
+                    Text("Loading").font(theme.font(size: 12.5)).foregroundStyle(theme.textTertiary)
+                }
+            } else {
+                Text("Nothing in this session yet.")
+                    .font(theme.font(size: 12.5))
+                    .foregroundStyle(theme.textTertiary)
+            }
+        }
+        .padding(theme.z(14))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

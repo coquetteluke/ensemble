@@ -74,26 +74,34 @@ public enum FileMentions {
 
     /// What the `@` menu lists. With nothing typed yet: the folder's first files, the top level first. Otherwise the
     /// files `FileTree.search` finds for the typed text, ranked (`rank`). Links are left out: a link can point at a
-    /// folder, or out of the session's folder.
+    /// folder, or out of the session's folder. So are other sessions' and rooms' copies (`copiesFolder`).
     public static func candidates(root: String, query: String, limit: Int = 30,
                                   isCancelled: () -> Bool = { false }) -> [FileTreeEntry] {
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return browse(root: root, limit: limit, isCancelled: isCancelled) }
+        let copies = copiesFolder(of: root) + "/"
         let found = FileTree.search(root: root, query: typed, limit: max(limit, 200), isCancelled: isCancelled)
-        return Array(rank(found.filter { !$0.isLink }, query: typed, root: root).prefix(limit))
+        return Array(rank(found.filter { !$0.isLink && !$0.path.hasPrefix(copies) }, query: typed, root: root).prefix(limit))
+    }
+
+    /// Where session copies and Team room copies sit in a folder: `<root>/.ensemble/worktrees`. Each is a whole
+    /// checkout of the project, so walking it would list every file again for each copy.
+    static func copiesFolder(of root: String) -> String {
+        (root as NSString).appendingPathComponent(PermissionRules.worktreeFolder)
     }
 
     /// The first `limit` files of a folder, walked level by level: the top level's files, then each folder's. Hidden
-    /// files come after the others of their folder.
+    /// files come after the others of their folder. The copies folder (`copiesFolder`) is not walked.
     public static func browse(root: String, limit: Int, visitLimit: Int = 4_000,
                               isCancelled: () -> Bool = { false }) -> [FileTreeEntry] {
+        let copies = copiesFolder(of: root)
         var files: [FileTreeEntry] = []
         var queue = [root]
         var visited = 0
         while !queue.isEmpty, files.count < limit, visited < visitLimit, !isCancelled() {
             let entries = FileTree.list(queue.removeFirst())
             visited += entries.count
-            queue += entries.filter { $0.isDirectory && !$0.isLink }.map(\.path)
+            queue += entries.filter { $0.isDirectory && !$0.isLink && $0.path != copies }.map(\.path)
             let plain = entries.filter { !$0.isDirectory && !$0.isLink }
             files += plain.filter { !$0.name.hasPrefix(".") } + plain.filter { $0.name.hasPrefix(".") }
         }

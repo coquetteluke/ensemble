@@ -139,24 +139,39 @@ enum ToolCards {
             input = parsed
         }
         return ToolCallInfo(id: id, name: name, title: title(name: name, input: input), inputJSON: inputJSON(state.input),
-                            status: status(state.status), outputPreview: outputPreview(content: state.content, error: state.error),
+                            status: commandFailed(name: name, state: state) ? .failed : status(state.status),
+                            outputPreview: outputPreview(content: state.content, error: state.error),
                             diff: diff(metadata: state.metadata), childSessionID: childSessionID(metadata: state.metadata))
+    }
+
+    /// The shell tool finishes `completed` even when its command fails: the exit code, signal, timeout or kill is in
+    /// `metadata`. A command moved to the background reports `status: running` there and has not failed.
+    static func commandFailed(name: String, state: Wire.ToolState) -> Bool {
+        guard name == "shell" || name == "bash", state.status == "completed", let metadata = state.metadata,
+              metadata["status"]?.stringValue != "running" else { return false }
+        if let exit = metadata["exit"]?.doubleValue, exit != 0 { return true }
+        if let signal = metadata["signal"], signal != .null { return true }
+        return metadata["timeout"] == .bool(true) || metadata["killed"] == .bool(true)
     }
 }
 
 // MARK: Transcript
 
 enum TranscriptMapper {
-    static func items(from messages: [Wire.Message]) -> [TranscriptItem] {
-        messages.flatMap { items(from: $0) }
+    /// `modelNames` gives a model's display name by `provider/id`, for the rows a model switch leaves.
+    static func items(from messages: [Wire.Message], modelNames: [String: String] = [:]) -> [TranscriptItem] {
+        let repeated = repeatedFailures(in: messages)
+        return messages.filter { !repeated.contains($0.id) }.flatMap { items(from: $0, modelNames: modelNames) }
     }
 
     /// The transcript with each user message's files beside it instead of as "Attached: name" lines. `savePicture`
     /// turns a picture's stored bytes (base64 text, media type) into a file and returns its path.
-    static func attached(from messages: [Wire.Message], savePicture: ((String, String?) -> String?)? = nil) -> AttachedTranscript {
+    static func attached(from messages: [Wire.Message], modelNames: [String: String] = [:],
+                         savePicture: ((String, String?) -> String?)? = nil) -> AttachedTranscript {
         var result = AttachedTranscript()
-        for message in messages {
-            result.items += items(from: message, attachmentsApart: true)
+        let repeated = repeatedFailures(in: messages)
+        for message in messages where !repeated.contains(message.id) {
+            result.items += items(from: message, attachmentsApart: true, modelNames: modelNames)
             let files = attachments(of: message, savePicture: savePicture)
             if !files.isEmpty { result.attachments[message.id] = files }
         }
@@ -181,7 +196,19 @@ enum TranscriptMapper {
         }
     }
 
-    static func items(from message: Wire.Message, attachmentsApart: Bool = false) -> [TranscriptItem] {
+    /// Idle messages whose failure the assistant message just before already shows. OpenCode stores a failed step's
+    /// error on the assistant message and again on the idle message that ends the turn; the live view shows it once.
+    static func repeatedFailures(in messages: [Wire.Message]) -> Set<String> {
+        var repeated: Set<String> = []
+        for (previous, message) in zip(messages, messages.dropFirst())
+        where message.type == "idle" && message.outcome == "failed" && previous.type == "assistant" {
+            guard let shown = previous.error, shown.type != "aborted" else { continue }
+            if message.error == nil || message.error?.message == shown.message { repeated.insert(message.id) }
+        }
+        return repeated
+    }
+
+    static func items(from message: Wire.Message, attachmentsApart: Bool = false, modelNames: [String: String] = [:]) -> [TranscriptItem] {
         let date = Wire.date(message.time.created)
         switch message.type {
         case "user":
@@ -211,7 +238,8 @@ enum TranscriptMapper {
             let status: ToolStatus
             switch message.status {
             case "running": status = .running
-            case "exited": status = .succeeded
+            // "exited" is any exit; the code says whether it worked ("Infinity" and "NaN" come as text).
+            case "exited": status = message.exit == nil || message.exit?.doubleValue == 0 ? .succeeded : .failed
             default: status = .failed
             }
             let command = message.command ?? "shell"
@@ -242,11 +270,16 @@ enum TranscriptMapper {
             }
 
         case "agent-switched":
-            return [.notice(id: message.id, text: "Switched to agent \(message.agent ?? "")")]
+            // Ensemble moves a session between `plan` and `build` for its permission mode, which the mode control
+            // shows; the live view has no row for it either.
+            guard let agent = message.agent, !agent.isEmpty,
+                  agent != PermissionRules.agent(for: .plan), agent != PermissionRules.agent(for: .auto) else { return [] }
+            return [.notice(id: message.id, text: "Switched to agent \(agent)")]
 
         case "model-switched":
-            let model = message.model.map { ModelRef(wire: $0).description } ?? ""
-            return [.notice(id: message.id, text: "Switched model to \(model)")]
+            // Worded like the live notice ("Switched to <name>").
+            guard let model = message.model else { return [] }
+            return [.notice(id: message.id, text: "Switched to \(modelNames["\(model.providerID)/\(model.id)"] ?? model.id)")]
 
         case "location-switched":
             return [.notice(id: message.id, text: "Moved to \(message.location?.directory ?? "")")]
@@ -299,7 +332,7 @@ enum ContextEstimator {
     /// count (input + cache + output). Messages, tools and skills are estimated from their text. The rest of the
     /// real prompt (system prompt, tool definitions, skill list, instructions) is reported as `systemPrompt`.
     /// `buffer` is the space kept free for the reply and compaction, `free` is what is left.
-    static func breakdown(messages: [Wire.Message], contextLimit: Int?, outputLimit: Int?) -> ContextBreakdown {
+    static func breakdown(messages: [Wire.Message], contextLimit: Int?, outputLimit: Int?, inputLimit: Int? = nil) -> ContextBreakdown {
         var messageTokens = 0
         var toolTokens = 0
         var skillTokens = 0
@@ -343,7 +376,10 @@ enum ContextEstimator {
         var buffer = 0
         if limit > 0 {
             let output = (outputLimit ?? 0) > 0 ? outputLimit! : limit / 5
-            buffer = min(output, 32_000, max(0, limit - used))
+            // A model with its own input cap takes no more input than that, so the rest of the window is kept free
+            // (OpenCode compacts at the input cap when there is one).
+            let reserved = if let inputLimit, inputLimit > 0, inputLimit < limit { limit - inputLimit } else { min(output, 32_000) }
+            buffer = min(reserved, max(0, limit - used))
         }
         let free = max(0, limit - used - buffer)
 

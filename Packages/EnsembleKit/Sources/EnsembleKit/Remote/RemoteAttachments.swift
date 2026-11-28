@@ -116,17 +116,27 @@ public actor RemoteAttachmentInbox {
         let totalBytes: Int
         var receivedBytes: Int
         let createdAt: Date
+        /// When its last chunk arrived.
+        var updatedAt: Date
     }
 
     public let directory: URL
     public let maxAge: TimeInterval
+    /// How long an upload that no message claimed may go without a chunk before it is forgotten and its folder
+    /// deleted. A phone that stops partway (the connection drops, the app goes to the background) never sends the rest,
+    /// and the next attempt uses new ids, so without this the pending caps fill until Ensemble restarts.
+    public let staleAfter: TimeInterval
+    private let now: @Sendable () -> Date
     private var entries: [String: Entry] = [:]
 
     private static let prunedDirectories = Mutex<Set<String>>([])
 
-    public init(directory: URL = RemoteAttachmentInbox.appDirectory, maxAge: TimeInterval = 60 * 60 * 24 * 45) {
+    public init(directory: URL = RemoteAttachmentInbox.appDirectory, maxAge: TimeInterval = 60 * 60 * 24 * 45,
+                staleAfter: TimeInterval = 10 * 60, now: @escaping @Sendable () -> Date = Date.init) {
         self.directory = directory
         self.maxAge = maxAge
+        self.staleAfter = staleAfter
+        self.now = now
     }
 
     /// `~/Library/Caches/Ensemble/remote-uploads`.
@@ -154,6 +164,7 @@ public actor RemoteAttachmentInbox {
             guard entries[chunk.uploadID] == nil else {
                 throw RemoteError(.badRequest, "Duplicate attachment upload id.")
             }
+            dropStaleUploads()
             guard entries.count < RemoteAttachments.maxPendingUploads else {
                 throw RemoteError(.badRequest, "Too many pending attachment uploads.")
             }
@@ -172,13 +183,15 @@ public actor RemoteAttachmentInbox {
             try chunk.data.write(to: fileURL, options: .atomic)
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
 
+            let stamp = now()
             entries[chunk.uploadID] = Entry(
                 url: fileURL,
                 name: safeName,
                 kind: chunk.kind,
                 totalBytes: chunk.totalBytes,
                 receivedBytes: chunk.data.count,
-                createdAt: Date()
+                createdAt: stamp,
+                updatedAt: stamp
             )
             return
         }
@@ -198,7 +211,18 @@ public actor RemoteAttachmentInbox {
         try handle.seekToEnd()
         try handle.write(contentsOf: chunk.data)
         entry.receivedBytes += chunk.data.count
+        entry.updatedAt = now()
         entries[chunk.uploadID] = entry
+    }
+
+    /// Forgets unclaimed uploads that had no chunk for `staleAfter` and deletes their folders. Nothing refers to them:
+    /// a claimed upload leaves `entries`.
+    private func dropStaleUploads() {
+        let cutoff = now().addingTimeInterval(-staleAfter)
+        for (id, entry) in entries where entry.updatedAt < cutoff {
+            entries.removeValue(forKey: id)
+            try? FileManager.default.removeItem(at: entry.url.deletingLastPathComponent())
+        }
     }
 
     public func claim(_ uploadIDs: [String]) throws -> [StagedFile] {

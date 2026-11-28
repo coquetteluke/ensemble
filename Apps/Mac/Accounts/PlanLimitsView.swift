@@ -23,7 +23,7 @@ struct PlanLimitsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(8)) {
-            if let limits {
+            if let limits = limits.map({ Self.settled($0, now: now) }) {
                 if limits.isLimited {
                     Text(limitedText(limits))
                         .font(theme.font(size: 12, weight: .medium))
@@ -71,6 +71,28 @@ struct PlanLimitsView: View {
         var utilization: Double
         var resetsAt: Date?
         var status: String?
+    }
+
+    /// The limits as they stand at `now`. The engine keeps its last report until a Claude turn sends a new one, so a
+    /// window whose reset time has passed is drawn as reset: nothing used and no reset time, and the plan no longer
+    /// refuses work once the window that refused it has reset.
+    static func settled(_ limits: ClaudePlanLimits, now: Date) -> ClaudePlanLimits {
+        var copy = limits
+        copy.windows = limits.windows.map { window in
+            guard let reset = window.resetsAt, reset <= now else { return window }
+            var fresh = window
+            fresh.utilization = 0
+            fresh.resetsAt = nil
+            fresh.status = nil
+            return fresh
+        }
+        let headlineReset = limits.resetsAt ?? limits.windows.first { $0.name == limits.limitType }?.resetsAt
+        if let headlineReset, headlineReset <= now {
+            copy.status = "allowed"
+            copy.utilization = limits.utilization == nil ? nil : 0
+            copy.resetsAt = nil
+        }
+        return copy
     }
 
     /// The reported windows, five-hour first; the headline window alone when no windows were sent.

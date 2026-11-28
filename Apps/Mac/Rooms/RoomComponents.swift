@@ -273,6 +273,8 @@ struct ChoiceChip<Value: Hashable>: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        // Escape closes the list itself (a page behind lets it through while a popover is open).
+        .background(EscapeKeyMonitor(isActive: open, onEscape: { open = false }))
         .popover(isPresented: $open, arrowEdge: .bottom) {
             ChoiceList(options: options, selection: selection) { value in
                 open = false

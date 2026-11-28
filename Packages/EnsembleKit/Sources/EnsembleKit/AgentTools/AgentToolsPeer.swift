@@ -12,8 +12,9 @@ import Security
 //
 // Only Claude's binding is exact: one `claude` process per session, started by Ensemble with that session's private
 // `--mcp-config` file. agy serves every session from one process, and OpenCode's server can be told by anyone who reads
-// its password (in its `service.json`) to start an MCP server with any command and a borrowed key; so for those the
-// check only stops helpers started some other way (from an agent's shell), and "Always for this site" is never used.
+// its password (in its `service.json`) to start an MCP server with any command and a borrowed key; so for those
+// "Always for this site" is never used. An agent's shell can `exec` the helper, which then has that agent as its
+// parent: only a binding that names the engine process (`claude`, `agentProcess`) refuses it, `appChild` does not.
 
 /// The engine process a key belongs to, checked against the helper's parent on every connection.
 public enum AgentToolsBinding: Equatable, Sendable {
@@ -22,6 +23,9 @@ public enum AgentToolsBinding: Equatable, Sendable {
     /// An engine process Ensemble started that serves several sessions (ACP agents such as `agy`): the helper's parent
     /// must be a process Ensemble started, but which one is not checked.
     case appChild
+    /// The ACP agent process Ensemble started for the session (`agy`), which may serve several sessions: the helper's
+    /// parent must be that very process, so a helper that another agent's shell runs is refused.
+    case agentProcess(pid: Int32)
     /// An OpenCode server (the helper's parent must be an `opencode` executable). Not tied to one server process, since
     /// any process with the server's password can make it start a helper.
     case openCode(url: String)
@@ -30,7 +34,7 @@ public enum AgentToolsBinding: Equatable, Sendable {
     public var isExact: Bool {
         switch self {
         case .claude: true
-        case .appChild, .openCode: false
+        case .appChild, .agentProcess, .openCode: false
         }
     }
 }
@@ -75,6 +79,11 @@ public enum AgentToolsPeerCheck {
             return nil
         case .appChild:
             guard processes.parent(of: parent) == processes.appPID else { return "the helper was not started by an agent Ensemble started" }
+            return nil
+        case .agentProcess(let pid):
+            guard parent == pid, processes.parent(of: parent) == processes.appPID else {
+                return "the helper was not started by this session's agent"
+            }
             return nil
         case .openCode:
             guard let executable = processes.executable(of: parent), (executable as NSString).lastPathComponent == "opencode" else {

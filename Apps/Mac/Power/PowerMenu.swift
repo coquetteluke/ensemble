@@ -161,6 +161,8 @@ struct PowerMenuButton: View {
             .help(level == .off ? "Keep Mac awake" : "Keep Mac awake: \(level.label)")
             .accessibilityLabel("Keep Mac awake")
             .accessibilityValue(level.label)
+            // Escape closes the popover and goes no further, as in the app's own menus.
+            .background(EscapeKeyMonitor(isActive: showMenu, onEscape: { showMenu = false }))
             .popover(isPresented: $showMenu, arrowEdge: .bottom) {
                 PowerMenu(holder: holder)
                     .environment(power)

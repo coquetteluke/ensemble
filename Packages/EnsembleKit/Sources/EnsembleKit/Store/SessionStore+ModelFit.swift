@@ -16,7 +16,11 @@ extension SessionStore {
     /// `leavingOut` is never offered as the alternative (the model a session is on, when it is about to leave it).
     public func fitWarnings(for model: ModelRef?, sending request: ModelFitRequest, leavingOut: ModelRef? = nil) -> [ModelFitWarning] {
         guard let info = self.model(for: model) else { return [] }
-        let offered = leavingOut.map { skipped in models.filter { !ModelFit.same($0.ref, skipped) } } ?? models
+        // Only a model that can run now is offered: the engine keeps listing the models of a runtime that stopped.
+        let offered = models.filter { candidate in
+            if let leavingOut, ModelFit.same(candidate.ref, leavingOut) { return false }
+            return localProblem(for: candidate.ref) == nil
+        }
         return ModelFit.warnings(for: info, sending: request, among: offered, appDefault: appDefaultModel)
     }
 

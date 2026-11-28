@@ -45,17 +45,20 @@ struct PullRequestBarHost: View {
     var body: some View {
         if session.info.parentID == nil, !store.isPreview {
             PullRequestBarContainer(controller: GitHubCenter.shared.controller(for: session, store: store),
-                                    isAgentWorking: session.isWorking)
+                                    isAgentWorking: session.isWorking,
+                                    branch: store.worktrees.currentBranch[session.id])
                 .id(session.id)
         }
     }
 }
 
 /// Keeps the controller refreshing while the bar is on screen and re-reads the folder when the agent's turn
-/// ends. Takes no space while there is nothing to show.
+/// ends or the folder's branch changes. Takes no space while there is nothing to show.
 struct PullRequestBarContainer: View {
     let controller: GitHubPullRequestController
     let isAgentWorking: Bool
+    /// The branch the store last read for the folder (the branch chip under the composer switches it).
+    var branch: String?
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
 
@@ -73,7 +76,17 @@ struct PullRequestBarContainer: View {
         }
         .onChange(of: isAgentWorking) { _, working in
             guard !working, !isSnapshot else { return }
-            Task { await controller.refresh(network: false) }
+            // A refresh still asking GitHub, or a lookup that failed, is asked again in full: a folder-only read would
+            // drop its answer and offer Create pull request for a branch that may have one.
+            var network = controller.isRefreshing
+            if case .failed = controller.state { network = true }
+            Task { [network] in await controller.refresh(network: network) }
+        }
+        // Another branch is another pull request: looked up at once rather than at the next timed refresh. The first
+        // read of the branch is the bar's own first refresh.
+        .onChange(of: branch) { old, _ in
+            guard old != nil, !isSnapshot else { return }
+            Task { await controller.refresh() }
         }
     }
 }

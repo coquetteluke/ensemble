@@ -49,10 +49,20 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
         // The event stream sends heartbeats; a long silence means the connection is gone.
         streamConfiguration.timeoutIntervalForRequest = 120
         streamConfiguration.timeoutIntervalForResource = 60 * 60 * 24 * 365
+        // Each `events()` call holds one connection for as long as it listens (the store, rooms, the iPhone, every
+        // helper turn). At the default of 6 per host a seventh stream waits unconnected and misses its events.
+        streamConfiguration.httpMaximumConnectionsPerHost = 64
         self.streamSession = URLSession(configuration: streamConfiguration)
         let patientConfiguration = configuration.copy() as! URLSessionConfiguration
         patientConfiguration.timeoutIntervalForRequest = 600
         self.patientSession = URLSession(configuration: patientConfiguration)
+    }
+
+    deinit {
+        // A client that was replaced (a new password, a service found too old) lets its connections go.
+        session.finishTasksAndInvalidate()
+        streamSession.finishTasksAndInvalidate()
+        patientSession.finishTasksAndInvalidate()
     }
 
     public convenience init(serviceFile: ServiceFile, defaultDirectory: String? = nil) {
@@ -85,8 +95,10 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
 
     // MARK: Sessions
 
+    /// Every session, subagents and archived ones included. The list is read to its end: the store drops a known
+    /// session that is missing from it, and the engine lists the newest first, so a cut would lose the oldest.
     public func listSessions() async throws -> [EngineSession] {
-        try await sessions(query: [])
+        try await sessions(query: [], limit: 100_000)
     }
 
     /// Sessions filtered the way `GET /api/session` allows (`directory`, `parentID`, `archived`, `search`).
@@ -184,7 +196,18 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
     public func transcript(_ sessionID: String) async throws -> [TranscriptItem] {
         async let boundary = try? stagedRevertMessageID(sessionID)
         let all = try await messages(sessionID)
-        return TranscriptMapper.items(from: Self.hidingStagedRevert(all, boundary: await boundary ?? nil))
+        return TranscriptMapper.items(from: Self.hidingStagedRevert(all, boundary: await boundary ?? nil), modelNames: cachedModelNames())
+    }
+
+    /// Display names of the models this client has already listed, by `provider/id`. Read from the cache only.
+    func cachedModelNames() -> [String: String] {
+        state.withLock { state in
+            var names: [String: String] = [:]
+            for entry in state.modelCache.values {
+                for model in entry.models { names["\(model.providerID)/\(model.id)"] = model.name }
+            }
+            return names
+        }
     }
 
     /// Raw engine messages, oldest first (the endpoint defaults to newest first, so `order=asc` is set).
@@ -293,23 +316,37 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
         let info = try await sessionInfo.data
         let messages = try await contextMessages.data.compactMap(\.value)
         var limit: Wire.ModelLimit?
-        let lastModel = messages.last(where: { $0.type == "assistant" })?.model ?? info.model
-        if let model = lastModel {
+        // The session's model is the one the next turn runs on (a switch changes it, not the earlier replies).
+        let nextModel = info.model ?? messages.last(where: { $0.type == "assistant" })?.model
+        if let model = nextModel {
             let models = (try? await wireModels(directory: info.location?.directory)) ?? []
             limit = models.first { $0.providerID == model.providerID && $0.id == model.id }?.limit
         }
-        return ContextEstimator.breakdown(messages: messages, contextLimit: limit?.context, outputLimit: limit?.output)
+        return ContextEstimator.breakdown(messages: messages, contextLimit: limit?.context, outputLimit: limit?.output,
+                                          inputLimit: limit?.input)
     }
 
     /// Files changed over the whole session (from its first prompt to its newest one).
     public func changedFiles(_ sessionID: String) async throws -> [FileChange] {
+        async let staged = try? stagedRevertMessageID(sessionID)
         async let first: Wire.Page<Wire.Message> = get("/api/session/\(sessionID)/message", query: [
             URLQueryItem(name: "type", value: "user"), URLQueryItem(name: "order", value: "asc"), URLQueryItem(name: "limit", value: "1"),
         ])
         async let last: Wire.Page<Wire.Message> = get("/api/session/\(sessionID)/message", query: [
             URLQueryItem(name: "type", value: "user"), URLQueryItem(name: "order", value: "desc"), URLQueryItem(name: "limit", value: "1"),
         ])
-        guard let from = try await first.data.first?.id, let to = try await last.data.first?.id else { return [] }
+        let from: String
+        let to: String
+        if (await staged ?? nil) != nil {
+            // A staged revert (a rewind Redo can still undo) took back its prompt's turn and every later one, but the
+            // message list still has them: the range ends at the last prompt the transcript shows.
+            let visible = try await visibleUserMessageIDs(sessionID)
+            guard let oldest = visible.first, let newest = visible.last else { return [] }
+            (from, to) = (oldest, newest)
+        } else {
+            guard let oldest = try await first.data.first?.id, let newest = try await last.data.first?.id else { return [] }
+            (from, to) = (oldest, newest)
+        }
         let response: Wire.DataEnvelope<[Wire.FileDiff]> = try await get("/api/session/\(sessionID)/diff", query: [
             URLQueryItem(name: "from", value: from), URLQueryItem(name: "to", value: to), URLQueryItem(name: "context", value: "3"),
         ])
@@ -544,6 +581,10 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
         value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? value
     }
 
+    /// What an already encoded path may hold. Anything else goes through the encoding `URLComponents.path` does,
+    /// since setting an invalid encoded path stops the app.
+    private static let encodedPathAllowed = CharacterSet.urlPathAllowed.union(CharacterSet(charactersIn: "%"))
+
     private static let queryAllowed: CharacterSet = {
         var set = CharacterSet.alphanumerics
         set.insert(charactersIn: "-._~")
@@ -554,7 +595,13 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw OpenCodeError.invalidArgument("Bad engine URL")
         }
-        components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path) + path
+        if path.unicodeScalars.allSatisfy(Self.encodedPathAllowed.contains), path.removingPercentEncoding != nil {
+            // Segments arrive encoded already (`pathComponent`), so they are not encoded a second time.
+            let base = components.percentEncodedPath
+            components.percentEncodedPath = (base.hasSuffix("/") ? String(base.dropLast()) : base) + path
+        } else {
+            components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path) + path
+        }
         if !query.isEmpty {
             components.percentEncodedQuery = query.map { item in
                 let name = item.name.addingPercentEncoding(withAllowedCharacters: Self.queryAllowed) ?? item.name

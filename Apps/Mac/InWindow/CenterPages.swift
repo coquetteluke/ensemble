@@ -33,6 +33,8 @@ final class CenterPages {
     var promotingSessionID: String?
     /// The room is being made: the screen stays until it is done.
     var promoting = false
+    /// The New room screen is making its room: it stays until that is done.
+    var creatingRoom = false
 
     init(promotingSessionID: String? = nil) {
         self.promotingSessionID = promotingSessionID
@@ -43,7 +45,7 @@ final class CenterPages {
     func closeIdle(rooms: RoomsController?) {
         let imports = ClaudeImportCenter.shared
         if let model = imports.model, model.phase != .importing { imports.model = nil }
-        if rooms?.showNewRoom == true { rooms?.showNewRoom = false }
+        if rooms?.showNewRoom == true, !creatingRoom { rooms?.showNewRoom = false }
         if !promoting { promotingSessionID = nil }
     }
 }
@@ -70,7 +72,8 @@ struct CenterPageView: View {
             }
         case .newRoom:
             if let rooms {
-                InWindowPage(title: page.title, leadingInset: leadingInset, onClose: { rooms.showNewRoom = false }) {
+                InWindowPage(title: page.title, leadingInset: leadingInset, canClose: !(pages?.creatingRoom ?? false),
+                             onClose: { rooms.showNewRoom = false }) {
                     NewRoomSheet(controller: rooms, recentFolders: store.projects.map(\.directory), onCreated: { id in
                         window.openRoom(id, rooms: rooms)
                     }, onClose: { rooms.showNewRoom = false }, showsTitle: false)

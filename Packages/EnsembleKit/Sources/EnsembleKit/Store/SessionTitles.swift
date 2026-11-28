@@ -140,16 +140,12 @@ extension SessionStore {
         }
         // The user, or the agent itself, may have renamed the session while the model wrote: then theirs stays.
         guard SessionTitles.isStillFirstLine(title: session.info.title, firstMessage: firstMessage) else { return }
-        let errorBefore = lastError
-        lastError = nil
-        await rename(sessionID, to: title)
-        if lastError != nil {
-            // A title is a nicety: a failed rename is not shown as an error.
+        // A title is a nicety: a failed rename is not shown as an error.
+        if await renameReportingFailure(sessionID, to: title) != nil {
             keepFirstLine(.failed("The title could not be saved."))
         } else {
             taskRouting.note(RoutedJobTrace(task: .sessionTitles, model: model, modelName: modelName(model)), subject: sessionID)
         }
-        lastError = errorBefore
     }
 
     /// Which model wrote a session's title, when a routed model was asked.

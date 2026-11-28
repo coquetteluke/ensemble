@@ -4,8 +4,8 @@ import Foundation
 // When a message with pictures goes to a session whose model lists what it reads and pictures are not in the list, the
 // routed model describes the pictures in a hidden read-only helper turn. The description is added to the message the
 // session's model gets and the pictures themselves are left out of it; the transcript still shows what the user typed
-// and attached. If the routed model fails, the message goes out as it is, pictures included, as it would have without
-// the route.
+// and attached, and a transcript loaded again shows what was typed (`strip`), without the pictures the engine never got.
+// If the routed model fails, the message goes out as it is, pictures included, as it would have without the route.
 
 /// The rules and texts for described pictures, kept apart from the store so they can be tested.
 public enum DescribePictures {
@@ -37,9 +37,40 @@ public enum DescribePictures {
     public static func addition(description: String, pictures: [URL], describedBy modelName: String) -> String {
         let count = pictures.count == 1 ? "a picture" : "\(pictures.count) pictures"
         let text = description.count > limit ? String(description.prefix(limit)) + "\n[description cut short]" : description
-        return "\n\n[The user attached \(count) (\(pictures.map(\.lastPathComponent).joined(separator: ", "))). You cannot read "
-            + "pictures, so \(modelName) described them. The description follows; it is not the user's own words.]\n"
+        return "\n\n" + additionStart + "\(count) (\(pictures.map(\.lastPathComponent).joined(separator: ", "))). You cannot read "
+            + "pictures, so \(modelName)" + additionHeaderEnd
             + BrowserAgentMessage.fenced(text, language: "text")
+    }
+
+    static let additionStart = "[The user attached "
+    static let additionHeaderEnd = " described them. The description follows; it is not the user's own words.]\n"
+
+    /// What the user typed, from a stored message that ends with an `addition`: the engine keeps the whole text it was
+    /// sent. Text that does not end with a whole addition is returned as it is.
+    public static func strip(from text: String) -> String {
+        // The addition ends the message with its closing fence.
+        let fenceLength = text.reversed().prefix { $0 == "`" }.count
+        guard fenceLength >= 3 else { return text }
+        let fence = String(repeating: "`", count: fenceLength)
+        guard text.hasSuffix("\n" + fence) else { return text }
+        let body = text.dropLast(fence.count + 1)
+        // The last opening fence of that length is the addition's: the description never holds a run of backticks as
+        // long as its fence, and the header line comes right before it.
+        guard let opening = body.range(of: additionHeaderEnd + fence + "text\n", options: .backwards),
+              let start = body[..<opening.lowerBound].range(of: additionStart, options: .backwards) else { return text }
+        let typed = body[..<start.lowerBound]
+        if typed.isEmpty { return "" }
+        guard typed.hasSuffix("\n\n") else { return text }
+        return String(typed.dropLast(2))
+    }
+
+    /// `strip(from:)` on every message of the user in a loaded transcript.
+    static func strip(_ items: [TranscriptItem]) -> [TranscriptItem] {
+        items.map { item in
+            guard case .user(let id, let text, let date) = item else { return item }
+            let typed = strip(from: text)
+            return typed == text ? item : .user(id: id, text: typed, date: date)
+        }
     }
 }
 
@@ -56,6 +87,8 @@ extension SessionStore {
         let name = modelName(vision)
         let outcome = await runHiddenHelper(model: vision, directory: session.directory, prompt: DescribePictures.prompt(for: pictures),
                                             files: pictures, timeout: .seconds(120))
+        // Stopped (`stop`): the message is not sent, so nothing is said about how the pictures went.
+        if Task.isCancelled { return nil }
         guard case .answered(let description) = outcome else {
             var reason = "It did not answer."
             if case .failed(let message) = outcome, !message.isEmpty { reason = message }

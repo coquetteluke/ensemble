@@ -144,6 +144,10 @@ public final class PrivateOpenCodeServer {
     @discardableResult
     public func checkNow() async -> Bool {
         #if os(macOS)
+        // A Homebrew upgrade deletes the old version's folder, which is where the path from launch points.
+        if let current = executable, !FileManager.default.isExecutableFile(atPath: current.path) {
+            executable = EngineManager.locate(in: EngineManager.defaultSearchPaths()) ?? current
+        }
         guard let executable else {
             status = .failed("OpenCode is not installed")
             return false

@@ -84,7 +84,8 @@ extension SessionStore {
     public func sendNowBehavior(for sessionID: String) -> SendNowBehavior {
         let primaryID = primarySessionID(for: sessionID)
         guard let session = byID[primaryID], session.isWorking else { return .send }
-        if pendingNextModel[primaryID] != nil { return .stopAndSend }
+        // The message before it waits for its pictures to be described: nothing runs to steer into.
+        if pendingNextModel[primaryID] != nil || describingPictures[primaryID] != nil { return .stopAndSend }
         return steeringControl?.canSteer(primaryID) == true ? .steer : .stopAndSend
     }
 
@@ -165,12 +166,17 @@ extension SessionStore {
         case .stopAndSend:
             queueRuntime[primaryID, default: QueueRuntime()].sending = true
             defer { queueRuntime[primaryID]?.sending = false }
-            do {
-                try await engine.interrupt(backingSessionID(for: primaryID))
-            } catch {
-                queues[primaryID, default: []].insert(message, at: 0)
-                lastError = "Could not stop the agent: \(error.localizedDescription)"
-                return
+            if let describing = describingPictures[primaryID] {
+                // The message before it has not reached the engine yet: it is not sent (`deliver`).
+                describing.cancel()
+            } else {
+                do {
+                    try await engine.interrupt(backingSessionID(for: primaryID))
+                } catch {
+                    queues[primaryID, default: []].insert(message, at: 0)
+                    lastError = "Could not stop the agent: \(error.localizedDescription)"
+                    return
+                }
             }
             await waitUntilIdle(primaryID, timeout: .seconds(10))
             // Let the stopped turn's last events land first, so they cannot mark the new turn idle.

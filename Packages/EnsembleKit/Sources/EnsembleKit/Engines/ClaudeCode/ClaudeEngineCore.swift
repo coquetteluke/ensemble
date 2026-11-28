@@ -220,6 +220,7 @@ actor ClaudeEngineCore {
     func deleteSession(_ id: String) throws {
         _ = try rootRecord(id, action: "be deleted on its own")
         stopProcess(id)
+        clearRewindUndo(id)
         store.remove(id)
         rules[id] = nil
         for (childID, child) in children where ClaudeSessionIDs.root(of: childID) == id {
@@ -232,6 +233,11 @@ actor ClaudeEngineCore {
 
     func rename(_ id: String, title: String) throws {
         if ClaudeSessionIDs.isChild(id) {
+            // Kept on the parent's record (`children(of:)` applies it), since subagents are rebuilt after a restart.
+            var record = try record(ClaudeSessionIDs.root(of: id))
+            record.childTitles[id] = title.isEmpty ? nil : title
+            store[record.id] = record
+            save()
             guard var child = children[id] else { return }
             child.title = title
             children[id] = child
@@ -248,6 +254,10 @@ actor ClaudeEngineCore {
 
     func setArchived(_ id: String, archived: Bool) throws {
         if ClaudeSessionIDs.isChild(id) {
+            var record = try record(ClaudeSessionIDs.root(of: id))
+            if archived { record.archivedChildren.insert(id) } else { record.archivedChildren.remove(id) }
+            store[record.id] = record
+            save()
             guard var child = children[id] else { return }
             child.archived = archived
             children[id] = child
@@ -409,6 +419,11 @@ actor ClaudeEngineCore {
             } else {
                 result[childID] = child
             }
+        }
+        // What the user renamed or archived, saved on the parent's record.
+        if let record = store[root] {
+            for (childID, title) in record.childTitles where result[childID] != nil { result[childID]?.title = title }
+            for childID in record.archivedChildren where result[childID] != nil { result[childID]?.archived = true }
         }
         return result.values.filter { $0.parentID == id }.sorted { $0.created < $1.created }
     }
@@ -630,6 +645,8 @@ actor ClaudeEngineCore {
 
     func shutdown() {
         for id in Array(live.keys) { stopProcess(id) }
+        // Redo does not outlast the app, so its private copies of project files go too.
+        for id in Array(rewindUndo.keys) { clearRewindUndo(id) }
     }
 
     private func failWaiters(root: String, message: String) {
@@ -1282,8 +1299,14 @@ actor ClaudeEngineCore {
             }
             if !check.files.isEmpty {
                 let directory = try record(id).directory
-                undo.files = try ClaudeRewindUndo.FileCopy.save(check.files.map { ClaudeRewindUndo.absolute($0, directory: directory) })
-                _ = try await control(id, ["subtype": "rewind_files", "user_message_id": .string(prompt)], timeout: .seconds(60))
+                let copy = try ClaudeRewindUndo.FileCopy.save(check.files.map { ClaudeRewindUndo.absolute($0, directory: directory) })
+                undo.files = copy
+                do {
+                    _ = try await control(id, ["subtype": "rewind_files", "user_message_id": .string(prompt)], timeout: .seconds(60))
+                } catch {
+                    copy.discard()
+                    throw error
+                }
                 restored = check.files
                 emit(.filesChanged(paths: restored))
             }
@@ -1323,9 +1346,15 @@ actor ClaudeEngineCore {
             throw ClaudeCodeError.invalidArgument("Stop the agent before undoing the rewind.")
         }
         rewindUndo[id] = nil
-        defer { undo.files?.discard() }
         if let files = undo.files {
-            try files.restore()
+            do {
+                try files.restore()
+            } catch {
+                // The copies are the only record of what the rewind put back: keep them, so Redo can be tried again.
+                rewindUndo[id] = undo
+                throw error
+            }
+            files.discard()
             emit(.filesChanged(paths: files.entries.map(\.path)))
         }
         if let before = undo.record {

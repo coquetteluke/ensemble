@@ -56,6 +56,9 @@ struct BrowserPane: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(theme.panel)
+        // Picking leaves the keyboard where it was (often the message box, where Escape stops a working agent), so
+        // the pick bar's "Esc cancels" needs its own monitor.
+        .background(EscapeKeyMonitor(isActive: page.picking, onEscape: { page.cancelPicking() }))
         .onAppear { if !isSnapshot { page.reloadLaunchConfig() } }
     }
 
@@ -104,8 +107,9 @@ struct BrowserPane: View {
         }
     }
 
+    /// Any of this browser's servers runs, including one whose entry left the file since it started.
     private var anyServerActive: Bool {
-        page.launch.entries.contains { page.status($0, servers: servers).isActive }
+        servers.activeOwners.contains(page.owner)
     }
 
     private var consoleButton: some View {

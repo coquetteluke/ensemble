@@ -40,8 +40,12 @@ final class RemoteAppModel {
     }
     /// Hub or Rooms: what the sidebar lists on the inner screen, and the tab a chat was opened from.
     private(set) var listTab: RemoteTab = .hub
-    var hubPath: [ChatRoute] = []
-    var roomsPath: [ChatRoute] = []
+    var hubPath: [ChatRoute] = [] {
+        didSet { if hubPath.count < oldValue.count { closeChatLeftBehind() } }
+    }
+    var roomsPath: [ChatRoute] = [] {
+        didSet { if roomsPath.count < oldValue.count { closeChatLeftBehind() } }
+    }
     /// Unsent composer text per chat.
     var drafts: [String: String] = [:]
     /// Unsent photos and files per chat, kept across Duo fold/unfold and rotation.
@@ -54,6 +58,16 @@ final class RemoteAppModel {
     /// The chat shown for the current list (Hub or Rooms).
     var selectedChat: ChatRoute? {
         listTab == .rooms ? roomsPath.last : hubPath.last
+    }
+
+    /// Going back from a chat: once neither stack holds the open chat, the Mac stops streaming it, so its tokens stop
+    /// crossing the relay. A fold or unfold keeps the stacks, and a replaced session keeps their length, so neither
+    /// closes anything.
+    private func closeChatLeftBehind() {
+        guard let client, let open = client.openSessionID,
+              !hubPath.contains(where: { $0.sessionID == open }),
+              !roomsPath.contains(where: { $0.sessionID == open }) else { return }
+        client.closeOpenSession()
     }
 
     /// Opens a chat from the Hub or Rooms list.
@@ -106,17 +120,28 @@ final class RemoteAppModel {
         }
     }
 
-    /// Reads a pairing code (scanned or pasted), saves it and connects.
+    /// Reads a pairing code (scanned or pasted), saves it and connects. A new code for the same Mac keeps the client
+    /// and the open chats; another Mac, or leaving the demo, starts afresh so nothing of the last one stays on screen.
     func pair(with code: String) throws {
         let pairing = try RemotePairing(code: code)
+        let previous = store.load()
         try store.save(pairing)
         isDemo = false
-        if let client, !client.isInProcess {
+        if let client, !client.isInProcess, let previous, Self.isSameMac(previous, pairing) {
             client.updatePairing(pairing)
             client.reconnectNow()
         } else {
+            if client != nil { resetNavigation() }
             connect(pairing)
         }
+    }
+
+    /// Two pairing codes from one Mac: the same token (the Mac keeps it until pairing is reset) or the same relay
+    /// mailbox.
+    private static func isSameMac(_ a: RemotePairing, _ b: RemotePairing) -> Bool {
+        if a.token == b.token { return true }
+        guard let mailbox = a.relay?.mailbox else { return false }
+        return mailbox == b.relay?.mailbox
     }
 
     /// Forgets the Mac.
@@ -129,10 +154,23 @@ final class RemoteAppModel {
         try? store.delete()
     }
 
+    /// Leaves the demo: back to the saved Mac when there is one (Try Demo in Settings keeps the pairing), else to
+    /// pairing.
+    func leaveDemo() {
+        guard let saved = store.load() else {
+            unpair()
+            return
+        }
+        resetNavigation()
+        isDemo = false
+        connect(saved)
+    }
+
     private func resetNavigation() {
         hubPath = []
         roomsPath = []
         drafts = [:]
+        pendingAttachments = [:]
         addressees = [:]
         scrollAnchors = [:]
         tab = .hub
@@ -220,6 +258,9 @@ final class RemoteAppModel {
         }
         if let draft = drafts.removeValue(forKey: oldSessionID), drafts[newSession.id] == nil {
             drafts[newSession.id] = draft
+        }
+        if let staged = pendingAttachments.removeValue(forKey: oldSessionID), pendingAttachments[newSession.id] == nil {
+            pendingAttachments[newSession.id] = staged
         }
         if let addressee = addressees.removeValue(forKey: oldSessionID), addressees[newSession.id] == nil {
             addressees[newSession.id] = addressee

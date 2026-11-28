@@ -40,8 +40,9 @@ extension AgentToolsCoordinator {
     }
 
     /// "Try again" on a failed card, and "Make it now" on a card that had no model once one is chosen: the same
-    /// request runs once more, without a new tool call. The user pressed the button, so nobody is asked again; Plan
-    /// and the limits still apply. The agent is not told: the picture shows in the conversation.
+    /// request runs once more, without a new tool call; "Try again" keeps the card's model. The user pressed the
+    /// button, so nobody is asked again; Plan and the limits still apply. The agent is not told: the picture shows in
+    /// the conversation.
     public func retryImage(_ cardID: String) async {
         guard let card = images.image(cardID), card.status != .generating, card.status != .waitingForApproval,
               card.status != .saved else { return }
@@ -64,6 +65,9 @@ extension AgentToolsCoordinator {
             }
             return
         case .route(let route):
+            // "Try again" goes to the model the card names, which the user saw (and approved); only a card that had no
+            // model, or whose model cannot make pictures, takes the one chosen in Settings now.
+            if card.canRetry, card.model != nil, !card.needsAnotherModel { break }
             images.update(cardID) {
                 $0.model = route.model
                 $0.modelName = route.name

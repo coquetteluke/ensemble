@@ -15,7 +15,8 @@ struct WorktreesSettingsSection: View {
 
     var body: some View {
         Section {
-            if !store.worktrees.listLoaded {
+            // Until the sessions are loaded, every copy's session would look deleted.
+            if !store.worktrees.listLoaded || !store.isLoaded {
                 HStack(spacing: theme.z(8)) {
                     Spinner(size: 10)
                     Text("Reading copies")
@@ -45,7 +46,8 @@ struct WorktreesSettingsSection: View {
                 Spacer(minLength: 0)
                 Button("Remove unused\u{2026}") { unusedQuestion = makeUnusedQuestion(unused) }
                     .disabled(unused.isEmpty)
-                    .help(unused.isEmpty ? "No copy is unused: each belongs to a session you still have or a room still running"
+                    .help(!store.isLoaded ? "Waiting for the session list"
+                          : unused.isEmpty ? "No copy is unused: each belongs to a session you still have or a room still running"
                           : "Removes copies whose session is gone or archived, and copies of finished rooms. Copies with uncommitted changes stay")
                     .questionPopover($unusedQuestion, width: 300)
             }
@@ -95,8 +97,10 @@ struct WorktreesSettingsSection: View {
         list.count == 1 ? "Remove 1 unused copy?" : "Remove \(list.count) unused copies?"
     }
 
+    /// Empty until the sessions are loaded: before that, `isUnused` takes every session copy for one whose session is gone.
     private var unused: [SessionWorktreeStatus] {
-        store.worktrees.statuses.filter { store.isUnused($0.record) && store.removeWorktreeUnavailableReason($0.record) == nil }
+        guard store.isLoaded else { return [] }
+        return store.worktrees.statuses.filter { store.isUnused($0.record) && store.removeWorktreeUnavailableReason($0.record) == nil }
     }
 
     static func removeTitle(_ status: SessionWorktreeStatus) -> String {
@@ -104,8 +108,8 @@ struct WorktreesSettingsSection: View {
     }
 
     static func removeMessage(_ status: SessionWorktreeStatus) -> String {
-        let branch = status.branch ?? status.record.branch
-        let keep = "The branch \(branch) is deleted too, unless it has commits that are not merged."
+        // The copy's own branch, which removal deletes, not the one checked out in it now (that one stays).
+        let keep = "The branch \(status.record.branch) is deleted too, unless it has commits that are not merged."
         guard !status.changedFiles.isEmpty else { return keep }
         let count = status.changedFiles.count == 1 ? "1 file" : "\(status.changedFiles.count) files"
         let names = status.changedFiles.prefix(6).joined(separator: ", ")

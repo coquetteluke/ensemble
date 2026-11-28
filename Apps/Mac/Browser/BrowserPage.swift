@@ -151,7 +151,7 @@ final class BrowserPage {
         guard let newURL, newURL.absoluteString != "about:blank" else { return }
         let newOrigin = BrowserAgentOrigin.origin(of: newURL)
         if let previous = lastPageOrigin, let newOrigin, previous != newOrigin {
-            clearConsole()
+            clearPageLines()
         }
         if let newOrigin { lastPageOrigin = newOrigin }
         url = newURL
@@ -179,7 +179,7 @@ final class BrowserPage {
         }
         let newOrigin = BrowserAgentOrigin.origin(of: target)
         if let previous = lastPageOrigin, let newOrigin, previous != newOrigin {
-            clearConsole()
+            clearPageLines()
         }
         if let newOrigin { lastPageOrigin = newOrigin }
         addressError = nil
@@ -229,6 +229,13 @@ final class BrowserPage {
     func clearConsole() {
         console.removeAll()
         consoleOrigins.removeAll()
+    }
+
+    /// On a move to another origin: drops the last page's own lines, and keeps dev server output and Ensemble's notes
+    /// (a server's start up and its "answers at" line come just before the move to its page).
+    private func clearPageLines() {
+        for line in console where line.source == .page { consoleOrigins[line.id] = nil }
+        console.removeAll { $0.source == .page }
     }
 
     /// Console lines paired with the page origin that produced them.
@@ -376,9 +383,22 @@ final class BrowserPage {
     }
 
     func stop(_ entry: LaunchEntry, servers: DevServers) {
-        let key = DevServers.Key(owner: owner, folder: folder, name: entry.name)
+        stop(DevServers.Key(owner: owner, folder: folder, name: entry.name), servers: servers)
+    }
+
+    func stop(_ key: DevServers.Key, servers: DevServers) {
         Task { await servers.stop(key) }
-        note("Stopped \(entry.name).")
+        note("Stopped \(key.name).")
+    }
+
+    /// This browser's servers that still run but match no entry in the file now (renamed or removed since they
+    /// started, or started in the session's earlier folder), so they can still be seen and stopped.
+    func orphanedServers(_ servers: DevServers) -> [DevServers.Key] {
+        let names = Set(launch.entries.map(\.name))
+        return servers.statuses
+            .filter { $0.key.owner == owner && $0.value.isActive && ($0.key.folder != folder || !names.contains($0.key.name)) }
+            .map(\.key)
+            .sorted { $0.name < $1.name }
     }
 
     // MARK: From the delegate

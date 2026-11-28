@@ -806,11 +806,12 @@ struct ACPTranscriptState: Sendable {
         }
     }
 
-    /// Ends the turn: closes streaming rows and fails tool calls the agent left open.
-    mutating func endTurn() -> [EngineEvent] {
+    /// Ends the turn: closes streaming rows and fails tool calls the agent left open. agy's `schedule` stays open on
+    /// purpose once its timer is set (the timer fires after the turn), so a turn that ended `normally` shows it done.
+    mutating func endTurn(normally: Bool = false) -> [EngineEvent] {
         var events = closeAll()
         for (id, var state) in tools where state.isOpen {
-            state.status = "failed"
+            state.status = normally && state.name == "schedule" ? "completed" : "failed"
             tools[id] = state
             let info = state.info(directory: directory)
             upsert(info)
@@ -819,9 +820,9 @@ struct ACPTranscriptState: Sendable {
         return events
     }
 
-    /// Ends a replay (`session/load`): like a turn end, without events.
+    /// Ends a replay (`session/load`): like a turn end, without events. A replayed timer was set in a turn that ended.
     mutating func finishReplay() {
-        _ = endTurn()
+        _ = endTurn(normally: true)
     }
 
     mutating func appendError(_ message: String) {

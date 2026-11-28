@@ -202,8 +202,8 @@ struct SplitPaneView: View {
             }
             .opacity(focused || !showsFocus ? 1 : 0.72)
             if isLast && !window.showContextPanel {
-                // The window's toolbar buttons sit here when no pane is open on the right.
-                Color.clear.frame(width: MainView.toolbarButtonsWidth - theme.z(10), height: 1)
+                // The window's toolbar buttons sit here when no pane is open on the right. They grow with the zoom.
+                Color.clear.frame(width: theme.z(MainView.toolbarButtonsWidth - 10), height: 1)
             }
         }
         .padding(.leading, theme.z(16))

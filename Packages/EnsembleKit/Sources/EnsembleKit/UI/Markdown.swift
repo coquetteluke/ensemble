@@ -27,6 +27,13 @@ public struct MarkdownListItem: Hashable, Sendable {
 /// (an unclosed fence runs to the end, which suits streaming text), quotes, rules and pipe tables.
 /// Inline syntax (bold, italic, code, links) is handled by `AttributedString(markdown:)`.
 public enum MarkdownParser {
+    /// A line that ends a fenced block opened with `length` of `mark`: only that character, at least as many times. So
+    /// a ```` fence can show Markdown holding ``` blocks, and a "```swift" line never ends a block.
+    static func closesFence(_ line: String, mark: Character, length: Int) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.count >= length && trimmed.allSatisfy { $0 == mark }
+    }
+
     public static func parse(_ source: String) -> [MarkdownBlock] {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
@@ -47,11 +54,12 @@ public enum MarkdownParser {
             // Fenced code
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 flushParagraph()
-                let fence = String(trimmed.prefix(3))
-                let language = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                let mark: Character = trimmed.hasPrefix("`") ? "`" : "~"
+                let run = trimmed.prefix { $0 == mark }.count
+                let language = trimmed.dropFirst(run).trimmingCharacters(in: .whitespaces)
                 var code: [String] = []
                 i += 1
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) {
+                while i < lines.count, !closesFence(lines[i], mark: mark, length: run) {
                     code.append(lines[i])
                     i += 1
                 }

@@ -14,6 +14,8 @@ struct RoomsSidebarSection: View {
     var onNewRoom: () -> Void = {}
     var collapsed = false
     var onToggle: () -> Void = {}
+    /// After Delete room: the window drops the room's tab, so Next Tab does not land on it.
+    var onDeleted: (UUID) -> Void = { _ in }
 
     @Environment(\.theme) private var theme
     @State private var newHovering = false
@@ -45,7 +47,7 @@ struct RoomsSidebarSection: View {
                                    needsYou: controller.needsYouCount(room.id)) {
                         onSelect(room.id)
                     }
-                    .modifier(RoomRowMenu(room: room, controller: controller))
+                    .modifier(RoomRowMenu(room: room, controller: controller, onDeleted: onDeleted))
                 }
                 if controller.rooms.isEmpty && search.isEmpty {
                     Button(action: onNewRoom) {
@@ -86,6 +88,7 @@ struct RoomsSidebarSection: View {
 struct RoomRowMenu: ViewModifier {
     let room: RoomState
     let controller: RoomsController
+    var onDeleted: (UUID) -> Void = { _ in }
     @Environment(PowerController.self) private var power: PowerController?
     /// The rows have given way to "Delete this room?".
     @State private var confirmingDelete = false
@@ -132,6 +135,7 @@ struct RoomRowMenu: ViewModifier {
     private func delete(_ dismiss: MenuDismiss) {
         dismiss()
         controller.delete(room.id)
+        onDeleted(room.id)
     }
 
     /// The rows: the folder, the switches (the lid one only on a Mac with a lid), and Delete room.

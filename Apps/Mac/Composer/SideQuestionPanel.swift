@@ -85,6 +85,11 @@ struct SideQuestionPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(theme.danger)
+        } else if answer.isEmpty, question.phase == .answered, !streaming {
+            // The copy's turn ended with no reply text (an answer only in reasoning, a stopped turn).
+            Text("No answer was given")
+                .font(theme.font(size: 12.5))
+                .foregroundStyle(theme.textTertiary)
         } else if answer.isEmpty {
             HStack(spacing: theme.z(8)) {
                 Spinner(size: 11)

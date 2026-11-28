@@ -13,13 +13,19 @@ struct FileViewerContent: Sendable {
 
     var kind: Kind
     var lines: [AttributedString] = []
-    /// Lines in the file, including ones past the display limit.
+    /// Lines in the file, including ones past the display limit (of the part read: see `cutAtSize`).
     var totalLines = 0
+    /// The file is larger than `maxBytes`: only its start was read, up to its last whole line.
+    var cutAtSize = false
 
     static let maxBytes = 4 * 1024 * 1024
     static let maxLines = 20_000
+    /// The highlighter leaves text over 40,000 characters plain, so a file is coloured in pieces below that.
+    static let highlightPiece = 30_000
+    /// How much of a file is coloured (about 3,000 lines of code, under half a second of work); the rest is plain.
+    static let maxColored = 128 * 1024
 
-    var isTruncated: Bool { totalLines > lines.count }
+    var isTruncated: Bool { cutAtSize || totalLines > lines.count }
 
     /// Reads and colours a file off the main thread.
     static func load(_ path: String, theme: Theme) async -> FileViewerContent {
@@ -31,22 +37,111 @@ struct FileViewerContent: Sendable {
             return FileViewerContent(kind: .unreadable("This file could not be opened."))
         }
         defer { try? handle.close() }
-        let data = (try? handle.read(upToCount: maxBytes)) ?? Data()
-        if data.prefix(8192).contains(0) { return FileViewerContent(kind: .binary) }
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-            return FileViewerContent(kind: .binary)
-        }
+        // One byte past the limit says whether the file goes on.
+        var data = (try? handle.read(upToCount: maxBytes + 1)) ?? Data()
+        let cut = data.count > maxBytes
+        if cut { data = data.prefix(maxBytes) }
+        guard let decoded = decode(data, cut: cut) else { return FileViewerContent(kind: .binary) }
+        let text = plainLineBreaks(decoded)
         let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false)
         let shown = rawLines.prefix(maxLines).joined(separator: "\n")
         let language = (path as NSString).pathExtension.lowercased()
-        let highlighted = SyntaxHighlighter.highlight(shown, language: language.isEmpty ? nil : language, theme: theme)
-        return FileViewerContent(kind: .text, lines: split(highlighted), totalLines: rawLines.count)
+        let highlighted = highlight(shown, language: language.isEmpty ? nil : language, theme: theme)
+        return FileViewerContent(kind: .text, lines: split(highlighted), totalLines: rawLines.count, cutAtSize: cut)
     }
 
     /// Text already in memory (snapshots), coloured the same way.
     static func make(_ text: String, language: String?, theme: Theme) -> FileViewerContent {
+        let text = plainLineBreaks(text)
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        return FileViewerContent(kind: .text, lines: split(SyntaxHighlighter.highlight(text, language: language, theme: theme)), totalLines: lines.count)
+        return FileViewerContent(kind: .text, lines: split(highlight(text, language: language, theme: theme)), totalLines: lines.count)
+    }
+
+    /// The text of a file: UTF-32 or UTF-16 when it starts with a byte order mark, otherwise UTF-8, then Latin-1. Nil
+    /// for a binary file (a NUL byte in the first 8 KB of a file without one). A read cut at `maxBytes` (`cut`) ends
+    /// at its last line break first, so a character split by the cut cannot turn the whole file into Latin-1.
+    static func decode(_ data: Data, cut: Bool) -> String? {
+        let start = [UInt8](data.prefix(4))
+        let wide: (encoding: String.Encoding, unit: Int)?
+        if start.starts(with: [0xFF, 0xFE, 0, 0]) || start.starts(with: [0, 0, 0xFE, 0xFF]) {
+            wide = (.utf32, 4)
+        } else if start.starts(with: [0xFF, 0xFE]) || start.starts(with: [0xFE, 0xFF]) {
+            wide = (.utf16, 2)
+        } else {
+            wide = nil
+        }
+        if let wide {
+            var body = cut ? data.prefix(data.count - data.count % wide.unit) : data
+            // A cut can still split a pair of UTF-16 units: drop a unit at a time.
+            for _ in 0..<3 {
+                if let text = String(data: body, encoding: wide.encoding) { return text }
+                guard cut, body.count > wide.unit * 2 else { return nil }
+                body = body.prefix(body.count - wide.unit)
+            }
+            return nil
+        }
+        if data.prefix(8192).contains(0) { return nil }
+        var body = data
+        if cut, let lastBreak = data.lastIndex(of: 10) { body = data[data.startIndex..<lastBreak] }
+        if let text = String(data: body, encoding: .utf8) { return text }
+        // A cut with no line break before it: drop the part of a character at the end.
+        if cut {
+            for drop in 1...3 where body.count > drop {
+                if let text = String(data: body.prefix(body.count - drop), encoding: .utf8) { return text }
+            }
+        }
+        return String(data: body, encoding: .isoLatin1)
+    }
+
+    /// Windows (CR LF) and old Mac (CR) line ends as plain line breaks. Swift reads CR LF as one character, not equal
+    /// to "\n", so splitting at "\n" would leave such a file on one line, and a comment would colour the rest of it.
+    static func plainLineBreaks(_ text: String) -> String {
+        guard text.utf8.contains(13) else { return text }
+        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// Colours the text in pieces of whole lines, each under the highlighter's limit, so a long file keeps its
+    /// colours: its first `maxColored` bytes, and the rest in plain text (colouring megabytes takes many seconds). A
+    /// block comment that crosses from one piece into the next is coloured as a comment in the first only.
+    static func highlight(_ text: String, language: String?, theme: Theme) -> AttributedString {
+        guard text.utf8.count > highlightPiece else { return SyntaxHighlighter.highlight(text, language: language, theme: theme) }
+        var result = AttributedString()
+        var piece: [Substring] = []
+        var pieceSize = 0
+        var colored = 0
+        var first = true
+        func append(_ part: AttributedString) {
+            if !first {
+                var lineBreak = AttributedString("\n")
+                lineBreak.foregroundColor = theme.textPrimary
+                result.append(lineBreak)
+            }
+            first = false
+            result.append(part)
+        }
+        func flush() {
+            guard !piece.isEmpty else { return }
+            append(SyntaxHighlighter.highlight(piece.joined(separator: "\n"), language: language, theme: theme))
+            colored += pieceSize
+            piece = []
+            pieceSize = 0
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (index, line) in lines.enumerated() {
+            if pieceSize + line.utf8.count > highlightPiece {
+                flush()
+                if colored >= maxColored {
+                    var rest = AttributedString(lines[index...].joined(separator: "\n"))
+                    rest.foregroundColor = theme.textPrimary
+                    append(rest)
+                    return result
+                }
+            }
+            piece.append(line)
+            pieceSize += line.utf8.count + 1
+        }
+        flush()
+        return result
     }
 
     /// The coloured text cut at line breaks, keeping each run's colour.
@@ -65,6 +160,16 @@ struct FileViewerContent: Sendable {
         }
         return lines
     }
+}
+
+/// Counts files opened in the viewer (`SearchCenter.openFile`). A viewer that already shows the file reads it again
+/// (an agent may have changed it since), and a narrow Files pane turns from its tree to the file.
+@Observable @MainActor
+final class FileViewerOpens {
+    static let shared = FileViewerOpens()
+    private(set) var count = 0
+
+    func opened() { count &+= 1 }
 }
 
 /// The file viewer on the right of the window: line numbers, syntax colours, scrolled to the line an agent
@@ -107,10 +212,24 @@ struct FileViewerPane: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(theme.panel)
-        .task(id: "\(link.path)|\(theme.isDark)") {
+        .task(id: loadKey) {
             guard !isSnapshot else { return }
             content = await FileViewerContent.load(link.path, theme: theme)
         }
+    }
+
+    /// What the loaded lines depend on: the file, each time a file is opened (the same file opened again is read
+    /// again), and the colours baked into the lines (a new palette, or light and dark, colours them again).
+    private struct LoadKey: Equatable {
+        var path: String
+        var opens: Int
+        var colors: [Color]
+    }
+
+    private var loadKey: LoadKey {
+        LoadKey(path: link.path, opens: FileViewerOpens.shared.count,
+                colors: [theme.textPrimary, theme.syntaxKeyword, theme.syntaxString, theme.syntaxComment,
+                         theme.syntaxNumber, theme.syntaxType])
     }
 
     // MARK: Header
@@ -135,6 +254,11 @@ struct FileViewerPane: View {
             Spacer(minLength: theme.z(6))
             if let onAttach, canAttach {
                 IconButton(attached ? "checkmark" : "paperclip", help: attached ? "Attached" : "Attach to message", size: 26) {
+                    // A file removed since it was read is not attached: say so, and the button goes.
+                    guard FileManager.default.fileExists(atPath: link.path) else {
+                        content = FileViewerContent(kind: .unreadable("This file no longer exists."))
+                        return
+                    }
                     onAttach(link.path)
                     attached = true
                     Task { @MainActor in
@@ -269,7 +393,9 @@ private struct CodeLines: View {
                             line(index, numberWidth: numberWidth).id(index + 1)
                         }
                         if content.isTruncated {
-                            Text("Showing the first \(content.lines.count.formatted()) of \(content.totalLines.formatted()) lines")
+                            Text(content.cutAtSize
+                                 ? "Showing the first \(content.lines.count.formatted()) lines. The file is larger than \(FileViewerContent.maxBytes / 1024 / 1024) MB."
+                                 : "Showing the first \(content.lines.count.formatted()) of \(content.totalLines.formatted()) lines")
                                 .font(theme.font(size: 11.5))
                                 .foregroundStyle(theme.textTertiary)
                                 .padding(.leading, numberWidth + theme.z(12))
@@ -278,7 +404,8 @@ private struct CodeLines: View {
                     }
                     .padding(.vertical, theme.z(8))
                 }
-                .task(id: targetLine) {
+                // Again when the file was read again (it may have grown past the line).
+                .task(id: [targetLine ?? 0, content.lines.count]) {
                     guard let targetLine else { return }
                     try? await Task.sleep(for: .milliseconds(60))
                     proxy.scrollTo(min(targetLine, content.lines.count), anchor: .center)

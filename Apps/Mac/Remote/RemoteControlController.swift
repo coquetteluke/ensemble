@@ -80,6 +80,8 @@ final class RemoteControlController {
         static let relayURL = "remoteRelayURL"
         static let relayPreviousURL = "remoteRelayPreviousURL"
         static let relayPreviousUntil = "remoteRelayPreviousUntil"
+        /// The last relay address a connected phone was given (`noteRelayKnownByPhones`).
+        static let relayKnownByPhones = "remoteRelayKnownByPhones"
     }
 
     init(host: any RemoteHost,
@@ -216,6 +218,7 @@ final class RemoteControlController {
         let gen = relayGeneration
         if enabled {
             await server?.setActiveRelay(currentActiveRelay())
+            if !status.devices.isEmpty { noteRelayKnownByPhones() }
             guard relayGeneration == gen, relayEnabled else { return }
             await syncRelayHosts()
         } else {
@@ -242,6 +245,7 @@ final class RemoteControlController {
         rotatedTakenMailboxOnce = false
         rebuildPairing()
         await server?.setActiveRelay(currentActiveRelay())
+        if !status.devices.isEmpty { noteRelayKnownByPhones() }
         if relayEnabled, server != nil {
             await syncRelayHosts()
         }
@@ -255,17 +259,29 @@ final class RemoteControlController {
     /// Makes a new token and relay identity. Every paired phone is disconnected and must scan the new code.
     func regenerateCode() async {
         let fresh = RemoteToken.generate()
-        let freshIdentity: RelayIdentity
+        let previous = token ?? (try? tokenStore.loadToken())
+        var freshIdentity: RelayIdentity?
         do {
             try tokenStore.saveToken(fresh)
+        } catch {
+            tokenError = "Could not make a new pairing code, so the old one still works: \(error.localizedDescription)"
+            return
+        }
+        do {
             freshIdentity = try RelayIdentity.regenerate(in: identityStore)
             tokenError = nil
         } catch {
-            tokenError = error.localizedDescription
-            return
+            // The saved token goes back to the one the server uses: a token only the Keychain has would unpair every
+            // phone at the next launch.
+            if let previous, (try? tokenStore.saveToken(previous)) != nil {
+                tokenError = "Could not make a new pairing code, so the old one still works: \(error.localizedDescription)"
+                return
+            }
+            // The Keychain keeps the new token, so the server takes it too, with the relay identity it has.
+            tokenError = "Made a new pairing code, but not a new relay identity: \(error.localizedDescription)"
         }
         token = fresh
-        identity = freshIdentity
+        if let freshIdentity { identity = freshIdentity }
         needsRescanNotice = false
         rotatedTakenMailboxOnce = false
         clearPreviousRelay()
@@ -405,6 +421,7 @@ final class RemoteControlController {
             for await s in await server.statusUpdates() {
                 guard !Task.isCancelled, let self, self.server === server else { return }
                 self.status = s
+                if !s.devices.isEmpty { self.noteRelayKnownByPhones() }
             }
         }
         // Tailscale can come up, change address or go away while the app runs.
@@ -584,6 +601,9 @@ final class RemoteControlController {
 
     private func recordPreviousRelay(changingFrom oldURL: String, to newURL: String, now: Date = Date()) {
         guard oldURL != newURL else { return }
+        // A previous relay still served stays when no phone was ever given the address being replaced (a typo fixed a
+        // minute later): phones that were offline meanwhile know only the older one.
+        if activePreviousRelay(now: now) != nil, defaults.string(forKey: Keys.relayKnownByPhones) != oldURL { return }
         defaults.set(oldURL, forKey: Keys.relayPreviousURL)
         defaults.set(now.addingTimeInterval(Self.previousRelayWindow).timeIntervalSince1970,
                      forKey: Keys.relayPreviousUntil)
@@ -592,6 +612,13 @@ final class RemoteControlController {
     private func clearPreviousRelay() {
         defaults.removeObject(forKey: Keys.relayPreviousURL)
         defaults.removeObject(forKey: Keys.relayPreviousUntil)
+    }
+
+    /// Remembers that a phone was connected while `relayURL` was the relay, so it has that address: the server gives the
+    /// relay to each phone right after `welcome` and to every connected phone when it changes (`setActiveRelay`).
+    private func noteRelayKnownByPhones() {
+        guard relayEnabled, defaults.string(forKey: Keys.relayKnownByPhones) != relayURL else { return }
+        defaults.set(relayURL, forKey: Keys.relayKnownByPhones)
     }
 
     // MARK: - Credentials and pairing

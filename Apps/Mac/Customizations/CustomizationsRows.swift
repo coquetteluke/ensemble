@@ -319,6 +319,13 @@ struct CustomizationMCPRow: View {
                     .fixedSize()
                     .disabled(busy)
                     .help("Sign in to \(server.name) in your browser")
+                    // A sign-in left in the browser would otherwise hold both buttons for up to ten minutes.
+                    if model.signIns[server.id] != nil {
+                        Button("Cancel") { model.cancelAuthentication(server) }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .fixedSize()
+                            .help("Stop waiting for the sign-in to \(server.name)")
+                    }
                 }
                 if server.canRestart {
                     Button("Restart") { Task { await model.restart(server) } }

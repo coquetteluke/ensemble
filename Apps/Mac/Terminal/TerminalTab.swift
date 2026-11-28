@@ -337,22 +337,13 @@ final class TerminalCenter {
     /// Tabs with a program running in front.
     var busyTabs: [TerminalTab] { allTabs.filter(\.isBusy) }
 
-    /// Closes a tab, asking first when a program is running in it.
-    func requestClose(_ tab: TerminalTab, in list: TerminalTabList, window: NSWindow?) {
-        guard tab.isBusy, let window else {
-            list.close(tab)
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = "Close this tab?"
-        alert.informativeText = "\(tab.currentProgramName ?? "A program") is still running in it. Closing the tab ends it."
-        alert.addButton(withTitle: "Close")
-        alert.addButton(withTitle: "Cancel")
-        alert.buttons.first?.hasDestructiveAction = true
-        alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn else { return }
-            MainActor.assumeIsolated { list.close(tab) }
-        }
+    /// What to ask before closing a tab with a program running in it (on the tab, in the window); nil when the tab
+    /// can close straight away.
+    func closeQuestion(for tab: TerminalTab, in list: TerminalTabList) -> AppQuestion? {
+        guard tab.isBusy else { return nil }
+        return AppQuestion(title: "Close this tab?",
+                           message: "\(tab.currentProgramName ?? "A program") is still running in it. Closing the tab ends it.",
+                           confirmTitle: "Close tab", destructive: true, onConfirm: { list.close(tab) })
     }
 
     /// Asked before the app quits: true to go on. With programs running in terminal tabs it asks once.

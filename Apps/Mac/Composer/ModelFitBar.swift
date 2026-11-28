@@ -119,7 +119,8 @@ private struct FitBarButtonStyle: ButtonStyle {
                         .strokeBorder(prominent ? Color.clear : theme.border, lineWidth: 1)
                 )
                 .opacity(isEnabled ? 1 : 0.45)
-                .fixedSize()
+                // Its full width when there is room, cut short when the bar is narrower than the title.
+                .fixedSize(horizontal: false, vertical: true)
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }
                 .animation(.easeOut(duration: 0.12), value: hovering)
@@ -153,8 +154,9 @@ private struct FitBarCloseButton: View {
 
 /// The fit bar of one session, above its message box (`ConversationView`). A model switch that the rules held back
 /// comes first ("Switch anyway", or keep the model); otherwise what will not work when the next message goes to the
-/// session's model. Takes no space when everything fits. A subagent and a room agent get no bar: their model is their
-/// parent's or their room's to pick.
+/// session's model. Takes no space when everything fits. A subagent and a room agent get no warning about the model
+/// they are on, which is their parent's or their room's to pick; a switch picked in their own message box still asks
+/// here, so the pick is never dropped without a word.
 struct ModelFitBarHost: View {
     let store: SessionStore
     let session: SessionModel
@@ -162,15 +164,14 @@ struct ModelFitBarHost: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        if !session.isSubagent, store.modelUse(for: session) == .agentSession {
-            let files = window.attachments[session.id] ?? []
-            if let pending = store.pendingModelSwitch(for: session.id), let warning = pending.warnings.first {
-                switchBar(pending, warning, files: files)
-                    .padding(.bottom, theme.z(6))
-            } else if let warning = store.fitWarnings(forNextMessageIn: session.id, files: files).first {
-                sendBar(warning, files: files)
-                    .padding(.bottom, theme.z(6))
-            }
+        let files = window.attachments[session.id] ?? []
+        if let pending = store.pendingModelSwitch(for: session.id), let warning = pending.warnings.first {
+            switchBar(pending, warning, files: files)
+                .padding(.bottom, theme.z(6))
+        } else if !session.isSubagent, store.modelUse(for: session) == .agentSession,
+                  let warning = store.fitWarnings(forNextMessageIn: session.id, files: files).first {
+            sendBar(warning, files: files)
+                .padding(.bottom, theme.z(6))
         }
     }
 

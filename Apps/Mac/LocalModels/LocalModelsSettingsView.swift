@@ -118,7 +118,8 @@ private struct LocalModelsForm: View {
         let looking = !registered && status.isRunning && !chatModels.isEmpty && !entries.contains { $0.engine != nil }
         Section {
             LocalRuntimeStatusRow(status: status, center: center, engineModels: engineModels)
-            if let problem = center.startProblems[status.id] {
+            // A runtime that answers since (it came up after the wait, or was opened by hand) has no start problem.
+            if !status.isRunning, let problem = center.startProblems[status.id] {
                 Text(problem)
                     .font(theme.font(size: 12))
                     .foregroundStyle(theme.danger)
@@ -170,24 +171,42 @@ private struct LocalRuntimeStatusRow: View {
     private var runtime: LocalRuntime { status.server.runtime }
 
     var body: some View {
-        HStack(spacing: theme.z(10)) {
-            StatusDot(dotColor)
-            VStack(alignment: .leading, spacing: theme.z(2)) {
-                Text(LocalModelText.status(status))
-                    .foregroundStyle(theme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                detail
-                if status.server.origin == .detected, center.canAddToEngine(status.id) {
-                    Text(LocalModelText.foundSentence)
-                        .font(theme.font(size: 11.5))
-                        .foregroundStyle(theme.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        // In a row too narrow for the buttons beside the status (a narrow window at a large zoom), the buttons go under
+        // it instead of past the card's edge.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: theme.z(10)) {
+                StatusDot(dotColor)
+                statusColumn
+                    // The width the status keeps beside the buttons before they move under it.
+                    .frame(idealWidth: theme.z(120), alignment: .leading)
+                Spacer(minLength: theme.z(12))
+                trailing(below: false)
             }
-            Spacer(minLength: theme.z(12))
-            trailing
+            VStack(alignment: .trailing, spacing: theme.z(8)) {
+                HStack(spacing: theme.z(10)) {
+                    StatusDot(dotColor)
+                    statusColumn
+                    Spacer(minLength: 0)
+                }
+                trailing(below: true)
+            }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private var statusColumn: some View {
+        VStack(alignment: .leading, spacing: theme.z(2)) {
+            Text(LocalModelText.status(status))
+                .foregroundStyle(theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            detail
+            if status.server.origin == .detected, center.canAddToEngine(status.id) {
+                Text(LocalModelText.foundSentence)
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var dotColor: Color {
@@ -228,28 +247,25 @@ private struct LocalRuntimeStatusRow: View {
         }
     }
 
-    @ViewBuilder private var trailing: some View {
+    /// `below`: under the status, where the two add buttons go one above the other when they do not fit side by side.
+    @ViewBuilder private func trailing(below: Bool) -> some View {
         if center.starting.contains(status.id) {
             LocalWorkingLabel(text: "Starting")
         } else if center.working.contains(status.id) {
             LocalWorkingLabel(text: "Writing OpenCode's config")
         } else if center.canAddToEngine(status.id, engineModels: engineModels) {
-            HStack(spacing: theme.z(8)) {
-                // An added server whose entry is missing can also be forgotten; it has nothing in the config to remove.
-                if status.server.origin == .added {
-                    Button("Remove from this page") {
-                        center.removeServer(status.id)
-                    }
-                    .help(LocalModelText.removeHelp(configPath: center.configFilePath, hasEntry: false))
+            if below {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: theme.z(8)) { addButtons }
+                        .fixedSize()
+                    VStack(alignment: .trailing, spacing: theme.z(6)) { addButtons }
+                        .fixedSize()
                 }
-                Button("Add to OpenCode's config") {
-                    Task { await center.addToEngine(status.id, engineModels: engineModels) }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .help(LocalModelText.addHelp(configPath: center.configFilePath))
+            } else {
+                HStack(spacing: theme.z(8)) { addButtons }
+                    // The labels stay whole; the status and address beside them wrap instead.
+                    .fixedSize()
             }
-            // The labels stay whole; the status and address beside them wrap instead.
-            .fixedSize()
         } else if status.server.origin == .added {
             // A server whose entry could not be written has nothing in OpenCode's config to remove.
             let hasEntry = center.hasEngineEntry(status.id, engineModels: engineModels)
@@ -264,6 +280,21 @@ private struct LocalRuntimeStatusRow: View {
         } else if status.state == .notInstalled, let page = runtime.downloadPage, let site = LocalModelText.downloadSite(runtime) {
             Button("Open \(site)") { NSWorkspace.shared.open(page) }
         }
+    }
+
+    @ViewBuilder private var addButtons: some View {
+        // An added server whose entry is missing can also be forgotten; it has nothing in the config to remove.
+        if status.server.origin == .added {
+            Button("Remove from this page") {
+                center.removeServer(status.id)
+            }
+            .help(LocalModelText.removeHelp(configPath: center.configFilePath, hasEntry: false))
+        }
+        Button("Add to OpenCode's config") {
+            Task { await center.addToEngine(status.id, engineModels: engineModels) }
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .help(LocalModelText.addHelp(configPath: center.configFilePath))
     }
 }
 
@@ -334,6 +365,8 @@ private struct LocalSnippetView: View {
         .padding(.horizontal, theme.z(10))
         .padding(.vertical, theme.z(8))
         .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(theme.codeBackground))
+        // A new entry in the same place has not been copied yet.
+        .onChange(of: text) { copied = false }
     }
 }
 
@@ -423,6 +456,11 @@ private struct LocalModelSettingsRow: View {
     /// The section says the engine is still looking, so a row does not say it again.
     let engineIsLooking: Bool
     @Environment(\.theme) private var theme
+    /// The action this row started, for the label while it runs: a tool test and a copy both hold the model's key in
+    /// `working`. Nil for one started before the row appeared.
+    @State private var runningAction: RowAction?
+
+    private enum RowAction { case toolTest, copy }
 
     private var shownProblem: LocalModelProblem? {
         engineIsLooking && entry.problem == .notListedByEngine ? nil : entry.problem
@@ -489,8 +527,10 @@ private struct LocalModelSettingsRow: View {
                   LocalModelText.shownContext(model) == nil else { return nil }
             return LocalModelText.unknownContextSentence
         }
+        // Only a model that loads on this Mac is compared with this Mac's memory (not one on a server added by address).
         let memory = entry.runtime.flatMap { model in
-            model.runsElsewhere ? nil : LocalModelText.memoryHint(sizeBytes: model.sizeBytes, physicalMemory: physicalMemory)
+            model.runsElsewhere || !status.server.isOnThisMac ? nil
+                : LocalModelText.memoryHint(sizeBytes: model.sizeBytes, physicalMemory: physicalMemory)
         }
         let tested = center.serverStore.toolTest(serverID: entry.ref.providerID, modelID: entry.ref.id).map(LocalModelText.toolTestLine)
         let notice = center.notices[key]
@@ -533,19 +573,28 @@ private struct LocalModelSettingsRow: View {
         let canTest = status.isRunning && model.isChatModel && (model.tools == .unknown || tested)
         let canCopy = center.offersLongerContextCopy(of: model)
         if center.working.contains(key) {
-            LocalWorkingLabel(text: canCopy ? "Asking Ollama for the copy" : "Testing tool calling. The model may take a while to load.")
+            let copying = runningAction.map { $0 == .copy } ?? canCopy
+            LocalWorkingLabel(text: copying ? "Asking Ollama for the copy" : "Testing tool calling. The model may take a while to load.")
                 .font(theme.font(size: 12))
         } else if canTest || canCopy {
             HStack(spacing: theme.z(8)) {
                 if canTest {
                     Button(tested ? "Test tool calling again" : "Test tool calling") {
-                        Task { await center.testToolCalling(model.ref) }
+                        Task {
+                            runningAction = .toolTest
+                            await center.testToolCalling(model.ref)
+                            runningAction = nil
+                        }
                     }
                     .help(LocalModelText.toolTestHelp(status.server))
                 }
                 if canCopy {
                     Button(LocalModelText.copyButton) {
-                        Task { await center.makeLongerContextCopy(of: model.ref) }
+                        Task {
+                            runningAction = .copy
+                            await center.makeLongerContextCopy(of: model.ref)
+                            runningAction = nil
+                        }
                     }
                     .help(LocalModelText.copyHelp(model))
                 }
@@ -626,6 +675,15 @@ private struct LocalAddServerSection: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(working || address.trimmingCharacters(in: .whitespaces).isEmpty)
                 .help(LocalModelText.addServerHelp(configPath: center.configFilePath))
+            }
+            // local-servers.json could not be written: the added servers and tool tests are gone after a relaunch. Not
+            // said twice when the form's own notice already says it.
+            if let problem = center.serverStore.saveError,
+               center.notices[LocalModelsCenter.addKey]?.text.contains(problem) != true {
+                Text(problem)
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
             Text("Add a server")

@@ -67,7 +67,9 @@ struct TaskRoutingSettingsSection: View {
             detail: "A model reads the commands OpenCode agents in Auto want to run and approves the routine ones. Its other settings are in General, Safety check for Auto.",
             defaultLabel: "Same provider as each session",
             showsDefault: saved != nil,
-            note: check.isOn ? nil : "The safety check is off. Turn it on in General to use this model.",
+            note: !check.isOn ? "The safety check is off. Turn it on in General to use this model."
+                : check.chosenModelNeedsSwitch ? "This model costs more than $1 per million input tokens or $5 per million output tokens, so the check stays off until you turn it on in General."
+                : nil,
             problem: missing.map { "\(store.modelName($0)) is not available. Until it is back or another is chosen, each session's own provider is used." }
         ) {
             SettingsModelChip(

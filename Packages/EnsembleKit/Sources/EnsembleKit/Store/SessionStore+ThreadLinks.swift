@@ -554,7 +554,7 @@ extension SessionStore {
                         currentItems = []
                     }
                     currentDate = date
-                    let cleanText = CrossEngineHandoff.stripHandoff(from: text)
+                    let cleanText = DescribePictures.strip(from: CrossEngineHandoff.stripHandoff(from: text))
                     currentItems.append(.user(id: id, text: cleanText, date: date))
                 } else {
                     currentItems.append(item)

@@ -76,7 +76,8 @@ struct CommandPalettePanel: View {
                 ScrollView {
                     rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
-                .frame(height: min(max(contentHeight, theme.z(44)), theme.z(420)))
+                // As tall as the rows up to 420, and shorter when the window leaves less room (a high zoom).
+                .frame(minHeight: theme.z(44), maxHeight: min(max(contentHeight, theme.z(44)), theme.z(420)))
                 .onChange(of: search.paletteSelection) {
                     guard entries.indices.contains(search.paletteSelection) else { return }
                     proxy.scrollTo(entries[search.paletteSelection].id)
@@ -147,18 +148,26 @@ struct ShortcutOverlayPanel: View {
                 .padding(.trailing, theme.z(14))
                 .frame(height: theme.z(50))
                 HLine(color: theme.border.opacity(0.7))
-                HStack(alignment: .top, spacing: theme.z(28)) {
-                    ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
-                        VStack(alignment: .leading, spacing: theme.z(20)) {
-                            ForEach(column) { group in groupView(group) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                    }
+                // Scrolls when the window is too short for every group (a high zoom), so none is out of reach.
+                ViewThatFits(in: .vertical) {
+                    columnsView(columns)
+                    ScrollView { columnsView(columns) }
                 }
-                .padding(.horizontal, theme.z(22))
-                .padding(.vertical, theme.z(18))
             }
         }
+    }
+
+    private func columnsView(_ columns: [[ShortcutGroup]]) -> some View {
+        HStack(alignment: .top, spacing: theme.z(28)) {
+            ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                VStack(alignment: .leading, spacing: theme.z(20)) {
+                    ForEach(column) { group in groupView(group) }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+        .padding(.horizontal, theme.z(22))
+        .padding(.vertical, theme.z(18))
     }
 
     private func groupView(_ group: ShortcutGroup) -> some View {

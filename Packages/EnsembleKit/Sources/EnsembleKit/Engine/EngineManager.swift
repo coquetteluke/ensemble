@@ -31,6 +31,11 @@ public final class EngineManager {
     @ObservationIgnored private var continuations: [UUID: AsyncStream<EngineStatus>.Continuation] = [:]
     @ObservationIgnored private var unhealthyChecks = 0
     @ObservationIgnored private var clientKey: String?
+    /// The client subscribers last heard about, so a new client for an unchanged status (the service came back at the
+    /// same address with a new password) is announced too.
+    @ObservationIgnored private var announcedClient: OpenCodeClient?
+    /// The client built for a service that turned out too old, reused by later checks instead of building a new one.
+    @ObservationIgnored private var tooOldClient: (key: String, client: OpenCodeClient)?
     /// The check that is running now. A second caller waits for it instead of starting the service a second time.
     @ObservationIgnored private var checkInFlight: Task<Bool, Never>?
     /// Set by `restartService()`: the next check restarts the service instead of connecting to the one running.
@@ -92,8 +97,9 @@ public final class EngineManager {
     }
 
     private func publish(_ newStatus: EngineStatus) {
-        guard newStatus != status else { return }
-        status = newStatus
+        guard newStatus != status || client !== announcedClient else { return }
+        announcedClient = client
+        if newStatus != status { status = newStatus }
         for continuation in continuations.values { continuation.yield(newStatus) }
     }
 
@@ -138,10 +144,18 @@ public final class EngineManager {
         // A request to restart is used up by this check, whatever it finds, so no later check restarts unasked.
         let restart = restartRequested
         restartRequested = false
-        // A copy found too old may have been updated since: look for it and ask its version again. (What was known
-        // stays in place until the new answer is in, so a screen that shows it does not flicker.)
-        let lookAgain = if case .tooOld = status { true } else { false }
-        if executableURL == nil || lookAgain {
+        // A copy found too old may have been updated since, and one that could not start the service may have been
+        // replaced: look for it and ask its version again. (What was known stays in place until the new answer is in,
+        // so a screen that shows it does not flicker.) A service too old for a copy that is new enough needs a
+        // restart, not another look at the copy.
+        let lookAgain = switch status {
+        case .tooOld: installedVersion.map { $0 < .minimum } ?? true
+        case .failed: true
+        default: false
+        }
+        // A Homebrew upgrade deletes the old version's folder, which is where the path found earlier points.
+        let gone = executableURL.map { !FileManager.default.isExecutableFile(atPath: $0.path) } ?? false
+        if executableURL == nil || lookAgain || gone {
             let located = Self.locate(in: searchPaths)
             if located != executableURL { installedVersion = nil }
             executableURL = located
@@ -216,11 +230,14 @@ public final class EngineManager {
         guard let file = try? ServiceFile.read(from: serviceFileURL) else { return nil }
         if let pid = file.pid, !Self.processIsAlive(pid) { return nil }
         let key = "\(file.url.absoluteString)|\(file.password.hashValue)"
-        let candidate = (key == clientKey ? client : nil) ?? OpenCodeClient(serviceFile: file, defaultDirectory: defaultDirectory)
+        let candidate = (key == clientKey ? client : nil) ?? (key == tooOldClient?.key ? tooOldClient?.client : nil)
+            ?? OpenCodeClient(serviceFile: file, defaultDirectory: defaultDirectory)
         guard let info = try? await candidate.serverInfo() else { return nil }
         if let version = EngineVersion(info.version), version < .minimum {
+            tooOldClient = (key, candidate)
             return .tooOld(found: version.description, required: EnsembleKit.minimumEngineVersion)
         }
+        tooOldClient = nil
         client = candidate
         clientKey = key
         return .running(version: info.version, url: info.url)

@@ -169,6 +169,13 @@ struct MainView: View {
         // it is busy (an import running, a room being made).
         .onChange(of: window.route) { pages.closeIdle(rooms: rooms) }
         .onChange(of: store.selectedSessionID) { pages.closeIdle(rooms: rooms) }
+        // Session > Send never sends from a message box such a screen covers (`WindowState.composerCovered`).
+        .onChange(of: centerPage, initial: true) { _, page in window.centerPageOpen = page != nil }
+        // A composer menu asked for while the message box is out of view (Switch model over a screen or a side panel
+        // that fills the window) is dropped: kept, it would block the next ask for the same menu.
+        .onChange(of: window.requestedMenu) { _, menu in
+            if menu != nil, window.composerCovered { window.requestedMenu = nil }
+        }
         .background { if !isSnapshot { commandShortcuts } }
         .onReceive(NotificationCenter.default.publisher(for: .ensemblePromoteToRoom)) { _ in
             openPromoteSheet()
@@ -520,7 +527,9 @@ struct CenterColumn: View {
                 window: window,
                 rooms: rooms,
                 leadingInset: window.showSidebar ? 0 : 110,
-                trailingInset: (window.route == .room || !window.showContextPanel) ? MainView.toolbarButtonsWidth : 0
+                // A screen in the centre moves the context panel aside, so the centre reaches the window's buttons.
+                trailingInset: (window.route == .room || !window.showContextPanel || (openPage != nil && window.sidePane == .context))
+                    ? MainView.toolbarButtonsWidth : 0
             )
             // A room draws its own header (title, mode, phase, Pause, Stop, Take over); split panes draw one each.
             if !pageDrawsTitleRow {
@@ -616,8 +625,9 @@ struct WindowNotices: View {
             }
             if let pending = store.pendingFolderTrust {
                 WindowQuestionBanner(question: Self.trustQuestion(pending, store: store, window: window), symbol: "lock.shield")
-                    // A new question gets a card of its own, which takes the keyboard again.
-                    .id(pending.folder + "|" + pending.modelName)
+                    // A new question gets a card of its own, which takes the keyboard again. The retry is part of it:
+                    // the card's Return and Escape keep the question the card was made with.
+                    .id("\(pending.folder)|\(pending.modelName)|\(pending.retry)")
                     .padding(.horizontal, theme.z(16))
                     .padding(.top, theme.z(8))
                     .transition(.move(edge: .top).combined(with: .opacity))

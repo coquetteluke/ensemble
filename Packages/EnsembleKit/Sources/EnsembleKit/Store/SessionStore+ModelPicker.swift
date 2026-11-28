@@ -15,10 +15,15 @@ extension SessionStore {
         var local: LocalModel?
         var runtime: LocalRuntime?
         var problem: LocalModelProblem?
-        if route.billing == .local, let center = localModels, let status = center.status(for: route.ref.providerID) {
-            runtime = status.server.runtime
-            local = center.model(for: route.ref)
-            problem = center.problem(for: route.ref, engine: info)
+        if let center = localModels, let status = center.status(for: route.ref.providerID) {
+            if route.billing == .local {
+                runtime = status.server.runtime
+                local = center.model(for: route.ref)
+                problem = center.problem(for: route.ref, engine: info)
+            } else if !status.isRunning {
+                // A model the runtime only passes on (an Ollama cloud model) still needs it running, as `isUsable` says.
+                problem = .runtimeNotRunning(runtime: status.server.name)
+            }
         }
         var fit: [ModelFitProblem] = []
         if var judged = info {
@@ -40,6 +45,8 @@ extension SessionStore {
             for choice in folder.all where choice.available {
                 guard let route = choice.primary else { continue }
                 if route.billing == .local, let info = model(for: route.ref), !isUsable(info) { continue }
+                // A model a local runtime only passes on (an Ollama cloud model) is left out while that runtime does not answer.
+                if route.billing != .local, case .runtimeNotRunning? = localProblem(for: route.ref) { continue }
                 guard seen.insert(ModelBilling.key(for: route.ref)).inserted else { continue }
                 options.append(RemoteModelOption(providerID: route.ref.providerID, modelID: route.ref.id, name: choice.name,
                                                  makerName: folder.maker.name, engineLabel: route.providerName,

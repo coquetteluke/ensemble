@@ -141,7 +141,9 @@ public struct SidebarEntry: Identifiable, Hashable, Sendable {
     public func matches(_ query: String) -> Bool {
         let query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return true }
-        return title.localizedCaseInsensitiveContains(query) || Format.folderName(directory).localizedCaseInsensitiveContains(query)
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        return title.range(of: query, options: options) != nil
+            || Format.folderName(directory).range(of: query, options: options) != nil
     }
 }
 

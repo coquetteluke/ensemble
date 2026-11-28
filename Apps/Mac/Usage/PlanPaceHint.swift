@@ -127,8 +127,9 @@ struct PlanPaceSlot: View {
                 }
             }
         }
-        // Once no limit warns, what the button did is over: a later warning starts from a fresh offer.
-        .onChange(of: warns) { if !warns { outcome = nil } }
+        // Once no limit warns, what the button did is over: a later warning starts from a fresh offer. Also on appearing:
+        // when the warning row stops warning, the slot moves to the last row and starts there with no warning.
+        .onChange(of: warns, initial: true) { if !warns { outcome = nil } }
     }
 }
 

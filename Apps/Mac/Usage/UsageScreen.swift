@@ -384,10 +384,26 @@ struct UsageCapRow: View {
     }
 
     /// The typed amount, or nil when the field is empty or not a positive number.
-    private var parsed: Double? {
-        let cleaned = currentText.replacingOccurrences(of: "$", with: "").replacingOccurrences(of: ",", with: ".")
-            .trimmingCharacters(in: .whitespaces)
-        guard let value = Double(cleaned), value > 0 else { return nil }
+    private var parsed: Double? { Self.parse(currentText) }
+
+    /// A positive, finite amount from what was typed, or nil. With both a comma and a point, the last one is the decimal
+    /// point ("1,000.50", "1.000,50"). A lone comma is the decimal point when one or two digits follow it ("2,5");
+    /// otherwise commas group thousands ("1,000"). Infinity is refused: the usage file could not save it.
+    static func parse(_ text: String) -> Double? {
+        var cleaned = text.replacingOccurrences(of: "$", with: "").trimmingCharacters(in: .whitespaces)
+        if let comma = cleaned.lastIndex(of: ",") {
+            let commas = cleaned.filter { $0 == "," }.count
+            let digitsAfter = cleaned.distance(from: cleaned.index(after: comma), to: cleaned.endIndex)
+            if let point = cleaned.lastIndex(of: "."), point > comma {
+                cleaned = cleaned.replacingOccurrences(of: ",", with: "")
+            } else if cleaned.contains(".") || (commas == 1 && (1...2).contains(digitsAfter)) {
+                guard commas == 1 else { return nil }
+                cleaned = cleaned.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+            } else {
+                cleaned = cleaned.replacingOccurrences(of: ",", with: "")
+            }
+        }
+        guard let value = Double(cleaned), value.isFinite, value > 0 else { return nil }
         return value
     }
 
@@ -407,6 +423,13 @@ struct UsageCapRow: View {
 struct ModelScoreboardSection: View {
     var scoreboard: ModelScoreboardStore = .shared
     @Environment(\.theme) private var theme
+    @State private var resetQuestion: AppQuestion?
+
+    static func resetQuestion(onReset: @escaping () -> Void) -> AppQuestion {
+        AppQuestion(title: "Clear the model scoreboard?",
+                    message: "Every saved Compete win and Debate vote is deleted. This cannot be undone.",
+                    confirmTitle: "Clear all wins and votes", destructive: true, onConfirm: onReset)
+    }
 
     var body: some View {
         let ranked = scoreboard.ranked
@@ -420,13 +443,15 @@ struct ModelScoreboardSection: View {
                         .font(theme.font(size: 11.5))
                         .foregroundStyle(theme.textTertiary)
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: theme.z(8))
                 if !ranked.isEmpty {
-                    Button("Reset") { scoreboard.reset() }
+                    // Asks first: nothing brings the wins and votes back.
+                    Button("Reset") { resetQuestion = Self.resetQuestion { scoreboard.reset() } }
                         .buttonStyle(.plain)
                         .font(theme.font(size: 11.5, weight: .medium))
                         .foregroundStyle(theme.textTertiary)
                         .help("Clear all saved wins and votes")
+                        .questionPopover($resetQuestion, width: 300)
                 }
             }
             VStack(spacing: 0) {

@@ -14,9 +14,11 @@ struct ContextPanelView: View {
     var connectorsInitiallyExpanded = false
     /// Snapshots pass a fixed time for the Background section's elapsed times.
     var backgroundNow: Date?
+    /// Shows Settings in the main window (`WindowState.openSettings`): the app has no Settings scene, so SwiftUI's own
+    /// `openSettings` opens nothing.
+    var openSettings: (@MainActor @Sendable () -> Void)?
 
     @Environment(\.theme) private var theme
-    @Environment(\.openSettings) private var openSettings
     @State private var showAllOutputs = false
     @State private var connectorsExpanded: Bool?
     @State private var showAllConnectors = false
@@ -343,6 +345,7 @@ struct ContextPanelView: View {
                     FileDiffPopover(file: file, baseDirectory: session?.directory ?? "")
                         .ensembleTheme()
                 }
+                .escapeClosesPopover(Binding(get: { diffFile?.id == file.id }, set: { if !$0 { diffFile = nil } }))
             }
             if files.count > 5 || pictures.count > 5 {
                 let total = files.count + pictures.count
@@ -455,6 +458,7 @@ struct ContextPanelView: View {
             switch connector.state {
             case .needsAuth:
                 Button("Authenticate") {
+                    guard let openSettings else { return }
                     CustomizationsFocus.shared.show(folder: session?.directory)
                     openSettings()
                 }

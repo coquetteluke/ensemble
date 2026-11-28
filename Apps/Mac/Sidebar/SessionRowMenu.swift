@@ -13,6 +13,8 @@ struct SessionRowMenu: ViewModifier {
     let attention: AttentionCenter
     let onRename: () -> Void
     @Environment(PowerController.self) private var power: PowerController?
+    /// The search overlay or the command palette is open over the window.
+    @Environment(\.rowMenusSuspended) private var coveredByOverlay
     /// The menu has been swapped for "Delete this session?".
     @State private var confirmingDelete = false
 
@@ -47,6 +49,13 @@ struct SessionRowMenu: ViewModifier {
             }
             // The next time the menu opens it starts with its rows again.
             .onDisappear { confirmingDelete = false }
+            // Command-N, the command palette or the search overlay takes the keyboard while the menu is open: the menu
+            // closes, or letters typed there would pick its rows (archive, fork, delete). The keyboard stays there.
+            .onChange(of: window.route) { dismiss(returningFocus: false) }
+            .onChange(of: window.newSessionToken) { dismiss(returningFocus: false) }
+            .onChange(of: coveredByOverlay) { _, covered in
+                if covered { dismiss(returningFocus: false) }
+            }
         }
     }
 
@@ -64,7 +73,12 @@ struct SessionRowMenu: ViewModifier {
         let id = session.id
         Task {
             await store.delete(id)
-            if store.session(id) == nil { attention.forget(id) }
+            guard store.session(id) == nil else { return }
+            attention.forget(id)
+            // Its terminal tabs can never be shown again: end their shells, and whatever runs in them.
+            if let terminals = TerminalCenter.shared.lists[id] {
+                for tab in terminals.tabs { terminals.close(tab) }
+            }
         }
     }
 
@@ -116,7 +130,12 @@ struct SessionRowMenu: ViewModifier {
         case .copyMarkdown:
             Self.copyMarkdown(of: id, store: store)
         case .revealFolder:
-            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: session.directory)
+            // A folder moved or deleted since (a worktree copy Remove unused took away) opens no Finder window.
+            if !FileManager.default.fileExists(atPath: session.directory) {
+                store.lastError = "The folder \(Format.abbreviatedPath(session.directory)) no longer exists."
+            } else if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: session.directory) {
+                store.lastError = "Could not show \(Format.abbreviatedPath(session.directory)) in Finder."
+            }
         case .archive:
             Task { await store.archive(id, archived: !state.archived) }
         case .delete:

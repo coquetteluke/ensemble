@@ -36,7 +36,8 @@ extension SessionStore {
         let source = engine
         async let listed = try? support.safetyCheckModels()
         async let billing = try? (source as? any EngineModelBilling)?.modelBilling()
-        var list = await listed ?? []
+        // A failed or cancelled load keeps the list it had and is not counted as fresh, so the next check asks again.
+        guard var list = await listed else { return }
         // Which of them run on this Mac: the engine lists no price for those, which is not the same as a free model.
         if let billing = await billing {
             for index in list.indices where ModelBilling.lookup(list[index].ref, in: billing) == .local {
@@ -214,6 +215,12 @@ extension SessionStore {
             releaseSafetyCheckPrompt(request, toolCallID: toolCallID)
             return
         }
+        // The session left Auto (or the switch was turned off) while the prompt was checked: it is the user's now, shown
+        // as if the check never ran.
+        guard safetyCheckStillCovers(request, in: session) else {
+            releaseSafetyCheckPrompt(request, toolCallID: toolCallID)
+            return
+        }
         do {
             try await engine.replyPermission(sessionID: request.sessionID, requestID: request.id, decision: .once, message: nil)
             check.record(made, rootSessionID: rootSessionID)
@@ -231,6 +238,18 @@ extension SessionStore {
             check.record(failed, rootSessionID: rootSessionID)
             releaseSafetyCheckPrompt(request, toolCallID: toolCallID)
         }
+    }
+
+    /// Whether a held prompt is still one the check decides, by the same rules as when it was held: Auto for agents
+    /// Ensemble decides itself, `safetyCheckCovers` and the switch for OpenCode sessions.
+    func safetyCheckStillCovers(_ request: PermissionRequest, in session: SessionModel) -> Bool {
+        let root = topLevelSession(of: session)
+        if let support = agentPermissionSupport, support.decidesAutoPrompts(for: request.sessionID) {
+            return root.permissionMode == .auto
+        }
+        let settings = safetyCheck.settings
+        return settings.enabled != false
+            && Self.safetyCheckCovers(mode: root.permissionMode, action: request.kind, settings: settings)
     }
 
     /// Ends the hold and shows the prompt the usual way.

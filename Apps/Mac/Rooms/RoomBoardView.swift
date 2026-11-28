@@ -482,6 +482,8 @@ struct LiveAgentRow: View {
 struct WorkingAgentsRow: View {
     let working: [AgentSpec]
     let waiting: [AgentSpec]
+    /// While a blind debate hides who is who, each agent's alias: shown in place of names, and no colour dots.
+    var aliases: [UUID: String] = [:]
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -489,8 +491,10 @@ struct WorkingAgentsRow: View {
             if !working.isEmpty {
                 HStack(spacing: theme.z(8)) {
                     Spinner(size: 11, color: theme.accent).frame(width: theme.z(16))
-                    AgentDots(colors: working.map(\.colorHex), size: 7, ring: theme.background)
-                    Text("\(Self.list(working.map(\.name))) \(working.count == 1 ? "is" : "are") working")
+                    if aliases.isEmpty {
+                        AgentDots(colors: working.map(\.colorHex), size: 7, ring: theme.background)
+                    }
+                    Text("\(Self.list(working.map(name))) \(working.count == 1 ? "is" : "are") working")
                 }
             }
             if !waiting.isEmpty {
@@ -499,13 +503,19 @@ struct WorkingAgentsRow: View {
                         .font(theme.font(size: 11.5))
                         .foregroundStyle(theme.warning)
                         .frame(width: theme.z(16))
-                    AgentDots(colors: waiting.map(\.colorHex), size: 7, ring: theme.background)
-                    Text("\(Self.list(waiting.map(\.name))) \(waiting.count == 1 ? "is" : "are") waiting for permission")
+                    if aliases.isEmpty {
+                        AgentDots(colors: waiting.map(\.colorHex), size: 7, ring: theme.background)
+                    }
+                    Text("\(Self.list(waiting.map(name))) \(waiting.count == 1 ? "is" : "are") waiting for permission")
                 }
             }
         }
         .font(theme.font(size: 12.5))
         .foregroundStyle(theme.textSecondary)
+    }
+
+    private func name(_ agent: AgentSpec) -> String {
+        aliases[agent.id] ?? agent.name
     }
 
     static func list(_ names: [String]) -> String {

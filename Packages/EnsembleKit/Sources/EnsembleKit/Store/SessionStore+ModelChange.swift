@@ -44,7 +44,7 @@ extension SessionStore {
             modelChoices.pendingSwitches[primaryID] = pending
             return .warned(pending)
         }
-        return .changed(await changeModelByHand(model, for: primaryID))
+        return .changed(await changeModel(model, for: primaryID))
     }
 
     /// "Switch anyway": makes the switch a warning held back. The same warnings are not shown again for that model
@@ -53,24 +53,12 @@ extension SessionStore {
         let primaryID = primarySessionID(for: sessionID)
         guard let pending = modelChoices.pendingSwitches.removeValue(forKey: primaryID) else { return nil }
         acknowledgeFit(pending.warnings, in: primaryID, files: files)
-        return await changeModelByHand(pending.model, for: primaryID)
+        return await changeModel(pending.model, for: primaryID)
     }
 
     /// Drops the model switch a warning held back. The session keeps its model.
     public func cancelModelChange(for sessionID: String) {
         modelChoices.pendingSwitches[primarySessionID(for: sessionID)] = nil
-    }
-
-    /// `changeModel` for a model the user picked: the reason the app had for the old model no longer applies, and
-    /// what was kept for an empty session goes to the session that replaces it.
-    private func changeModelByHand(_ model: ModelRef, for primaryID: String) async -> ModelChangeResult {
-        let result = await changeModel(model, for: primaryID)
-        switch result {
-        case .switched, .stagedForNextMessage: modelChoices.pickReasons[primaryID] = nil
-        case .restarted(let from, let to): modelChoices.move(from: from, to: to)
-        case .needsNewSession, .failed: break
-        }
-        return result
     }
 
     // MARK: Changing the model
@@ -94,7 +82,20 @@ extension SessionStore {
     /// - Same-engine idle sessions without an active switch switch immediately (`.switched`).
     /// - Working same-engine sessions and cross-engine sessions with history stage the model for the next message
     ///   (`.stagedForNextMessage`). Picking the active model again clears any staged switch.
+    /// Every caller is a pick by the user (the menu, Continue on, the pace hint, the phone): the reason the app had for
+    /// the old model no longer applies, and what was kept for an empty session goes to the session that replaces it.
     public func changeModel(_ model: ModelRef, for sessionID: String) async -> ModelChangeResult {
+        let primaryID = byID[sessionID]?.id ?? sessionID
+        let result = await applyModelChange(model, for: sessionID)
+        switch result {
+        case .switched, .stagedForNextMessage: modelChoices.pickReasons[primaryID] = nil
+        case .restarted(let from, let to): modelChoices.move(from: from, to: to)
+        case .needsNewSession, .failed: break
+        }
+        return result
+    }
+
+    private func applyModelChange(_ model: ModelRef, for sessionID: String) async -> ModelChangeResult {
         guard let session = byID[sessionID] else { return .failed }
         let primaryID = session.id
         guard !restartingSessionIDs.contains(primaryID) else { return .failed }
@@ -108,11 +109,16 @@ extension SessionStore {
             defer { restartingSessionIDs.remove(primaryID) }
             if await canStartOver(session) {
                 let wasSelected = selectedSessionID == primaryID
+                // `newSession` selects the replacement; what was on screen is put back where the window should not move.
+                let previousSelection = selectedSessionID
+                func restorePreviousSelection() {
+                    if previousSelection.map({ byID[$0] != nil }) ?? true { select(previousSelection) }
+                }
                 do {
                     let worktree = worktree(for: primaryID)
                     let replacement = try await newSession(directory: session.directory, model: model, permissionMode: session.permissionMode)
                     let stillUnused = byID[primaryID] === session
-                        && session.items.isEmpty
+                        && Self.holdsNoMessages(session)
                         && !session.isWorking
                         && session.pendingPermissions.isEmpty
                         && queue(for: primaryID).isEmpty
@@ -120,9 +126,7 @@ extension SessionStore {
                         && !threadLinks.hasLinks(for: primaryID)
                     if !stillUnused {
                         await delete(replacement.id)
-                        if wasSelected, byID[primaryID] != nil {
-                            select(primaryID)
-                        }
+                        restorePreviousSelection()
                         guard byID[primaryID] === session else { return .failed }
                         pendingNextModel[primaryID] = model
                         return .stagedForNextMessage(model)
@@ -135,6 +139,8 @@ extension SessionStore {
                     if let extra = extraFolders[primaryID] { extraFolders[replacement.id] = extra }
                     pendingNextModel[primaryID] = nil
                     await delete(primaryID)
+                    // Changed while another session was on screen (from the iPhone, say): that one stays on screen.
+                    if !wasSelected { restorePreviousSelection() }
                     return .restarted(from: primaryID, to: replacement.id)
                 } catch {
                     if !askToTrust(after: error, model: model, retry: .changeModel(sessionID: primaryID, model: model)) {
@@ -193,7 +199,12 @@ extension SessionStore {
               (sessionAgentIDs[session.id] ?? []).isEmpty,
               children(of: session.id).isEmpty, !threadLinks.hasLinks(for: session.id) else { return false }
         if !session.transcriptLoaded { await loadSession(session.id) }
-        return !session.items.contains { item in
+        return Self.holdsNoMessages(session)
+    }
+
+    /// True when the transcript has nothing but notices and errors (a slash command's note, a failed load).
+    static func holdsNoMessages(_ session: SessionModel) -> Bool {
+        !session.items.contains { item in
             switch item {
             case .notice, .error: false
             default: true

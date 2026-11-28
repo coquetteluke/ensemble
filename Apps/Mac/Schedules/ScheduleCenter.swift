@@ -19,8 +19,15 @@ final class ScheduleCenter {
     @ObservationIgnored private var workspaceObservers: [any NSObjectProtocol] = []
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
     @ObservationIgnored private var activityTask: Task<Void, Never>?
-    /// Sessions whose keep-awake switch a run turned on (turned off again when the run ends).
-    @ObservationIgnored private var heldForRuns: Set<String> = []
+    /// Sessions whose keep-awake switch a run turned on (turned off again when the run ends). Saved like the switches
+    /// themselves, so a switch turned on by a run that Ensemble quit or crashed during is turned off at the next launch.
+    @ObservationIgnored private var heldForRuns: Set<String> = [] {
+        didSet { if savesHolds { UserDefaults.standard.set(heldForRuns.sorted(), forKey: Self.heldForRunsKey) } }
+    }
+    /// False for sample data, which never touches the saved holds.
+    @ObservationIgnored private var savesHolds = false
+
+    static let heldForRunsKey = "scheduleKeepAwakeHolds"
 
     /// Starts the scheduler for `store`. Sample data keeps its tasks in memory and never touches the saved file.
     func start(store: SessionStore, preview: Bool) {
@@ -29,11 +36,14 @@ final class ScheduleCenter {
         scheduler.onRunStarted = { [weak self] task, run in self?.runStarted(task, run) }
         scheduler.onRunEnded = { [weak self] _, run in self?.runEnded(run) }
         self.scheduler = scheduler
+        savesHolds = !preview
+        if savesHolds { heldForRuns = Set(UserDefaults.standard.stringArray(forKey: Self.heldForRunsKey) ?? []) }
         // The Background popover lists the tasks' next runs with Run now and Pause.
         store.background.scheduler = scheduler
         observe(scheduler)
         Task {
             await scheduler.start(runner: store)
+            self.releaseLeftoverHolds(scheduler)
             self.updateActivity()
         }
     }
@@ -102,6 +112,18 @@ final class ScheduleCenter {
         guard let sessionID = run.sessionID, heldForRuns.remove(sessionID) != nil, let power else { return }
         let holder = PowerHolderID.session(sessionID)
         if power.level(for: holder) == .awake { power.setKeepAwake(false, for: holder) }
+    }
+
+    /// Switches turned on by runs of an earlier launch that are no longer going (Ensemble quit or crashed while they
+    /// ran, so their end was never seen): turned off now. A run still working turns its switch off when it ends.
+    private func releaseLeftoverHolds(_ scheduler: TaskScheduler) {
+        guard let power else { return }
+        let going = Set(scheduler.runs.filter { $0.status.isActive }.compactMap(\.sessionID))
+        for sessionID in heldForRuns.subtracting(going) {
+            heldForRuns.remove(sessionID)
+            let holder = PowerHolderID.session(sessionID)
+            if power.level(for: holder) == .awake { power.setKeepAwake(false, for: holder) }
+        }
     }
 }
 

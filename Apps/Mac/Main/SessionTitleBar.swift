@@ -21,6 +21,8 @@ struct SessionTitleControl: View {
     @State private var confirmDelete = false
     @State private var hoveringTitle = false
     @State private var hoveringMenu = false
+    /// The menu's place in `OpenMenu`, so it closes when a row's menu opens and the other way round.
+    @State private var menuID = UUID()
     @FocusState private var fieldFocused: Bool
 
     private var attention: AttentionCenter { injectedAttention ?? .shared }
@@ -34,10 +36,18 @@ struct SessionTitleControl: View {
             }
             menuButton
         }
-        .onChange(of: session.id) {
+        .onChange(of: session.id) { oldID, _ in
+            // Opening another session is a click elsewhere too: the rename is saved for the session it was typed for.
+            if renaming, let old = store.session(oldID), let title = SessionMenu.cleanedTitle(draft, current: old.title) {
+                Task { await store.rename(oldID, to: title) }
+            }
             renaming = false
             showMenu = false
         }
+        .onChange(of: showMenu) { _, open in
+            if open { OpenMenu.shared.opened(menuID) { showMenu = false } } else { OpenMenu.shared.closed(menuID) }
+        }
+        .onDisappear { OpenMenu.shared.closed(menuID) }
         .onChange(of: window.renameRequestToken) { beginRename() }
         .onChange(of: fieldFocused) { _, focused in
             // Clicking anywhere else saves, like a Finder rename. The keyboard stays where the click put it.
@@ -196,18 +206,24 @@ struct SessionTitleControl: View {
     }
 
     /// The menu's state for the session on screen. From the title row "Open in Split" brings the next session in
-    /// beside this one, so it follows the same rule as the palette's command.
+    /// beside this one, so it is enabled only when `openNextBeside` has a session to bring: one no pane shows yet.
     var menuState: SessionMenuState {
         let id = session.id
-        let canSplit = window.split.isActive
-            ? !window.split.isFull
-            : store.sessions.contains { !$0.isSubagent && !$0.info.archived && $0.id != id }
+        let shown = Set(window.split.panes.map(\.sessionID) + [store.selectedSessionID].compactMap { $0 })
+        let canSplit = !(window.split.isActive && window.split.isFull)
+            && attention.sessionOrder(store: store).contains { !shown.contains($0.id) }
+        // Fork asks the session's own engine (Gemini through agy cannot fork) and is refused in a thread that
+        // switched engines, as `SessionStore.fork` does.
+        let primaryID = store.primarySessionID(for: id)
+        let canFork = store.supportsHistory
+            && ((store.engine as? any EngineForkAvailability)?.canFork(primaryID) ?? true)
+            && !store.threadLinks.hasLinks(for: primaryID)
         return SessionMenuState(
             pinned: attention.marks.isPinned(id),
             unread: attention.marks.isUnread(id),
             completed: attention.marks.isCompleted(id),
             archived: session.info.archived,
-            canFork: store.supportsHistory,
+            canFork: canFork,
             canOpenBeside: canSplit,
             shownInSplit: false,
             isSubagent: session.isSubagent
@@ -252,7 +268,8 @@ struct SessionTitleControl: View {
                 directory: current.directory,
                 modelName: store.modelName(current.info.model),
                 items: current.items,
-                agents: store.agents
+                agents: store.agents,
+                attachments: current.attachments
             )
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(markdown, forType: .string)
@@ -326,8 +343,24 @@ struct EscapeKeyMonitor: View {
     var onKey: ((Character) -> Bool)? = nil
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var monitor: Any?
+    @State private var handlers = Handlers()
+
+    /// The handlers of the latest draw. The monitor is set up once and reads them here, so a key pressed after the
+    /// view changed (another session on screen, a row replaced) acts on what is shown, not on what was there when it
+    /// opened.
+    @MainActor
+    private final class Handlers {
+        var onEscape: () -> Void = {}
+        var onKey: ((Character) -> Bool)?
+
+        func update(onEscape: @escaping () -> Void, onKey: ((Character) -> Bool)?) {
+            self.onEscape = onEscape
+            self.onKey = onKey
+        }
+    }
 
     var body: some View {
+        let _ = handlers.update(onEscape: onEscape, onKey: onKey)
         Color.clear
             .onAppear(perform: sync)
             .onChange(of: isActive) { sync() }
@@ -340,15 +373,16 @@ struct EscapeKeyMonitor: View {
 
     private func install() {
         guard monitor == nil else { return }
+        let handlers = handlers
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             guard modifiers.isEmpty, !MainActor.assumeIsolated({ Self.leavesKeysAlone(for: event) }) else { return event }
             if event.keyCode == 53 {
-                MainActor.assumeIsolated { onEscape() }
+                MainActor.assumeIsolated { handlers.onEscape() }
                 return nil
             }
-            guard let onKey, let key = event.charactersIgnoringModifiers?.lowercased().first else { return event }
-            return MainActor.assumeIsolated { onKey(key) } ? nil : event
+            guard let key = event.charactersIgnoringModifiers?.lowercased().first else { return event }
+            return MainActor.assumeIsolated { handlers.onKey?(key) ?? false } ? nil : event
         }
     }
 

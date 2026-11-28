@@ -177,8 +177,16 @@ public enum ModelCatalog {
         if let slash = raw.lastIndex(of: "/") { raw = String(raw[raw.index(after: slash)...]) }
         var tagged = false
         if let colon = raw.firstIndex(of: ":") {
-            raw = String(raw[..<colon])
-            tagged = true
+            if LocalModel.runsElsewhere(providerID: model.ref.providerID, modelID: model.ref.id) {
+                // An Ollama cloud model: after the colon is its size, which names a different model (`gpt-oss:20b-cloud`
+                // and `gpt-oss:120b-cloud`). Only the `cloud` word is dropped.
+                var size = String(raw[raw.index(after: colon)...])
+                size = size == "cloud" ? "" : String(size.dropLast("-cloud".count))
+                raw = String(raw[..<colon]) + (size.isEmpty ? "" : "-" + size)
+            } else {
+                raw = String(raw[..<colon])
+                tagged = true
+            }
         }
         let nameTags = parenthesized(model.name)
         var tokens = expand(raw.split(whereSeparator: { $0 == "-" || $0 == "_" || $0 == " " }).map(String.init))

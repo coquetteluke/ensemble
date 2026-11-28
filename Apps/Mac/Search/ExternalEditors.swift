@@ -72,6 +72,19 @@ enum ExternalEditors {
                     let process = Process()
                     process.executableURL = xed
                     process.arguments = ["--line", String(line), link.path]
+                    // The Xcode found here, even while xcode-select still points at the Command Line Tools (where
+                    // /usr/bin/xed starts, then exits saying it needs Xcode).
+                    var environment = ProcessInfo.processInfo.environment
+                    environment["DEVELOPER_DIR"] = editor.appURL.appendingPathComponent("Contents/Developer").path
+                    process.environment = environment
+                    // xed that ends in an error opened nothing: open the file without the line instead.
+                    let appURL = editor.appURL
+                    process.terminationHandler = { ended in
+                        guard ended.terminationStatus != 0 else { return }
+                        Task { @MainActor in
+                            NSWorkspace.shared.open([fileURL], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+                        }
+                    }
                     if (try? process.run()) != nil { return }
                 }
             }

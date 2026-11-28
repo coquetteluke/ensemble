@@ -222,21 +222,22 @@ struct ComposerMoreItems: Equatable {
     var workInCopy = false
     var attach = false
     var keepAwake = false
+    var promptLibrary = false
 
-    var isEmpty: Bool { !(effort || fast || workInCopy || attach || keepAwake) }
+    var isEmpty: Bool { !(effort || fast || workInCopy || attach || keepAwake || promptLibrary) }
 
     /// "Effort, Fast mode, Attach files": the tooltip says what is inside.
     var summary: String {
         [effort ? "Effort" : nil, fast ? "Fast mode" : nil, workInCopy ? "Work in a copy" : nil,
-         attach ? "Attach files" : nil, keepAwake ? "Keep Mac awake" : nil]
+         attach ? "Attach files" : nil, promptLibrary ? "Prompt library" : nil, keepAwake ? "Keep Mac awake" : nil]
             .compactMap { $0 }
             .joined(separator: ", ")
     }
 }
 
 /// The "..." button in a narrow composer's row: the app's own menu with the effort levels, fast mode, the "Work in a
-/// copy" switch, Attach files and the Keep awake switches, whichever the row moved out. Its icon turns accent while
-/// fast mode is on inside it.
+/// copy" switch, Attach files, the Prompt library and the Keep awake switches, whichever the row moved out. Its icon
+/// turns accent while fast mode is on inside it.
 struct ComposerMoreMenu: View {
     let store: SessionStore
     let session: SessionModel
@@ -244,6 +245,8 @@ struct ComposerMoreMenu: View {
     let items: ComposerMoreItems
     let options: ModelOptions?
     let onAttach: () -> Void
+    /// Opens the Prompt library, after the menu has closed (the library's popover opens from this button).
+    var onPromptLibrary: () -> Void = {}
     @Environment(\.theme) private var theme
     @Environment(PowerController.self) private var power: PowerController?
     @State private var hovering = false
@@ -290,12 +293,13 @@ struct ComposerMoreMenu: View {
                 setFastMode: { on in Task { await store.setFastMode(on, for: id) } },
                 setWorkInCopy: { on in WorktreeStatusControls.setWorkInCopy(on, session: session, store: store, window: window) },
                 attach: onAttach,
+                openPromptLibrary: onPromptLibrary,
                 setKeepAwake: { on in power?.setKeepAwake(on, for: holder) },
                 setLidLock: { on in power?.setLidLock(on, for: holder) }))
     }
 
-    /// The menu's rows: Effort with a check on the level in use, the switches, then Attach files and the Keep awake
-    /// switches. A switch that cannot be used now is greyed out and says why.
+    /// The menu's rows: Effort with a check on the level in use, the switches, then Attach files, the Prompt library
+    /// and the Keep awake switches. A switch that cannot be used now is greyed out and says why.
     static func sections(items: ComposerMoreItems, effortLevels: [EffortLevel], effort: EffortLevel?, fastMode: Bool,
                          workInCopy: Bool, workInCopyBlocked: String?, keepAwake: Bool?, lidLock: Bool?,
                          actions: ComposerMoreActions) -> [AppMenuSection] {
@@ -325,6 +329,11 @@ struct ComposerMoreMenu: View {
         if items.attach {
             more.append(AppMenuItem(id: "attach", title: "Attach files\u{2026}", symbol: "paperclip", action: actions.attach))
         }
+        if items.promptLibrary {
+            // The library's search field takes the keyboard.
+            more.append(AppMenuItem(id: "prompts", title: "Prompt library\u{2026}", symbol: "text.book.closed", movesKeyboard: true,
+                                    action: actions.openPromptLibrary))
+        }
         if items.keepAwake, let keepAwake {
             more.append(AppMenuItem(id: "awake", title: "Keep Mac awake", symbol: "cup.and.saucer", mark: .toggle(keepAwake)) {
                 actions.setKeepAwake(!keepAwake)
@@ -347,6 +356,7 @@ struct ComposerMoreActions {
     var setFastMode: (Bool) -> Void = { _ in }
     var setWorkInCopy: (Bool) -> Void = { _ in }
     var attach: () -> Void = {}
+    var openPromptLibrary: () -> Void = {}
     var setKeepAwake: (Bool) -> Void = { _ in }
     var setLidLock: (Bool) -> Void = { _ in }
 }

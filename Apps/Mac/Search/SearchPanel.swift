@@ -88,7 +88,8 @@ struct SearchPanel: View {
                         .padding(.vertical, theme.z(6))
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
-                .frame(height: min(max(contentHeight, theme.z(60)), theme.z(470)))
+                // As tall as the rows up to 470, and shorter when the window leaves less room (a high zoom).
+                .frame(minHeight: theme.z(60), maxHeight: min(max(contentHeight, theme.z(60)), theme.z(470)))
                 .onChange(of: search.selection) {
                     guard rows.indices.contains(search.selection) else { return }
                     proxy.scrollTo(rows[search.selection].id)

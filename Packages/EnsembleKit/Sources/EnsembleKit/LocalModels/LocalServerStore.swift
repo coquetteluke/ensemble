@@ -75,16 +75,24 @@ public final class LocalServerStore {
     /// The saved servers Ensemble may still ask.
     public var localServers: [LocalServer] { servers.compactMap(\.server) }
 
-    /// Saves `server`, replacing one with the same id.
-    public func add(_ server: LocalServer) {
+    /// Saves `server`, replacing one with the same id. Returns false when the file could not be written: the list is
+    /// then left as it was, so it never holds a server that would be gone after a relaunch, and `saveError` says why.
+    @discardableResult
+    public func add(_ server: LocalServer) -> Bool {
         let saved = SavedLocalServer(server)
+        let before = servers
         if let index = servers.firstIndex(where: { $0.id == saved.id }) {
-            guard servers[index] != saved else { return }
+            guard servers[index] != saved else { return true }
             servers[index] = saved
         } else {
             servers.append(saved)
         }
         save()
+        guard saveError == nil else {
+            servers = before
+            return false
+        }
+        return true
     }
 
     /// Forgets the server `id` and its tool tests.

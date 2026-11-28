@@ -138,7 +138,11 @@ final class DictationController {
     private func received(_ text: String, isFinal: Bool, generation current: Int) {
         guard generation == current, engine != nil else { return }
         onText?(text)
-        if isFinal { tearDown(notify: true) }
+        // A result that ended dictation by itself (the recogniser's time limit): the button stops showing recording.
+        if isFinal {
+            tearDown(notify: true)
+            if phase == .recording { phase = .idle }
+        }
     }
 
     private func ended(_ message: String?, generation current: Int) {

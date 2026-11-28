@@ -41,6 +41,8 @@ struct WorktreeStatusControls: View {
     struct PendingSwitch: Identifiable {
         let branch: String
         let changes: [String]
+        /// The session whose copy it switches. The question shows only while that session is on screen.
+        var sessionID: String?
         var id: String { branch }
     }
 
@@ -92,7 +94,7 @@ struct WorktreeStatusControls: View {
             if changes.isEmpty {
                 switchBranch(branch, sessionID: session.id, store: store)
             } else {
-                ask(PendingSwitch(branch: branch, changes: changes))
+                ask(PendingSwitch(branch: branch, changes: changes, sessionID: session.id))
             }
         }
     }
@@ -130,12 +132,18 @@ struct WorktreeStatusTasks: ViewModifier {
             .onChange(of: showBranches) {
                 if showBranches { Task { await store.loadBranches(for: session.id) } }
             }
+            // The line stays when the window shows another session: a question about the copy shown before goes.
+            .onChange(of: session.id) { pendingSwitch = nil }
             // Asked in a popover over the line under the composer, where the branch chip is.
             .questionPopover(question, arrowEdge: .top, width: 320)
     }
 
+    /// Shown only while the session the branch was picked in is on screen, and it switches that session's copy.
     private var question: Binding<AppQuestion?> {
-        Binding(get: { pendingSwitch.map { WorktreeStatusControls.switchQuestion($0, sessionID: session.id, store: store) } },
+        Binding(get: {
+                    guard let pending = pendingSwitch, let sessionID = pending.sessionID, sessionID == session.id else { return nil }
+                    return WorktreeStatusControls.switchQuestion(pending, sessionID: sessionID, store: store)
+                },
                 set: { if $0 == nil { pendingSwitch = nil } })
     }
 }

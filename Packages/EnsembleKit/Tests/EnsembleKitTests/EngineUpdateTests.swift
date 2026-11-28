@@ -137,9 +137,10 @@ import Testing
         manager.startupAttempts = 1
         await manager.restartService()
         #expect(calls(log) == ["--version", "service restart"])
-        // The next check is an ordinary one.
+        // The next check is an ordinary one. The fake service never comes up, so the restart left the status failed,
+        // and a check after a failure asks the copy's version again (it may have been replaced) before starting.
         await manager.checkNow()
-        #expect(calls(log) == ["--version", "service restart", "service start"])
+        #expect(calls(log) == ["--version", "service restart", "--version", "service start"])
     }
 
     // MARK: A service that is running

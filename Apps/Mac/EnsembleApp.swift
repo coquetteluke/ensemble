@@ -85,7 +85,9 @@ final class AppEngine {
         let remoteControl = RemoteControlController(
             host: remoteHost,
             tokenStore: Self.usePreview ? InMemoryRemoteTokenStore() : KeychainRemoteTokenStore(),
-            identityStore: Self.usePreview ? InMemoryRelayIdentityStore() : KeychainRelayIdentityStore())
+            identityStore: Self.usePreview ? InMemoryRelayIdentityStore() : KeychainRelayIdentityStore(),
+            // Sample data never saves Remote Control settings, so the real app never starts listening because of them.
+            defaults: Self.usePreview ? InMemoryDefaults() : .standard)
         remote = remoteControl
         // Sample data keeps its rooms in memory and never runs git, so it never touches saved rooms or real folders.
         let roomsController = RoomsController(api: newStore.engine,
@@ -165,7 +167,6 @@ struct EnsembleApp: App {
     @State private var search = SearchCenter()
     @State private var power = PowerController.makeForMac()
     @AppStorage("appearance") private var appearance = AppearanceSetting.dark.rawValue
-    @AppStorage(Zoom.storageKey) private var zoom = 1.0
 
     init() {
         // `--render-snapshots <dir>` writes PNGs of key views and quits before any window opens.
@@ -225,26 +226,6 @@ struct EnsembleApp: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-
-        Window("Pair iPhone", id: "pair-iphone") {
-            Group {
-                if let remote = app.remote {
-                    ScrollView {
-                        RemoteControlSettingsView(controller: remote)
-                            .padding(24)
-                    }
-                } else {
-                    EngineStatusView(status: app.status, installedVersion: app.manager.installedVersion,
-                                     retry: app.retry, restart: app.restartService,
-                                     checkAgain: { _ = await app.manager.checkNow() })
-                }
-            }
-            .frame(minWidth: 520, minHeight: 580)
-            .ensembleTheme()
-            .environment(\.zoom, CGFloat(Zoom.clamped(zoom)))
-            .preferredColorScheme(colorScheme)
-        }
-        .defaultSize(width: 520, height: 600)
     }
 }
 

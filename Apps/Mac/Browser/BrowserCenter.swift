@@ -62,9 +62,15 @@ final class BrowserCenter {
         }
     }
 
-    /// Server lines that name an error or a warning get that level, so "Console errors" can send them.
+    /// Server lines that name an error or a warning get that level, so "Console errors" can send them. A line that only
+    /// reports none ("Found 0 errors", "no warnings", "failed: 0") or names Next.js's own /_error page does not count.
     static func level(of text: String) -> BrowserConsoleLine.Level {
         let lower = text.lowercased()
+            .replacingOccurrences(of: #"\b(errors?|warnings?|failures?|failed|exceptions?)\s*[:=]\s*0\b"#,
+                                  with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\b(0|no|zero|without)\s+(errors?|warnings?|failures?|failed|exceptions?)\b"#,
+                                  with: "", options: .regularExpression)
+            .replacingOccurrences(of: "/_error", with: "")
         if lower.contains("error") || lower.contains("failed") || lower.contains("exception") { return .error }
         if lower.contains("warn") { return .warn }
         return .log
@@ -80,6 +86,13 @@ struct BrowserWindowSync: ViewModifier {
         content.onChange(of: closedOwners) { _, closed in
             guard store.isLoaded, !isSnapshot, !closed.isEmpty else { return }
             BrowserCenter.shared.close(owners: closed)
+        }
+        // Archiving a session closes its browser and servers. A session opened while already archived keeps the
+        // ones it starts (until it is deleted or the app quits): only a session that becomes archived counts.
+        .onChange(of: archivedSessions) { old, new in
+            guard store.isLoaded, !isSnapshot else { return }
+            let closed = new.subtracting(old).intersection(BrowserCenter.shared.owners)
+            if !closed.isEmpty { BrowserCenter.shared.close(owners: closed.sorted()) }
         }
         // The agent tools' keys and cards of sessions that were archived or deleted.
         .onChange(of: closedAgentSessions) { _, closed in
@@ -101,11 +114,16 @@ struct BrowserWindowSync: ViewModifier {
         return ids.filter { sessions[$0].map { $0.info.archived } ?? true }.sorted()
     }
 
-    /// Browser owners whose session is gone or archived.
+    /// Browser owners whose session is gone.
     private var closedOwners: [String] {
         let owners = BrowserCenter.shared.owners
         guard !owners.isEmpty else { return [] }
-        let sessions = Dictionary(store.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return owners.filter { sessions[$0].map { $0.info.archived } ?? true }
+        let sessions = Set(store.sessions.map(\.id))
+        return owners.filter { !sessions.contains($0) }
+    }
+
+    /// Sessions archived now.
+    private var archivedSessions: Set<String> {
+        Set(store.sessions.filter(\.info.archived).map(\.id))
     }
 }

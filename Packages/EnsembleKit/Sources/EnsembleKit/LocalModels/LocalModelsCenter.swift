@@ -74,7 +74,7 @@ public final class LocalModelsCenter {
     @ObservationIgnored public let serverStore: LocalServerStore
     /// Ensemble's entries in OpenCode's config file. Nil for a center that never writes it (previews, snapshots).
     @ObservationIgnored public let providerConfig: OpenCodeProviderConfig?
-    @ObservationIgnored private let baseServers: [LocalServer]
+    @ObservationIgnored private var baseServers: [LocalServer]
     @ObservationIgnored private let lookForGroups: [[LocalServer]]
     @ObservationIgnored private let probe: any LocalRuntimeProbing
     @ObservationIgnored private let launcher: any LocalRuntimeLauncher
@@ -89,6 +89,8 @@ public final class LocalModelsCenter {
     @ObservationIgnored private var lastLookForOthers: Date?
     /// Other runtimes found on their default addresses, asked at every check while they answer.
     @ObservationIgnored private var found: [LocalServer] = []
+    /// How many answers `record` took for each server, so a check that asked before one of them keeps the newer answer.
+    @ObservationIgnored private var recorded: [String: Int] = [:]
 
     /// - Parameters:
     ///   - servers: the servers always shown before the added ones.
@@ -239,6 +241,8 @@ public final class LocalModelsCenter {
 
     /// Changes the servers always shown before the added ones. What is known about a server that stays is kept.
     public func setServers(_ servers: [LocalServer]) {
+        // Kept for when the added servers change, so those changes do not bring the old servers back.
+        baseServers = servers
         let next = servers + serverStore.localServers.filter { added in !servers.contains { $0.id == added.id } }
         guard next != self.servers else { return }
         self.servers = next
@@ -248,6 +252,19 @@ public final class LocalModelsCenter {
             onChange()
         }
         lastChecked = nil
+    }
+
+    /// Looks at Ollama and LM Studio where the engine reaches them. `baseURLs` is the engine's base address for each
+    /// provider id (`http://192.168.1.50:11434/v1`; OpenCode's config can move it with `settings.baseURL`). A runtime
+    /// the engine reaches at another local address is looked at there. One it reaches at a public address is not looked
+    /// at, so nothing is said against its models. A provider not in `baseURLs` stays at its default address.
+    public func followEngineAddresses(_ baseURLs: [String: String]) {
+        let servers = LocalRuntime.known.compactMap { runtime -> LocalServer? in
+            guard let text = baseURLs[runtime.id], let root = LocalAddress.root(fromTyped: text),
+                  !LocalServer.sameAddress(root, runtime.defaultAddress) else { return LocalServer(runtime) }
+            return LocalAddress.isLocal(root) ? LocalServer(runtime, root: root) : nil
+        }
+        setServers(servers)
     }
 
     /// The servers always shown, after the added servers changed.
@@ -290,6 +307,7 @@ public final class LocalModelsCenter {
         let servers = self.servers
         let found = self.found
         let probe = self.probe
+        let recordedBefore = recorded
         // Addresses a shown or found server already covers are not looked at again.
         let covered = servers.map(\.root) + found.map(\.root)
         let groups = lookForOthers ? lookForGroups.filter { group in
@@ -335,6 +353,11 @@ public final class LocalModelsCenter {
         var next: [LocalServerStatus] = []
         // The servers may have changed while they were asked: only those still looked at are kept.
         for server in servers where self.servers.contains(server) {
+            // A start took an answer while this check waited: it is newer than the one this check got.
+            if recorded[server.id] != recordedBefore[server.id], let current = status(for: server.id) {
+                next.append(current)
+                continue
+            }
             let (status, forgiven) = status(of: server, answer: shown[server.id] ?? .timedOut)
             next.append(status)
             if forgiven { clear = false }
@@ -426,6 +449,7 @@ public final class LocalModelsCenter {
 
     private func record(_ answer: LocalProbeAnswer, for server: LocalServer) {
         guard servers.contains(server) else { return }
+        recorded[server.id, default: 0] += 1
         let (status, _) = status(of: server, answer: answer)
         var next = statuses
         if let index = next.firstIndex(where: { $0.id == server.id }) {
@@ -551,13 +575,21 @@ public final class LocalModelsCenter {
     }
 
     /// True when the server `serverID` was added by the user, and the models in its entry in OpenCode's config are not
-    /// the chat models it serves now. Only known while the server runs.
+    /// the chat models it serves now, or the engine has a model's tool calling from the entry other than it would be
+    /// written now (a tool test answered differently after the entry was written). Only known while the server runs.
     public func entryIsOutOfDate(_ serverID: String, engineModels: [ModelInfo]) -> Bool {
         guard let status = status(for: serverID), status.isRunning, status.server.origin == .added else { return false }
-        guard case .listed(let ids) = registration(of: status, engineModels: engineModels.filter { $0.ref.providerID == serverID }) else {
+        let listed = engineModels.filter { $0.ref.providerID == serverID }
+        guard case .listed(let ids) = registration(of: status, engineModels: listed) else {
             return false
         }
-        return ids != Set(status.models.filter(\.isChatModel).map(\.modelID))
+        let chatModels = status.models.filter(\.isChatModel)
+        if ids != Set(chatModels.map(\.modelID)) { return true }
+        // The entry writes tool calling as possible unless the runtime or a test said no (`ProviderEntry`).
+        return chatModels.contains { model in
+            guard let tools = listed.first(where: { $0.ref.id == model.modelID })?.supportsTools else { return false }
+            return tools != (model.tools != .no)
+        }
     }
 
     /// Adds the server the user typed: asks it what it is and which models it has, saves it with Ensemble's other
@@ -585,7 +617,8 @@ public final class LocalModelsCenter {
             return nil
         }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let taken = Set(statuses.map(\.id) + servers.map(\.id))
+        // The ids other runtimes are found under too: a check drops a runtime it finds whose id an added server has.
+        let taken = Set(statuses.map(\.id) + servers.map(\.id) + lookForGroups.joined().map(\.id))
         let id = serverStore.newID(for: trimmedName.isEmpty ? (root.host() ?? "server") : trimmedName, taken: taken)
         let (runtime, answer) = await probe.identify(root: root, id: id)
         let shownAddress = LocalModelText.address(LocalServer(runtime, root: root))
@@ -615,7 +648,11 @@ public final class LocalModelsCenter {
             return nil
         }
         let server = LocalServer(runtime, root: root, id: id, name: trimmedName.isEmpty ? nil : trimmedName, origin: .added)
-        serverStore.add(server)
+        // Not saved, it would be gone after a relaunch while its entry stayed in OpenCode's config: nothing is written.
+        guard serverStore.add(server) else {
+            notices[key] = .problem("\(server.name) was not added. \(serverStore.saveError ?? "")")
+            return nil
+        }
         takeAddedServers()
         record(answer, for: server)
         let written = writeEntry(for: server)
@@ -639,7 +676,10 @@ public final class LocalModelsCenter {
         if status.server.origin == .added { return writeEntry(for: status.server) }
         var server = status.server
         server.origin = .added
-        serverStore.add(server)
+        guard serverStore.add(server) else {
+            notices[serverID] = .problem("\(server.name) was not added. \(serverStore.saveError ?? "")")
+            return false
+        }
         takeAddedServers()
         // The same status, now under the added server, in the added servers' place.
         statuses.removeAll { $0.id == serverID }

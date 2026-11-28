@@ -482,7 +482,7 @@ struct ClaudeStreamDecoder {
     static func friendlyError(_ text: String) -> String {
         let lower = text.lowercased()
         if lower.contains("not logged in") || lower.contains("please run /login") || (lower.contains("oauth") && lower.contains("expired")) {
-            return "Claude Code is not signed in. Run `claude auth login` in Terminal. (\(text))"
+            return "The claude command is not signed in. Run `claude auth login` in Terminal. (\(text))"
         }
         if UsageLimitText.isUsageLimit(text) || (lower.contains("rate limit") && lower.contains("plan")) {
             return "Your Claude plan's usage limit is reached. (\(text))"

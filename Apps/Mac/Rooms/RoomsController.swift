@@ -35,6 +35,10 @@ final class RoomsController {
     /// Optional preset template to prefill in the new room sheet.
     var newRoomTemplate: RoomTemplate?
     var lastError: String?
+    /// What each room's message box held when the window went elsewhere, by room id.
+    @ObservationIgnored var composerDrafts: [UUID: RoomComposerDraft] = [:]
+    /// The engine error each room's board was told to hide, by room id (kept here, not per tab, so it stays hidden).
+    var dismissedErrors: [UUID: String] = [:]
 
     /// Snapshot rendering: fixed agent activity and streaming text, by agent id.
     var activityOverride: [UUID: AgentActivity] = [:]
@@ -43,6 +47,8 @@ final class RoomsController {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     /// Sessions already looked up that belong to no room (ordinary chats), so their prompts are not looked up again.
     @ObservationIgnored private var outsideSessions: Set<String> = []
+    /// The session store `syncAgents(into:)` tags, so Delete room can take its tags off again.
+    @ObservationIgnored private weak var taggedStore: SessionStore?
 
     /// Rooms share one event connection through `SharedEventsAPI` (see there for why).
     init(api: any OpenCodeAPI, store: any RoomStore = FileRoomStore.standard, git: (any GitOps)? = ProcessGitOps()) {
@@ -306,6 +312,15 @@ final class RoomsController {
 
         syncAgents(into: store)
         let trimmedPrompt = starterPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let handsOffChat = session.items.contains { item in
+            switch item {
+            case .user, .agentText: true
+            default: false
+            }
+        }
+        // With no chat to continue from, or in a debate (which needs a question), a blank instruction leaves the room
+        // waiting for the user's first message instead of starting a run on the sentence below.
+        if trimmedPrompt.isEmpty && (!handsOffChat || mode == .debate) { return engine }
         let task = trimmedPrompt.isEmpty
             ? "Continue from the handed-off solo conversation context and collaborate on next steps."
             : trimmedPrompt
@@ -319,16 +334,45 @@ final class RoomsController {
         engines[roomID] = nil
     }
 
-    /// Removes the room's saved file. Its engine sessions stay in the session list.
+    /// Removes the room's saved file. Its engine sessions stay in the session list, as ordinary sessions.
     func delete(_ roomID: UUID) {
+        let room = state(roomID)
+        // An agent still in a turn would keep working, and spending, with no room left to manage it.
+        if let engine = engines[roomID] {
+            let working = engine.agents.filter { activity(of: $0.id, in: engine) == .working }.compactMap { engine.sessionID(for: $0.id) }
+            if !working.isEmpty {
+                Task { for sid in working { try? await self.api.interrupt(sid) } }
+            }
+        }
         close(roomID)
         do {
             try store.delete(roomID)
+            // `syncAgents` only adds tags: without this the sessions would act as room agents until the app restarts.
+            if let room, let sessions = taggedStore {
+                for (agentID, sid) in room.sessions where sessions.sessionAgentIDs[sid] == [agentID] {
+                    sessions.sessionAgentIDs[sid] = nil
+                }
+                for agent in room.spec.agents { sessions.agents[agent.id] = nil }
+            }
         } catch {
             lastError = "Could not delete the room: \(error.localizedDescription)"
         }
         if selectedRoomID == roomID { selectedRoomID = nil }
+        composerDrafts[roomID] = nil
+        dismissedErrors[roomID] = nil
         reload()
+    }
+
+    /// Stop in the room's header. Outside a run (a stopped room) the engine's stop does nothing, but an agent the user
+    /// messaged directly can still be in a turn: that turn is interrupted.
+    func stopRoom(_ engine: RoomEngine) async {
+        guard engine.state.phase == .stopped else {
+            await engine.stop()
+            return
+        }
+        for agent in engine.agents where activity(of: agent.id, in: engine) == .working {
+            if let sid = engine.sessionID(for: agent.id) { try? await api.interrupt(sid) }
+        }
     }
 
     // MARK: Status for the sidebar
@@ -379,6 +423,7 @@ final class RoomsController {
     func syncAgents(into store: SessionStore) {
         Self.live = self
         AgentToolsCenter.shared.rooms = self
+        taggedStore = store
         for room in rooms {
             for agent in room.spec.agents {
                 if store.agents[agent.id] != agent { store.agents[agent.id] = agent }
@@ -435,9 +480,13 @@ final class RoomsController {
         }
     }
 
-    /// The live transcript of one agent's own session, loading it the first time.
+    /// The live transcript of one agent's own session, loading it the first time, and again when the last load failed.
     func transcript(for sessionID: String, agentID: UUID) -> AgentTranscript {
-        if let existing = transcripts[sessionID] { return existing }
+        if let existing = transcripts[sessionID] {
+            // A load that failed (the engine restarting, say) is tried again whenever the transcript is opened.
+            if existing.loadFailed { Task { await self.loadTranscript(existing) } }
+            return existing
+        }
         let model = AgentTranscript(sessionID: sessionID, agentID: agentID)
         transcripts[sessionID] = model
         Task { await self.loadTranscript(model) }
@@ -458,9 +507,11 @@ final class RoomsController {
             }
             model.items = items
             model.loaded = true
+            model.loadFailed = false
         } catch {
             model.items = [.error(id: "load-\(model.sessionID)", message: "Could not load this session: \(error.localizedDescription)")]
             model.loaded = true
+            model.loadFailed = true
         }
     }
 
@@ -523,6 +574,8 @@ final class AgentTranscript {
     var items: [TranscriptItem] = []
     var resolutions: [String: PermissionResolution] = [:]
     var loaded = false
+    /// The last load failed: `items` holds only its error.
+    var loadFailed = false
 
     init(sessionID: String, agentID: UUID, items: [TranscriptItem] = [], loaded: Bool = false) {
         self.sessionID = sessionID
@@ -530,4 +583,13 @@ final class AgentTranscript {
         self.items = items
         self.loaded = loaded
     }
+}
+
+/// A room's message box as the user left it: the text, who it goes to, and the Private switch.
+struct RoomComposerDraft {
+    var text = ""
+    var recipients: [UUID] = []
+    var isPrivate = false
+
+    var isEmpty: Bool { text.isEmpty && recipients.isEmpty && !isPrivate }
 }

@@ -70,7 +70,12 @@ struct AntigravityInstall: Equatable, Sendable {
 @Observable
 final class AccountsModel {
     let store: SessionStore?
-    let openCode: OpenCodeClient?
+    /// Looked up on every use: when OpenCode comes back on a new address or password, the app swaps a new client into
+    /// the router, and the old one only reaches the service that is gone.
+    var openCode: OpenCodeClient? {
+        guard let store else { return nil }
+        return (store.engine as? EngineRouter)?.engine(OpenCodeClient.self) ?? store.engine as? OpenCodeClient
+    }
     let claude: ClaudeCodeEngine?
     /// The Gemini engine, when this run of Ensemble registered it (it does at launch, if `agy` is installed).
     let gemini: ACPEngine?
@@ -84,6 +89,8 @@ final class AccountsModel {
     private(set) var loading = false
     private(set) var loadError: String?
     private(set) var flows: [String: SignInFlow] = [:]
+    /// Notes and busy marks per row (`slot`): a provider with a browser sign-in and a key has a row for each, and what
+    /// one row does is not the other's.
     private(set) var notes: [String: AccountNote] = [:]
     private(set) var busy: Set<String> = []
 
@@ -92,11 +99,9 @@ final class AccountsModel {
     init(store: SessionStore) {
         self.store = store
         if let router = store.engine as? EngineRouter {
-            openCode = router.engine(OpenCodeClient.self)
             claude = router.engine(ClaudeCodeEngine.self)
             gemini = router.registration(id: ACPAgentRegistry.antigravity.id)?.engine as? ACPEngine
         } else {
-            openCode = store.engine as? OpenCodeClient
             claude = store.engine as? ClaudeCodeEngine
             gemini = nil
         }
@@ -106,7 +111,6 @@ final class AccountsModel {
     init(integrations: [OpenCodeIntegration], claudeState: ClaudeAuthState?, claudeLimits: ClaudePlanLimits?,
          antigravity: AntigravityInstall?) {
         store = nil
-        openCode = nil
         claude = nil
         gemini = nil
         self.integrations = integrations
@@ -130,6 +134,19 @@ final class AccountsModel {
                                        signedIn: geminiAuth?.signedIn, problem: geminiAuth?.problem, modelCount: models)
     }
     var hasClaudeEngine: Bool { claude != nil || claudeState != nil }
+
+    /// Where a row's note and busy mark are kept: the provider and the kind of method the row shows.
+    static func slot(_ integrationID: String, _ method: OpenCodeIntegration.Method.Kind) -> String {
+        "\(integrationID)|\(method.rawValue)"
+    }
+
+    func note(_ integrationID: String, _ method: OpenCodeIntegration.Method.Kind) -> AccountNote? {
+        notes[Self.slot(integrationID, method)]
+    }
+
+    func isBusy(_ integrationID: String, _ method: OpenCodeIntegration.Method.Kind) -> Bool {
+        busy.contains(Self.slot(integrationID, method))
+    }
 
     // MARK: Lists
 
@@ -210,31 +227,39 @@ final class AccountsModel {
         await store?.refreshProviders()
     }
 
-    private func run(_ id: String, success: String?, failure: String, _ body: () async throws -> Void) async {
-        busy.insert(id)
-        notes[id] = nil
-        defer { busy.remove(id) }
+    private func run(_ id: String, _ method: OpenCodeIntegration.Method.Kind, success: String?, failure: String,
+                     _ body: () async throws -> Void) async {
+        let slot = Self.slot(id, method)
+        busy.insert(slot)
+        notes[slot] = nil
+        defer { busy.remove(slot) }
         do {
             try await body()
-            if let success { notes[id] = AccountNote(text: success, isError: false) }
+            if let success { notes[slot] = AccountNote(text: success, isError: false) }
             await reload(id)
         } catch {
-            notes[id] = AccountNote(text: "\(failure): \(error.localizedDescription)", isError: true)
+            notes[slot] = AccountNote(text: "\(failure): \(error.localizedDescription)", isError: true)
         }
     }
 
     // MARK: Keys
 
+    /// True when a required field of the key's form is empty, which the row's note then names. Nothing is sent then,
+    /// so the row keeps the typed key for the next try.
+    func keyFieldMissing(_ integration: OpenCodeIntegration, values: [String: String]) -> Bool {
+        let fields = integration.keyMethod?.fields ?? []
+        guard let missing = OpenCodeIntegration.FormField.missing(in: fields, values: values).first else { return false }
+        notes[Self.slot(integration.id, .key)] = AccountNote(text: "Fill in \(missing.title ?? missing.key).", isError: true)
+        return true
+    }
+
     func saveKey(_ integration: OpenCodeIntegration, key: String, values: [String: String]) async -> Bool {
         guard let openCode else { return false }
+        guard !keyFieldMissing(integration, values: values) else { return false }
         let fields = integration.keyMethod?.fields ?? []
-        if let missing = OpenCodeIntegration.FormField.missing(in: fields, values: values).first {
-            notes[integration.id] = AccountNote(text: "Fill in \(missing.title ?? missing.key).", isError: true)
-            return false
-        }
         let answer = OpenCodeIntegration.FormField.answer(for: fields, values: values)
         var saved = false
-        await run(integration.id, success: "Saved", failure: "Could not save the key") {
+        await run(integration.id, .key, success: "Saved", failure: "Could not save the key") {
             try await openCode.connectKey(integrationID: integration.id, key: key, answer: answer)
             saved = true
         }
@@ -244,7 +269,7 @@ final class AccountsModel {
     /// Removes stored keys only; a browser sign-in for the same provider stays.
     func removeKey(_ integration: OpenCodeIntegration) async {
         guard let openCode else { return }
-        await run(integration.id, success: "Removed", failure: "Could not remove the key") {
+        await run(integration.id, .key, success: "Removed", failure: "Could not remove the key") {
             try await openCode.removeCredentials(integrationID: integration.id, method: .key)
         }
     }
@@ -254,18 +279,18 @@ final class AccountsModel {
     func connectExternal(_ integration: OpenCodeIntegration, method: OpenCodeIntegration.Method, values: [String: String]) async {
         guard let openCode, let methodID = method.methodID else { return }
         if let missing = OpenCodeIntegration.FormField.missing(in: method.fields, values: values).first {
-            notes[integration.id] = AccountNote(text: "Fill in \(missing.title ?? missing.key).", isError: true)
+            notes[Self.slot(integration.id, .external)] = AccountNote(text: "Fill in \(missing.title ?? missing.key).", isError: true)
             return
         }
         let answer = OpenCodeIntegration.FormField.answer(for: method.fields, values: values)
-        await run(integration.id, success: "Connected", failure: "Could not connect") {
+        await run(integration.id, .external, success: "Connected", failure: "Could not connect") {
             try await openCode.connectExternal(integrationID: integration.id, methodID: methodID, answer: answer)
         }
     }
 
     func disconnectExternal(_ integration: OpenCodeIntegration) async {
         guard let openCode else { return }
-        await run(integration.id, success: "Disconnected", failure: "Could not disconnect") {
+        await run(integration.id, .external, success: "Disconnected", failure: "Could not disconnect") {
             try await openCode.removeCredentials(integrationID: integration.id, method: .external)
         }
     }
@@ -274,14 +299,15 @@ final class AccountsModel {
 
     func startSignIn(_ integration: OpenCodeIntegration, method: OpenCodeIntegration.Method, values: [String: String]) async {
         guard let openCode, let methodID = method.methodID else { return }
+        let slot = Self.slot(integration.id, .oauth)
         if let missing = OpenCodeIntegration.FormField.missing(in: method.fields, values: values).first {
-            notes[integration.id] = AccountNote(text: "Fill in \(missing.title ?? missing.key).", isError: true)
+            notes[slot] = AccountNote(text: "Fill in \(missing.title ?? missing.key).", isError: true)
             return
         }
         await cancelSignIn(integration.id)
-        busy.insert(integration.id)
-        notes[integration.id] = nil
-        defer { busy.remove(integration.id) }
+        busy.insert(slot)
+        notes[slot] = nil
+        defer { busy.remove(slot) }
         do {
             let attempt = try await openCode.startOAuth(integrationID: integration.id, methodID: methodID,
                                                         answer: OpenCodeIntegration.FormField.answer(for: method.fields, values: values))
@@ -289,7 +315,7 @@ final class AccountsModel {
             openBrowser(attempt)
             if attempt.mode == .auto { poll(attempt) }
         } catch {
-            notes[integration.id] = AccountNote(text: "Could not start the sign-in: \(error.localizedDescription)", isError: true)
+            notes[slot] = AccountNote(text: "Could not start the sign-in: \(error.localizedDescription)", isError: true)
         }
     }
 
@@ -307,6 +333,12 @@ final class AccountsModel {
         flows[integrationID] = flow
         do {
             try await openCode.completeOAuth(integrationID: integrationID, attemptID: flow.attempt.attemptID, code: trimmed)
+            guard isCurrent(flow.attempt) else {
+                // Cancelled while the engine checked the code: show what the engine has now, and leave a newer
+                // sign-in alone.
+                await reload(integrationID)
+                return
+            }
             if flow.attempt.mode == .code {
                 await signInCompleted(integrationID)
             } else {
@@ -314,8 +346,14 @@ final class AccountsModel {
                 poll(flow.attempt)
             }
         } catch {
+            guard isCurrent(flow.attempt) else { return }
             flows[integrationID]?.phase = .failed("The code was not accepted: \(error.localizedDescription)")
         }
+    }
+
+    /// Whether `attempt` is still the sign-in on show for its provider (Cancel, or Cancel and a new sign-in, ends it).
+    private func isCurrent(_ attempt: OAuthAttempt) -> Bool {
+        flows[attempt.integrationID]?.attempt.attemptID == attempt.attemptID
     }
 
     func cancelSignIn(_ integrationID: String) async {
@@ -329,7 +367,7 @@ final class AccountsModel {
     /// Removes the browser sign-in only; a stored key for the same provider stays.
     func signOut(_ integration: OpenCodeIntegration) async {
         guard let openCode else { return }
-        await run(integration.id, success: "Signed out", failure: "Could not sign out") {
+        await run(integration.id, .oauth, success: "Signed out", failure: "Could not sign out") {
             try await openCode.removeCredentials(integrationID: integration.id, method: .oauth)
         }
     }
@@ -373,8 +411,10 @@ final class AccountsModel {
     private func signInCompleted(_ integrationID: String) async {
         pollTasks.removeValue(forKey: integrationID)?.cancel()
         flows[integrationID] = nil
-        notes[integrationID] = AccountNote(text: "Signed in", isError: false)
-        await reload(integrationID)
+        notes[Self.slot(integrationID, .oauth)] = AccountNote(text: "Signed in", isError: false)
+        // The poll task that saw the sign-in finish calls this and was just cancelled, and a cancelled task's requests
+        // fail at once: the reload runs in a task of its own.
+        await Task { await reload(integrationID) }.value
     }
 
     func stopAll() {

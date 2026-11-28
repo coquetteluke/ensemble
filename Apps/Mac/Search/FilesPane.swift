@@ -53,6 +53,8 @@ struct FilesPane: View {
             }
         }
         .background(theme.panel)
+        // A file opened from anywhere (a path in the conversation too) is shown, not left behind the tree.
+        .onChange(of: FileViewerOpens.shared.count) { showsTreeWhenNarrow = false }
     }
 
     @ViewBuilder private var viewer: some View {
@@ -96,6 +98,18 @@ struct FilesPane: View {
     }
 }
 
+/// The tree's search text and open folders, per folder, kept outside the view: the Files tab is built again when its
+/// first file opens and each time the side pane comes back to it, and the tree should still be as the user left it.
+@MainActor
+enum FileTreeMemory {
+    struct Saved {
+        var query = ""
+        var expanded: Set<String> = []
+    }
+
+    static var saved: [String: Saved] = [:]
+}
+
 /// The folder's tree: a search field, then folders that open in place and files that open in the viewer. Typing in
 /// the field lists matching files from the whole folder instead.
 struct FileTreeColumn: View {
@@ -106,10 +120,20 @@ struct FileTreeColumn: View {
     var onClose: (() -> Void)?
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var query = ""
-    @State private var expanded: Set<String> = []
+    @State private var query: String
+    @State private var expanded: Set<String>
     @State private var children: [String: [FileTreeEntry]] = [:]
     @State private var results: [FileTreeEntry]?
+
+    init(root: String, selectedPath: String?, onOpen: @escaping (String) -> Void, onClose: (() -> Void)? = nil) {
+        self.root = root
+        self.selectedPath = selectedPath
+        self.onOpen = onOpen
+        self.onClose = onClose
+        let saved = FileTreeMemory.saved[root] ?? FileTreeMemory.Saved()
+        _query = State(initialValue: saved.query)
+        _expanded = State(initialValue: saved.expanded)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -147,10 +171,20 @@ struct FileTreeColumn: View {
         .background(theme.panel)
         .task(id: root) {
             guard !isSnapshot else { return }
-            expanded = []
-            children = [root: FileTree.list(root)]
+            // This folder's own search and open folders (another session has its own), and nothing found in the last
+            // folder. The open folders are read again, so files added or removed since show as they are now.
+            let saved = FileTreeMemory.saved[root] ?? FileTreeMemory.Saved()
+            query = saved.query
+            expanded = saved.expanded
+            results = nil
+            var listed = [root: FileTree.list(root)]
+            for path in saved.expanded { listed[path] = FileTree.list(path) }
+            children = listed
         }
-        .task(id: query) {
+        .onChange(of: query) { FileTreeMemory.saved[root, default: FileTreeMemory.Saved()].query = query }
+        .onChange(of: expanded) { FileTreeMemory.saved[root, default: FileTreeMemory.Saved()].expanded = expanded }
+        // The folder counts too: the same text in another session's folder is searched there.
+        .task(id: [root, query]) {
             let text = query.trimmingCharacters(in: .whitespaces)
             guard !isSnapshot, !text.isEmpty else {
                 results = nil
@@ -160,9 +194,12 @@ struct FileTreeColumn: View {
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
             let folder = root
-            let found = await Task.detached(priority: .userInitiated) {
+            // The walk runs on its own task, which does not share this one's cancellation: pass it on, so a search
+            // the next letter replaces stops walking.
+            let walk = Task.detached(priority: .userInitiated) {
                 FileTree.search(root: folder, query: text, isCancelled: { Task.isCancelled })
-            }.value
+            }
+            let found = await withTaskCancellationHandler { await walk.value } onCancel: { walk.cancel() }
             if !Task.isCancelled { results = found }
         }
     }
@@ -229,17 +266,24 @@ struct FileTreeColumn: View {
                     isSelected: entry.path == selectedPath) {
             if entry.isDirectory {
                 toggle(entry.path)
-            } else {
+            } else if FileManager.default.fileExists(atPath: entry.path) {
                 onOpen(entry.path)
+            } else {
+                // Removed since its folder was read: read the folder again, so the file leaves the list.
+                let parent = (entry.path as NSString).deletingLastPathComponent
+                if children[parent] != nil { children[parent] = FileTree.list(parent) }
+                results?.removeAll { $0.path == entry.path }
             }
         }
     }
 
+    /// Opening a folder reads it again, with the folders open inside it, so files added or removed since show.
     private func toggle(_ path: String) {
         if expanded.contains(path) {
             expanded.remove(path)
         } else {
-            if children[path] == nil { children[path] = FileTree.list(path) }
+            children[path] = FileTree.list(path)
+            for inner in expanded where inner.hasPrefix(path + "/") { children[inner] = FileTree.list(inner) }
             expanded.insert(path)
         }
     }

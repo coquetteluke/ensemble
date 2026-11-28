@@ -43,6 +43,9 @@ struct NewRoomDraft {
         let names = list.map { $0.name.trimmingCharacters(in: .whitespaces).lowercased() }
         if names.contains(where: \.isEmpty) { out.append("Every agent needs a name.") }
         if Set(names).count != names.count { out.append("Agent names must be different.") }
+        if names.contains(where: Self.readsAsEveryone) {
+            out.append("Agent names cannot start with the words All, Everyone, Everybody, Team or Room.")
+        }
         if list.contains(where: { ModelRef(string: $0.modelID) == nil }) { out.append("Pick a model for every agent.") }
         if list.contains(where: { !$0.cap.trimmingCharacters(in: .whitespaces).isEmpty && Self.parseCap($0.cap) == nil }) {
             out.append("Spending caps must be amounts in dollars.")
@@ -52,8 +55,23 @@ struct NewRoomDraft {
 
     static func parseCap(_ text: String) -> Double? {
         let cleaned = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "$", with: "")
-        guard let value = Double(cleaned), value > 0 else { return nil }
+        // "inf" parses too, and a room with an endless cap cannot be saved (JSON has no infinity).
+        guard let value = Double(cleaned), value > 0, value.isFinite else { return nil }
         return value
+    }
+
+    /// Words that, after an @, the room reads as every agent (`RoomReplyParser`): an agent whose name starts with one
+    /// of them could never be messaged on its own.
+    static let everyoneWords = ["everyone", "everybody", "all", "team", "room"]
+
+    /// True when `@name` would reach every agent: the name starts with one of `everyoneWords` as a whole word.
+    static func readsAsEveryone(_ name: String) -> Bool {
+        let lower = name.trimmingCharacters(in: .whitespaces).lowercased()
+        return everyoneWords.contains { word in
+            guard lower.hasPrefix(word) else { return false }
+            guard let next = lower.dropFirst(word.count).first else { return true }
+            return !(next.isLetter || next.isNumber)
+        }
     }
 
     func spec() -> RoomSpec {
@@ -104,6 +122,8 @@ struct NewRoomSheet: View {
     var onClose: (() -> Void)?
     /// False on the page, whose own title row names it.
     var showsTitle = true
+    /// The page's own "room is being made" flag (`CenterPages.creatingRoom`), so its Back and Escape wait for it too.
+    var isCreating: Binding<Bool>?
 
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -123,12 +143,14 @@ struct NewRoomSheet: View {
 
     init(controller: RoomsController, recentFolders: [String] = [], draft: NewRoomDraft? = nil,
          billing: [String: ModelBilling]? = nil, prices: [String: ModelTokenPrice]? = nil,
-         onCreated: @escaping (UUID) -> Void = { _ in }, onClose: (() -> Void)? = nil, showsTitle: Bool = true) {
+         onCreated: @escaping (UUID) -> Void = { _ in }, onClose: (() -> Void)? = nil, showsTitle: Bool = true,
+         isCreating: Binding<Bool>? = nil) {
         self.controller = controller
         self.recentFolders = recentFolders
         self.onCreated = onCreated
         self.onClose = onClose
         self.showsTitle = showsTitle
+        self.isCreating = isCreating
         self._draft = State(initialValue: draft ?? NewRoomDraft())
         self._billing = State(initialValue: billing ?? [:])
         self._prices = State(initialValue: prices ?? [:])
@@ -172,6 +194,7 @@ struct NewRoomSheet: View {
                 Button("Cancel") { close() }
                     .buttonStyle(SecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
+                    .disabled(creating)
                 Button(creating ? "Creating..." : "Create room", action: create)
                     .buttonStyle(PrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
@@ -180,9 +203,19 @@ struct NewRoomSheet: View {
             .padding(.top, theme.z(18))
         }
         .padding(theme.z(22))
-        .frame(width: theme.z(680))
+        // Up to its own width, narrower when the centre column is (a large zoom, a wide sidebar).
+        .frame(idealWidth: theme.z(680), maxWidth: theme.z(680))
         .background(theme.background)
         .onAppear(perform: fillDefaults)
+        // File > New Compete Room (or a folder's New room) while this page is already open.
+        .onChange(of: controller.newRoomTemplate) { _, template in
+            guard let template else { return }
+            controller.newRoomTemplate = nil
+            apply(template)
+        }
+        .onChange(of: controller.newRoomDirectory) { _, directory in
+            if let directory { draft.directory = directory }
+        }
         .task(id: draft.directory) {
             guard !isSnapshot else { return }
             await controller.loadModels(directory: draft.directory.isEmpty ? nil : draft.directory)
@@ -428,6 +461,17 @@ struct NewRoomSheet: View {
         controller.models(for: draft.directory.isEmpty ? nil : draft.directory)
     }
 
+    /// The models agents get by default: available, and not known to lack tool calling.
+    private var agentModels: [ModelInfo] {
+        models.filter { $0.available && Self.canWorkAsAgent($0) }
+    }
+
+    /// False when the engine says the model cannot call tools: a room agent works through tool calls, so its first
+    /// turn would fail (`ModelFit`, as a room member).
+    static func canWorkAsAgent(_ model: ModelInfo) -> Bool {
+        !ModelFit.problems(for: model, sending: ModelFitRequest(use: .roomMember)).contains(.noTools)
+    }
+
     private var folders: [String] {
         var seen = Set<String>()
         return (recentFolders + controller.rooms.map(\.spec.directory)).filter { seen.insert($0).inserted }
@@ -470,7 +514,7 @@ struct NewRoomSheet: View {
             apply(template)
             return
         }
-        let available = models.filter(\.available)
+        let available = agentModels
         for i in 0..<2 {
             let model = available.isEmpty ? nil : available[min(i, available.count - 1)]
             draft.agents.append(newAgent(model: model))
@@ -486,7 +530,7 @@ struct NewRoomSheet: View {
         if draft.title.trimmingCharacters(in: .whitespaces).isEmpty || RoomTemplate.allCases.contains(where: { $0.title == draft.title }) {
             draft.title = template.title
         }
-        let available = models.filter(\.available)
+        let available = agentModels
         var usedColors: [String] = []
         draft.agents = template.agentRoles.enumerated().map { idx, spec in
             let model = available.isEmpty ? nil : available[idx % available.count]
@@ -514,7 +558,7 @@ struct NewRoomSheet: View {
 
     /// Gives agents without a usable model the first available one (after the folder's models load).
     private func fixModels() {
-        let available = models.filter(\.available)
+        let available = agentModels
         guard !available.isEmpty else { return }
         for i in draft.agents.indices where !available.contains(where: { $0.ref.description == draft.agents[i].modelID }) {
             let model = available[min(i, available.count - 1)]
@@ -527,7 +571,7 @@ struct NewRoomSheet: View {
 
     private func addAgent() {
         guard draft.agents.count < NewRoomDraft.maxAgents else { return }
-        let available = models.filter(\.available)
+        let available = agentModels
         let model = available.isEmpty ? nil : available[draft.agents.count % available.count]
         draft.agents.append(newAgent(model: model))
     }
@@ -567,8 +611,9 @@ struct NewRoomSheet: View {
     private func create() {
         triedCreate = true
         error = nil
-        guard draft.problems.isEmpty else { return }
+        guard draft.problems.isEmpty, !creating else { return }
         creating = true
+        isCreating?.wrappedValue = true
         let spec = draft.spec()
         let userLeads = draft.userLeads
         Task {
@@ -580,6 +625,7 @@ struct NewRoomSheet: View {
                 self.error = "Could not create the room: \(error.localizedDescription)"
             }
             creating = false
+            isCreating?.wrappedValue = false
         }
     }
 }
@@ -658,6 +704,8 @@ private struct AgentDraftRow: View {
             }
             .buttonStyle(.plain)
             .help("Colour")
+            // Escape closes the popover itself; the page behind lets it through while a popover is open.
+            .background(EscapeKeyMonitor(isActive: choosingColor, onEscape: { choosingColor = false }))
             .popover(isPresented: $choosingColor, arrowEdge: .bottom) {
                 HStack(spacing: theme.z(8)) {
                     ForEach(RoomPalette.colors, id: \.self) { hex in
@@ -700,6 +748,7 @@ private struct AgentDraftRow: View {
                 .buttonStyle(.plain)
                 .help("Pick a role preset")
                 .accessibilityLabel("Pick a role preset")
+                .background(EscapeKeyMonitor(isActive: choosingRole, onEscape: { choosingRole = false }))
                 .popover(isPresented: $choosingRole, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: theme.z(2)) {
                         ForEach(Self.rolePresets, id: \.title) { preset in
@@ -756,7 +805,12 @@ private struct AgentDraftRow: View {
     }
 
     private var modelOptions: [(value: String, title: String, detail: String?, dotHex: String?, enabled: Bool)] {
-        models.map { ($0.ref.description, $0.name, $0.available ? $0.providerName : "\($0.providerName), no key", nil, $0.available) }
+        models.map { model in
+            let canWork = NewRoomSheet.canWorkAsAgent(model)
+            let detail = !model.available ? "\(model.providerName), no key"
+                : canWork ? model.providerName : "\(model.providerName), no tool calling"
+            return (model.ref.description, model.name, detail, nil, model.available && canWork)
+        }
     }
 }
 

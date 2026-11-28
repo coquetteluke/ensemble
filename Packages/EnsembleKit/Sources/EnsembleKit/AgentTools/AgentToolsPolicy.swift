@@ -833,28 +833,25 @@ public enum SecondOpinionParser {
         var section = ""
         for rawLine in trimmed.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
-            let upper = line.uppercased()
-            if upper.hasPrefix("VERDICT:") {
-                let value = String(line.dropFirst("VERDICT:".count)).trimmingCharacters(in: .whitespaces).uppercased()
+            if let label = labelValue("VERDICT", in: line) {
+                let value = label.uppercased()
                 if value.contains("DISAGREE") { verdict = .disagrees }
                 else if value.contains("MIXED") || value.contains("PARTIAL") { verdict = .mixed }
                 else if value.contains("AGREE") { verdict = .agrees }
                 section = "VERDICT"
                 continue
             }
-            if upper.hasPrefix("SUMMARY:") {
-                let value = String(line.dropFirst("SUMMARY:".count)).trimmingCharacters(in: .whitespaces)
+            if let value = labelValue("SUMMARY", in: line) {
                 if !value.isEmpty { summaryParts.append(value) }
                 section = "SUMMARY"
                 continue
             }
-            if upper.hasPrefix("CONCERNS:") {
-                let value = String(line.dropFirst("CONCERNS:".count)).trimmingCharacters(in: .whitespaces)
+            if let value = labelValue("CONCERNS", in: line) {
                 if !value.isEmpty, value.lowercased() != "none" { concerns.append(stripBullet(value)) }
                 section = "CONCERNS"
                 continue
             }
-            if upper.hasPrefix("DETAILS:") {
+            if labelValue("DETAILS", in: line) != nil {
                 section = "DETAILS"
                 continue
             }
@@ -868,6 +865,32 @@ public enum SecondOpinionParser {
         let summary = summaryParts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackSummary = summary.isEmpty ? firstParagraph(trimmed) : summary
         return Parsed(verdict: verdict, summary: fallbackSummary, concerns: concerns, fullText: trimmed)
+    }
+
+    /// The text after a section label (`VERDICT:`), or nil when the line does not start with it. Models from other makers
+    /// often write the label as a heading, a quote or in bold (`## VERDICT: AGREE`, `**Summary:** ...`, `**Concerns**:`),
+    /// so those marks are taken off. A bullet (`* Summary: ...`) is not a label.
+    static func labelValue(_ label: String, in line: String) -> String? {
+        var rest = Substring(line).drop { $0 == "#" || $0 == ">" || $0.isWhitespace }
+        let marks = rest.prefix { $0 == "*" || $0 == "_" }
+        rest = rest.dropFirst(marks.count)
+        guard rest.prefix(label.count).uppercased() == label else { return nil }
+        rest = rest.dropFirst(label.count)
+        // The closing marks come before the colon, after it, or at the end of the line.
+        var closed = marks.isEmpty
+        if !closed, rest.hasPrefix(marks) {
+            rest = rest.dropFirst(marks.count)
+            closed = true
+        }
+        guard rest.first == ":" else { return nil }
+        rest = rest.dropFirst().drop { $0.isWhitespace }
+        if !closed, rest.hasPrefix(marks) {
+            rest = rest.dropFirst(marks.count)
+            closed = true
+        }
+        var value = rest.trimmingCharacters(in: .whitespaces)
+        if !closed, value.hasSuffix(marks) { value.removeLast(marks.count) }
+        return value.trimmingCharacters(in: .whitespaces)
     }
 
     private static func stripBullet(_ line: String) -> String {

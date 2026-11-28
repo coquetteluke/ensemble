@@ -210,6 +210,8 @@ enum Wire {
         let shellID: String?
         let command: String?
         let status: String?
+        /// The exit code once exited: a number, or the text "Infinity", "-Infinity" or "NaN".
+        let exit: JSONValue?
         let output: ShellOutput?
         // compaction
         let reason: String?

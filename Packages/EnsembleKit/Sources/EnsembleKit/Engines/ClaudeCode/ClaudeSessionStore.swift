@@ -33,6 +33,11 @@ struct ClaudeSessionRecord: Codable, Hashable, Sendable {
     var queuedSynthetic: [String] = []
     /// Where the CLI's transcript file was last found.
     var transcriptPath: String?
+    /// Titles the user gave this session's subagents, by subagent session id. Subagents are rebuilt from the CLI's
+    /// files after a restart, so what the user changed is kept here.
+    var childTitles: [String: String] = [:]
+    /// Subagent session ids the user archived.
+    var archivedChildren: Set<String> = []
 
     static let syntheticCap = 300
 
@@ -51,6 +56,7 @@ struct ClaudeSessionRecord: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, directory, model, permissionMode, created, updated, archived, cliSessionID, started, usage
         case lastContextTokens, effort, fastMode, forkFrom, resumeAt, syntheticTexts, queuedSynthetic, transcriptPath
+        case childTitles, archivedChildren
     }
 
     /// Missing keys fall back to defaults, so an older or newer file never loses the whole list.
@@ -75,6 +81,8 @@ struct ClaudeSessionRecord: Codable, Hashable, Sendable {
         syntheticTexts = (try? c.decodeIfPresent([String].self, forKey: .syntheticTexts)) ?? []
         queuedSynthetic = (try? c.decodeIfPresent([String].self, forKey: .queuedSynthetic)) ?? []
         transcriptPath = try? c.decodeIfPresent(String.self, forKey: .transcriptPath)
+        childTitles = (try? c.decodeIfPresent([String: String].self, forKey: .childTitles)) ?? [:]
+        archivedChildren = (try? c.decodeIfPresent(Set<String>.self, forKey: .archivedChildren)) ?? []
     }
 
     var cliID: String { cliSessionID ?? id }

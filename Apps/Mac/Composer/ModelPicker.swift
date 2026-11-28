@@ -4,15 +4,18 @@ import Observation
 import EnsembleKit
 
 /// Remembers how the user pays for each model (`ModelAccessOption.id` by `ModelChoice.id`). Ids only, never a key.
+/// Previews and snapshots keep it in memory, so a pick there never changes how the real app pays.
+@MainActor
 enum ModelAccessMemory {
     private static let prefix = "modelPicker.access."
+    private static let defaults: UserDefaults = AppEngine.usePreview ? InMemoryDefaults() : UserDefaults.standard
 
     static func remembered(_ choiceID: String) -> String? {
-        UserDefaults.standard.string(forKey: prefix + choiceID)
+        defaults.string(forKey: prefix + choiceID)
     }
 
     static func remember(_ optionID: String, for choiceID: String) {
-        UserDefaults.standard.set(optionID, forKey: prefix + choiceID)
+        defaults.set(optionID, forKey: prefix + choiceID)
     }
 }
 

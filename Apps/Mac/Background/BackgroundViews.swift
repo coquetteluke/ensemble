@@ -56,12 +56,11 @@ struct BackgroundToolbarButton: View {
                 try? await Task.sleep(for: Self.pollInterval)
             }
         }
-        // A row that stops being reported has finished: keep it for the list's Finished group.
-        .onChange(of: store.backgroundItems.filter(\.isRunning).map(\.id), initial: true) {
-            if !isSnapshot { BackgroundHistoryCenter.shared.sync(store) }
-        }
         .onAppear {
-            guard !isSnapshot, wake == nil else { return }
+            guard !isSnapshot else { return }
+            // Rows that finish are kept for the list's Finished group, from now on also while this window is closed.
+            BackgroundHistoryCenter.shared.watch(store)
+            guard wake == nil else { return }
             let store = store
             wake = WakeObserver {
                 Task {

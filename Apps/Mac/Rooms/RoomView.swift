@@ -43,6 +43,28 @@ enum BoardFilter: String, CaseIterable, Hashable {
     }
 }
 
+extension RoomEngine {
+    /// While a blind debate hides who is who: the agent's alias ("Response A"). Nil otherwise.
+    func maskedAlias(for agentID: UUID) -> String? {
+        guard let debate = state.debate, debate.isMasked else { return nil }
+        return debate.alias(for: agentID)
+    }
+
+    /// Every agent's alias while a blind debate hides who is who; empty otherwise.
+    var maskedAliases: [UUID: String] {
+        guard let debate = state.debate, debate.isMasked else { return [:] }
+        return Dictionary(agents.map { ($0.id, debate.alias(for: $0.id)) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The agents in the order lists show them: by alias while a blind debate hides who is who (the aliases are
+    /// shuffled, so roster order would give them away), else roster order.
+    var listedAgents: [AgentSpec] {
+        let aliases = maskedAliases
+        guard !aliases.isEmpty else { return agents }
+        return agents.sorted { (aliases[$0.id] ?? "") < (aliases[$1.id] ?? "") }
+    }
+}
+
 /// A room: header (title, mode, phase, cost, Pause / Resume, Stop, Take over), agent chips, the board thread with
 /// live text, decision and permission cards, the composer, and the side panel (agents, pieces or rounds, or one
 /// agent's own session).
@@ -58,6 +80,8 @@ struct RoomView: View {
     var openSession: (@MainActor @Sendable (String) -> Void)?
     /// Opens Settings in the window (a picture card's "Open task routing in Settings").
     var openSettings: (@MainActor @Sendable () -> Void)?
+    /// Shows the window's context panel, where the room's side panel draws (an agent chip picked while it is hidden).
+    var openSidePanel: (@MainActor @Sendable () -> Void)?
     /// Snapshots set these.
     var initialTab: RoomTab = .summary
     var initialAgentID: UUID?
@@ -71,8 +95,10 @@ struct RoomView: View {
     @State private var tab: RoomTab?
     @State private var selectedAgentID: UUID?
     @State private var agentSelectionSet = false
+    /// The message box; kept on the controller per room while the window goes elsewhere (`RoomComposerDraft`).
     @State private var draft = ""
     @State private var recipients: [UUID] = []
+    @State private var isPrivate = false
     /// Replay: how many board messages are shown (`nil` is live).
     @State private var replayStep: Int?
     @State private var replaySet = false
@@ -100,8 +126,8 @@ struct RoomView: View {
             VStack(spacing: theme.z(0)) {
                 RoomHeader(controller: controller, engine: engine, leadingInset: leadingInset,
                            trailingInset: showsSidePanel ? 0 : trailingInset)
-                AgentChipRow(controller: controller, engine: engine, selectedAgentID: agentSelection,
-                             tab: tabBinding, availableTabs: availableTabs,
+                AgentChipRow(controller: controller, engine: engine, selectedAgentID: chipSelection,
+                             tab: shownTabBinding, availableTabs: availableTabs,
                              follow: showsSidePanel && engine.agents.count > 1 ? followBinding : nil,
                              filterOpen: onBoard ? $showBoardFilter : nil,
                              filterActive: boardFilter.isActive,
@@ -110,7 +136,8 @@ struct RoomView: View {
                 if onBoard && showBoardFilter {
                     RoomBoardFilterBar(
                         filter: $boardFilter,
-                        agents: engine.agents,
+                        agents: engine.listedAgents,
+                        aliases: engine.maskedAliases,
                         messages: allMessages,
                         filteredCount: filteredCount,
                         focusToken: filterFocusToken,
@@ -126,7 +153,8 @@ struct RoomView: View {
                         PauseBanner(reason: reason) { Task { await engine.resume() } }
                             .padding(.bottom, theme.z(8))
                     }
-                    RoomComposer(engine: engine, models: models, draft: $draft, recipients: $recipients, snapshotDraft: snapshotDraft)
+                    RoomComposer(engine: engine, models: models, draft: $draft, recipients: $recipients, isPrivate: $isPrivate,
+                                 snapshotDraft: snapshotDraft)
                     RoomStatusLine(engine: engine)
                 }
                 .modifier(AdaptiveInsetModifier(wide: 20, narrow: 10, maxContentWidth: Self.columnWidth + 24))
@@ -145,8 +173,20 @@ struct RoomView: View {
         .onChange(of: workingAgentIDs) { followWorkingAgent() }
         .onChange(of: isFollowing) { if isFollowing { followWorkingAgent() } }
         .onChange(of: tab) { _, nextTab in
-            if nextTab == .rounds { jumpTargetID = nil }
+            // The board's scroll view is made again when the Board tab comes back: it must not replay an old jump.
+            if nextTab != .board { jumpTargetID = nil }
         }
+        // A tab that goes away (Pieces when a new run clears the pieces) gives way to Summary for good, so it is not
+        // highlighted while hidden and does not come back on its own.
+        .onChange(of: availableTabs) {
+            if !availableTabs.contains(tabBinding.wrappedValue) { tab = .summary }
+        }
+        // A changed error (or none) is shown again, even one hidden before.
+        .onChange(of: engine.lastError) { controller.dismissedErrors[engine.state.id] = nil }
+        .onAppear(perform: restoreComposerDraft)
+        .onChange(of: draft) { saveComposerDraft() }
+        .onChange(of: recipients) { saveComposerDraft() }
+        .onChange(of: isPrivate) { saveComposerDraft() }
         .onReceive(NotificationCenter.default.publisher(for: .ensembleFindInCurrentView)) { _ in
             guard !isSnapshot else { return }
             if tabBinding.wrappedValue != .board { tabBinding.wrappedValue = .board }
@@ -209,6 +249,36 @@ struct RoomView: View {
 
     private var tabBinding: Binding<RoomTab> {
         Binding(get: { tab ?? initialTab }, set: { tab = $0 })
+    }
+
+    /// The tab bar's selection: the tab the room shows, which is Summary while the chosen tab is not offered.
+    private var shownTabBinding: Binding<RoomTab> {
+        Binding(get: { activeTab }, set: { tab = $0 })
+    }
+
+    /// The agent chips' selection. With the side panel hidden, picking an agent (or clicking the one already picked)
+    /// shows the panel with that agent's session, which is what the chip offers.
+    private var chipSelection: Binding<UUID?> {
+        Binding(get: { agentSelection.wrappedValue }, set: { id in
+            guard !showsSidePanel, let openSidePanel else {
+                agentSelection.wrappedValue = id
+                return
+            }
+            if let id { agentSelection.wrappedValue = id }
+            openSidePanel()
+        })
+    }
+
+    private func restoreComposerDraft() {
+        guard let saved = controller.composerDrafts[engine.state.id] else { return }
+        draft = saved.text
+        recipients = saved.recipients.filter { engine.agent($0) != nil }
+        isPrivate = saved.isPrivate && recipients.count == 1
+    }
+
+    private func saveComposerDraft() {
+        let saved = RoomComposerDraft(text: draft, recipients: recipients, isPrivate: isPrivate)
+        controller.composerDrafts[engine.state.id] = saved.isEmpty ? nil : saved
     }
 
     /// The agent whose session the side panel shows. Picking one by hand (or closing it) turns Follow off.
@@ -376,7 +446,6 @@ struct RoomBoardContent: View {
     var summary = false
     var onOpenCompare: (() -> Void)?
     @Environment(\.theme) private var theme
-    @State private var dismissedError: String?
 
     private var activeBlindLabels: [UUID: String] {
         guard let debate = engine.state.debate, debate.isMasked else { return [:] }
@@ -404,13 +473,15 @@ struct RoomBoardContent: View {
         let rawMessages = Self.rawBoardMessages(state)
         let shownMessages = summary ? RoomSummary.messages(rawMessages) : boardMessages(state, agents: agentsByID)
         let blindLabels = activeBlindLabels
+        // In alias order while a blind debate hides who is who (`listedAgents`).
+        let listed = engine.listedAgents
         // The summary shows who is writing, not the text streaming in.
-        let live = summary ? [] : engine.agents.compactMap { agent in controller.liveText(of: agent.id, in: engine).map { (agent, $0) } }
-        let working = engine.agents.filter { agent in
+        let live = summary ? [] : listed.compactMap { agent in controller.liveText(of: agent.id, in: engine).map { (agent, $0) } }
+        let working = listed.filter { agent in
             controller.activity(of: agent.id, in: engine) == .working && !live.contains { $0.0.id == agent.id }
         }
         let prompted = Set(controller.pendingPermissions(in: engine).map(\.agent.id))
-        let waiting = engine.agents.filter {
+        let waiting = listed.filter {
             controller.activity(of: $0.id, in: engine) == .waitingForPermission && !prompted.contains($0.id)
         }
         VStack(alignment: .leading, spacing: theme.z(18)) {
@@ -426,7 +497,7 @@ struct RoomBoardContent: View {
                 LiveAgentRow(agent: agent, text: text, models: models, blindAlias: blindLabels[agent.id])
             }
             if !working.isEmpty || !waiting.isEmpty {
-                WorkingAgentsRow(working: working, waiting: waiting)
+                WorkingAgentsRow(working: working, waiting: waiting, aliases: engine.maskedAliases)
             }
             RoomPermissionCards(controller: controller, engine: engine)
             if let verdictID = Self.verdictCardMessageID(state) {
@@ -436,10 +507,11 @@ struct RoomBoardContent: View {
                 RoomDecisionArea(engine: engine, models: models, onOpenCompare: onOpenCompare)
             }
             RoomWalkthroughCard(engine: engine, models: models)
-            if let error = engine.lastError, error != dismissedError {
+            // Hidden for the room, not for this tab: Summary and Board each draw the board.
+            if let error = engine.lastError, error != controller.dismissedErrors[state.id] {
                 HStack(alignment: .top, spacing: theme.z(6)) {
                     ErrorRow(message: error)
-                    IconButton("xmark", help: "Hide this error", size: 22) { dismissedError = error }
+                    IconButton("xmark", help: "Hide this error", size: 22) { controller.dismissedErrors[state.id] = error }
                 }
             }
         }
@@ -518,10 +590,18 @@ struct RoomPermissionCards: View {
         }
     }
 
+    /// While a blind debate hides who is who, the alias and no colour, as on the agent chips.
     private func asksLine(_ agent: AgentSpec) -> some View {
-        HStack(spacing: theme.z(6)) {
-            AgentDot(hex: agent.colorHex, size: 8)
-            Text(agent.name)
+        let alias = engine.maskedAlias(for: agent.id)
+        return HStack(spacing: theme.z(6)) {
+            if alias != nil {
+                Image(systemName: "eye.slash")
+                    .font(theme.font(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.accentSecondary)
+            } else {
+                AgentDot(hex: agent.colorHex, size: 8)
+            }
+            Text(alias ?? agent.name)
                 .font(theme.font(size: 12.5, weight: .semibold))
                 .foregroundStyle(theme.textPrimary)
             Text("asks")
@@ -827,20 +907,37 @@ struct RoomHeader: View {
                 RoomHeaderButton(title: "Pause", symbol: "pause.fill", compact: compact) { Task { await engine.pause() } }
                     .disabled(!state.phase.isRunActive)
             }
-            RoomHeaderButton(title: "Stop", symbol: "stop.fill", tint: theme.danger, compact: compact) { Task { await engine.stop() } }
-                .disabled(!(state.phase.isRunActive || state.isPaused))
+            // An agent the user messaged outside a run works without a run going: Stop interrupts it too.
+            let agentWorking = engine.agents.contains { controller.activity(of: $0.id, in: engine) == .working }
+            RoomHeaderButton(title: "Stop", symbol: "stop.fill", tint: theme.danger, compact: compact) {
+                Task { await controller.stopRoom(engine) }
+            }
+            .disabled(!(state.phase.isRunActive || state.isPaused || agentWorking))
             if state.spec.mode != .solo {
-                if state.userIsLead {
-                    ChoiceChip(title: compact ? "" : (state.runMode == .debate ? "You judge" : "You lead"), symbol: "person.crop.circle",
-                               options: engine.agents.map { ($0.id, "Give the lead to \($0.name)", nil, $0.colorHex, true) },
-                               selection: UUID()) { engine.setLead($0) }
-                        .help(state.runMode == .debate ? "You judge. Choose an agent to judge instead." : "You lead. Choose an agent to lead instead.")
+                // Debate and Compete have a judge where the other modes have a lead.
+                let judges = state.runMode == .debate || state.runMode == .compete
+                // A debate with no judge agent is judged by the user, who never took over (`RoomsController.create`).
+                if state.userIsLead || (state.runMode == .debate && engine.leadID == nil) {
+                    ChoiceChip(title: compact ? "" : (judges ? "You judge" : "You lead"), symbol: "person.crop.circle",
+                               options: leadOptions(judges: judges), selection: UUID()) { engine.setLead($0) }
+                        .help(judges ? "You judge. Choose an agent to judge instead." : "You lead. Choose an agent to lead instead.")
                 } else {
                     RoomHeaderButton(title: "Take over", symbol: "person.crop.circle", compact: compact,
                                      tooltip: state.runMode == .debate ? "Take over: you write the verdict"
+                                         : state.runMode == .compete ? "Take over: you judge the attempts"
                                          : "Take over: plans, conflicts and verdicts come to you") { engine.takeOver() }
                 }
             }
+        }
+    }
+
+    /// The agents the user can hand the lead (or the judging) to. While a blind debate hides who is who, by alias and
+    /// without colours.
+    private func leadOptions(judges: Bool) -> [(value: UUID, title: String, detail: String?, dotHex: String?, enabled: Bool)] {
+        engine.listedAgents.map { agent in
+            let alias = engine.maskedAlias(for: agent.id)
+            let name = alias ?? agent.name
+            return (agent.id, judges ? "Let \(name) judge" : "Give the lead to \(name)", nil, alias == nil ? agent.colorHex : nil, true)
         }
     }
 }
@@ -886,43 +983,78 @@ struct AgentChipRow: View {
     }
 
     var body: some View {
-        let masked = engine.state.debate?.isMasked == true
-        HStack(spacing: theme.z(10)) {
-            AdaptiveScroll(.horizontal, snapshotAlignment: .leading) {
-                HStack(spacing: theme.z(6)) {
-                    ForEach(sortedAgents) { agent in
-                        AgentChip(agent: agent,
-                                  blindAlias: masked ? engine.state.debate?.alias(for: agent.id) : nil,
-                                  model: shortModelName(agent.model, models: controller.models(for: engine.state.spec.directory)),
-                                  activity: controller.activity(of: agent.id, in: engine),
-                                  isLead: engine.leadID == agent.id && engine.state.spec.mode != .solo,
-                                  leadLabel: (engine.state.runMode == .debate || engine.state.runMode == .compete) ? "Judge" : "Lead",
-                                  selected: selectedAgentID == agent.id,
-                                  onOpenTranscript: { selectedAgentID = agent.id },
-                                  onFilterAgent: onFilterAgent.map { cb in { cb(agent.id) } },
-                                  onJumpToLatest: onJumpToLatest.map { cb in { cb(agent.id) } }) {
-                            selectedAgentID = selectedAgentID == agent.id ? nil : agent.id
-                        }
-                    }
+        // The switches and tabs keep their full width, so when one line is too narrow for them and some chips (a large
+        // zoom beside the side panel) they move to a line of their own, then the tabs to one of theirs.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: theme.z(10)) {
+                chips.frame(minWidth: theme.z(160), idealWidth: theme.z(160), maxWidth: .infinity, alignment: .leading)
+                switches
+                tabs
+            }
+            VStack(alignment: .leading, spacing: theme.z(6)) {
+                chips.frame(idealWidth: theme.z(160), maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: theme.z(10)) {
+                    Spacer(minLength: 0)
+                    switches
+                    tabs
                 }
-                .padding(.vertical, theme.z(1))
             }
-            .scrollIndicators(.never)
-            if let filterOpen {
-                BoardFilterToggle(isOpen: filterOpen, isActive: filterActive)
-                    .fixedSize()
-            }
-            if let follow {
-                FollowToggle(isOn: follow)
-                    .fixedSize()
-            }
-            if availableTabs.count > 1 {
-                RoomTabs(tab: $tab, tabs: availableTabs)
-                    .fixedSize()
+            VStack(alignment: .leading, spacing: theme.z(6)) {
+                chips.frame(idealWidth: theme.z(160), maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: theme.z(10)) {
+                    Spacer(minLength: 0)
+                    switches
+                }
+                HStack(spacing: theme.z(10)) {
+                    Spacer(minLength: 0)
+                    tabs
+                }
             }
         }
         .padding(.horizontal, theme.z(20))
         .padding(.bottom, theme.z(8))
+    }
+
+    private var chips: some View {
+        let masked = engine.state.debate?.isMasked == true
+        return AdaptiveScroll(.horizontal, snapshotAlignment: .leading) {
+            HStack(spacing: theme.z(6)) {
+                ForEach(sortedAgents) { agent in
+                    AgentChip(agent: agent,
+                              blindAlias: masked ? engine.state.debate?.alias(for: agent.id) : nil,
+                              model: shortModelName(agent.model, models: controller.models(for: engine.state.spec.directory)),
+                              activity: controller.activity(of: agent.id, in: engine),
+                              isLead: engine.leadID == agent.id && engine.state.spec.mode != .solo,
+                              leadLabel: (engine.state.runMode == .debate || engine.state.runMode == .compete) ? "Judge" : "Lead",
+                              selected: selectedAgentID == agent.id,
+                              onOpenTranscript: { selectedAgentID = agent.id },
+                              onFilterAgent: onFilterAgent.map { cb in { cb(agent.id) } },
+                              onJumpToLatest: onJumpToLatest.map { cb in { cb(agent.id) } }) {
+                        selectedAgentID = selectedAgentID == agent.id ? nil : agent.id
+                    }
+                }
+            }
+            .padding(.vertical, theme.z(1))
+        }
+        .scrollIndicators(.never)
+    }
+
+    @ViewBuilder private var switches: some View {
+        if let filterOpen {
+            BoardFilterToggle(isOpen: filterOpen, isActive: filterActive)
+                .fixedSize()
+        }
+        if let follow {
+            FollowToggle(isOn: follow)
+                .fixedSize()
+        }
+    }
+
+    @ViewBuilder private var tabs: some View {
+        if availableTabs.count > 1 {
+            RoomTabs(tab: $tab, tabs: availableTabs)
+                .fixedSize()
+        }
     }
 }
 
@@ -1062,6 +1194,8 @@ private struct BoardFilterToggle: View {
 private struct RoomBoardFilterBar: View {
     @Binding var filter: RoomBoardFilter
     let agents: [AgentSpec]
+    /// While a blind debate hides who is who, each agent's alias (`RoomEngine.maskedAliases`).
+    var aliases: [UUID: String] = [:]
     let messages: [BoardMessage]
     let filteredCount: Int
     let focusToken: Int
@@ -1162,6 +1296,7 @@ private struct RoomBoardFilterBar: View {
                             let count = counts[agent.id] ?? 0
                             RoomFilterAgentPill(
                                 agent: agent,
+                                alias: aliases[agent.id],
                                 count: count,
                                 selected: filter.agentID == agent.id,
                                 onToggle: {
@@ -1250,6 +1385,8 @@ private struct RoomFilterAgentAllPill: View {
 
 private struct RoomFilterAgentPill: View {
     let agent: AgentSpec
+    /// The blind debate alias, shown with the accent colour in place of the agent's name and colour.
+    var alias: String?
     let count: Int
     let selected: Bool
     let onToggle: () -> Void
@@ -1259,12 +1396,19 @@ private struct RoomFilterAgentPill: View {
     @State private var jumpHovering = false
 
     var body: some View {
-        let agentColor = Color(hexString: agent.colorHex)
+        let agentColor = alias != nil ? theme.accent : Color(hexString: agent.colorHex)
+        let name = alias ?? agent.name
         HStack(spacing: theme.z(4)) {
             Button(action: onToggle) {
                 HStack(spacing: theme.z(5)) {
-                    AgentDot(hex: agent.colorHex, size: 7)
-                    Text(agent.name)
+                    if alias != nil {
+                        Image(systemName: "eye.slash")
+                            .font(theme.font(size: 9.5, weight: .semibold))
+                            .foregroundStyle(theme.accentSecondary)
+                    } else {
+                        AgentDot(hex: agent.colorHex, size: 7)
+                    }
+                    Text(name)
                         .font(theme.font(size: 11.5, weight: selected ? .semibold : .medium))
                         .foregroundStyle(theme.textPrimary)
                         .lineLimit(1)
@@ -1276,7 +1420,7 @@ private struct RoomFilterAgentPill: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(selected ? "Show all agents" : "Filter board to \(agent.name)")
+            .help(selected ? "Show all agents" : "Filter board to \(name)")
 
             if let onJump, selected || hovering {
                 Button(action: onJump) {
@@ -1292,8 +1436,8 @@ private struct RoomFilterAgentPill: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { jumpHovering = $0 }
-                .help("Jump to \(agent.name)'s latest message")
-                .accessibilityLabel("Jump to \(agent.name)'s latest message")
+                .help("Jump to \(name)'s latest message")
+                .accessibilityLabel("Jump to \(name)'s latest message")
             }
         }
         .padding(.leading, theme.z(8))
@@ -1360,11 +1504,12 @@ struct RoomComposer: View {
     let models: [ModelInfo]
     @Binding var draft: String
     @Binding var recipients: [UUID]
+    @Binding var isPrivate: Bool
     var snapshotDraft: String?
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.interactionStore) private var store
     @FocusState private var focused: Bool
-    @State private var isPrivate = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.z(10)) {
@@ -1418,7 +1563,7 @@ struct RoomComposer: View {
         if startsRun {
             return engine.state.spec.mode == .debate ? "Ask the room a question" : "Give the room a task"
         }
-        if let id = recipients.first, let agent = engine.agent(id) { return "Message \(agent.name)" }
+        if let id = recipients.first, let agent = engine.agent(id) { return "Message \(engine.maskedAlias(for: id) ?? agent.name)" }
         return "Message the room, or start with @name for one agent"
     }
 
@@ -1438,7 +1583,12 @@ struct RoomComposer: View {
                 .lineLimit(1...10)
                 .focused($focused)
                 .onSubmit(send)
-                .onKeyPress(.tab) {
+                // Shift-Tab may come as Tab with Shift or as the back-tab character.
+                .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                    if press.modifiers.contains(.shift) || press.key == KeyEquivalent("\u{19}") {
+                        cycleMode()
+                        return .handled
+                    }
                     guard let first = mentions.first else { return .ignored }
                     complete(first.name)
                     return .handled
@@ -1454,7 +1604,9 @@ struct RoomComposer: View {
         let text = snapshotDraft ?? draft
         guard recipients.isEmpty, text.hasPrefix("@"), !text.contains(where: \.isWhitespace) else { return [] }
         let query = text.dropFirst().lowercased()
-        var out: [(String, String?)] = engine.agents
+        // While a blind debate hides who is who, names are not offered: the recipient chip picks agents by alias.
+        let named = engine.maskedAliases.isEmpty ? engine.agents : []
+        var out: [(String, String?)] = named
             .filter { query.isEmpty || $0.name.lowercased().hasPrefix(query) }
             .map { ($0.name, $0.colorHex) }
         if engine.agents.count > 1, query.isEmpty || "all".hasPrefix(query) { out.append(("all", nil)) }
@@ -1496,15 +1648,38 @@ struct RoomComposer: View {
 
     private var recipientTitle: String {
         guard let id = recipients.first, let agent = engine.agent(id) else { return "To everyone" }
-        return "To \(agent.name)"
+        return "To \(engine.maskedAlias(for: id) ?? agent.name)"
     }
 
     private var recipientDot: String? {
-        recipients.first.flatMap { engine.agent($0)?.colorHex }
+        guard let id = recipients.first, engine.maskedAlias(for: id) == nil else { return nil }
+        return engine.agent(id)?.colorHex
     }
 
+    /// While a blind debate hides who is who: aliases in alias order, with no model or colour.
     private var recipientOptions: [(value: UUID?, title: String, detail: String?, dotHex: String?, enabled: Bool)] {
-        [(nil, "Everyone", nil, nil, true)] + engine.agents.map { ($0.id, $0.name, shortModelName($0.model, models: models), $0.colorHex, true) }
+        let aliases = engine.maskedAliases
+        let agents: [(value: UUID?, title: String, detail: String?, dotHex: String?, enabled: Bool)] = engine.listedAgents.map { agent in
+            if let alias = aliases[agent.id] { return (agent.id, alias, nil, nil, true) }
+            return (agent.id, agent.name, shortModelName(agent.model, models: models), agent.colorHex, true)
+        }
+        return [(nil, "Everyone", nil, nil, true)] + agents
+    }
+
+    /// Shift-Tab: the next permission mode for every agent, as in a session's message box (rooms leave out Plan mode).
+    private func cycleMode() {
+        let modes = PermissionMode.allCases.filter { $0 != .plan }
+        let index = modes.firstIndex(of: engine.state.spec.permissionMode) ?? -1
+        let next = modes[(index + 1) % modes.count]
+        let store = store
+        Task {
+            await engine.setPermissionMode(next) { sessionID, mode in
+                // Only a session the store knows: for any other it would change the selected one.
+                guard let store, store.session(sessionID) != nil else { return false }
+                await store.setPermissionMode(mode, for: sessionID)
+                return true
+            }
+        }
     }
 
     private var sendButton: some View {

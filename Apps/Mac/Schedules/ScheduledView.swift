@@ -37,7 +37,14 @@ struct ScheduledView: View {
                 InWindowPage(title: request.isNew ? "New scheduled task" : "Edit scheduled task", isTitleRow: false, scrolls: false,
                              onClose: { editor = nil }) {
                     ScheduleEditorSheet(store: store, request: request, now: now, embedded: true, onClose: { editor = nil }) { task in
-                        if request.isNew { scheduler.add(task) } else { scheduler.update(task) }
+                        if request.isNew {
+                            scheduler.add(task)
+                        } else {
+                            // The editor has no Pause: a Pause or Resume made meanwhile (the Background popover) stays.
+                            var task = task
+                            if let current = scheduler.task(task.id) { task.paused = current.paused }
+                            scheduler.update(task)
+                        }
                     }
                     .id(request.id)
                 }
@@ -85,13 +92,17 @@ struct ScheduledView: View {
                         ScheduleTaskCard(store: store, scheduler: scheduler, task: task, now: now,
                                          trustLine: trustLine(for: task), expanded: expandedBinding(task.id),
                                          onEdit: { editor = ScheduleEditorRequest(task: task, isNew: false) },
-                                         onDelete: { scheduler.delete(task.id) },
+                                         onDelete: {
+                                             // A run may have started while the question was open.
+                                             guard ScheduleTaskCard.deleteRefusal(scheduler, taskID: task.id) == nil else { return }
+                                             scheduler.delete(task.id)
+                                         },
                                          onOpenSession: { window.open($0, store: store) })
                     }
                 }
                 if !store.schedules.isEmpty { EngineSchedulesSection(schedules: store.schedules) }
                 ScheduleTemplatesSection(templates: ScheduleTemplates.all, enabled: store.isLoaded) { template in
-                    let directory = store.selected?.directory ?? store.projects.first?.directory ?? ""
+                    let directory = store.selected.map { store.projectFolder(for: $0) } ?? store.projects.first?.directory ?? ""
                     editor = ScheduleEditorRequest(task: template.task(directory: directory, model: store.defaultModel(forFolder: directory)), isNew: true)
                 }
             }
@@ -200,9 +211,10 @@ struct ScheduledView: View {
         .overlay(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).strokeBorder(theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
     }
 
-    /// A new task in the folder on screen (or the most recent one), with that folder's default model and Ask.
+    /// A new task in the project folder on screen (or the most recent one), with that folder's default model and Ask.
+    /// A session that works in a copy gives its project folder, so the task's runs never start in that session's copy.
     private func newTask() -> ScheduledTask {
-        let directory = store.selected?.directory ?? store.projects.first?.directory ?? ""
+        let directory = store.selected.map { store.projectFolder(for: $0) } ?? store.projects.first?.directory ?? ""
         return ScheduledTask(name: "", prompt: "", directory: directory, model: store.defaultModel(forFolder: directory), permissionMode: .ask)
     }
 

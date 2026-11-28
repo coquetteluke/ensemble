@@ -11,8 +11,15 @@ struct PullRequestBar: View {
     @Environment(\.isSnapshot) private var isSnapshot
     /// Push or Merge when ready, asked in a popover over the bar.
     @State private var question: AppQuestion?
-    /// The form was put away by a click outside it: what was typed stays for the next Create pull request.
-    @State private var formHidden = false
+    /// The form was put away by a click outside it: what was typed stays for the next Create pull request. The
+    /// controller outlives the bar (the bar is made again each time its session comes back on screen), so a form
+    /// already there when the bar is made starts put away and never opens by itself.
+    @State private var formHidden: Bool
+
+    init(controller: GitHubPullRequestController) {
+        self.controller = controller
+        _formHidden = State(initialValue: controller.form != nil)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -23,6 +30,11 @@ struct PullRequestBar: View {
             if let error = controller.actionError {
                 HLine()
                 MessageLine(symbol: "exclamationmark.triangle.fill", tint: theme.danger, text: error) { controller.actionError = nil }
+            } else if formHidden, controller.form != nil, let error = controller.formError {
+                // The put-away form's own failure (its push, opening the pull request, Write description): the form
+                // that shows it is not on screen.
+                HLine()
+                MessageLine(symbol: "exclamationmark.triangle.fill", tint: theme.danger, text: error) { controller.formError = nil }
             } else if let notice = controller.notice {
                 HLine()
                 MessageLine(symbol: "checkmark.circle.fill", tint: theme.success, text: notice) { controller.notice = nil }
@@ -40,6 +52,8 @@ struct PullRequestBar: View {
         .questionPopover($question, arrowEdge: .top, width: 340)
         .onChange(of: controller.confirmation?.id, initial: true) { syncQuestion() }
         .onChange(of: controller.form == nil) { syncQuestion() }
+        .onChange(of: formHidden) { syncQuestion() }
+        .onChange(of: controller.state, initial: true) { discardStaleForm() }
         .popover(isPresented: formShown, arrowEdge: .top) {
             PullRequestFormSheet(controller: controller)
                 .ensembleTheme()
@@ -60,13 +74,39 @@ struct PullRequestBar: View {
         }
     }
 
-    /// The bar asks its own questions; while the form is open the form asks in its place.
+    /// The bar asks its own questions; while the form is on screen the form asks in its place. The form's own question
+    /// (Push and open a pull request) is never asked by the bar: it goes when the form is put away, like a question
+    /// closed by a click outside it.
     private func syncQuestion() {
-        guard let confirmation = controller.confirmation, controller.form == nil else {
+        guard let confirmation = controller.confirmation else {
             question = nil
             return
         }
+        if controller.form != nil {
+            guard formHidden else {
+                question = nil
+                return
+            }
+            if case .createPullRequest = confirmation.action {
+                question = nil
+                controller.cancelConfirmation()
+                return
+            }
+        }
         question = Self.question(confirmation, controller: controller)
+    }
+
+    /// The form goes once the folder's branch has its pull request or is another branch: kept, it would push one
+    /// branch and open the pull request from another.
+    private func discardStaleForm() {
+        guard let form = controller.form else { return }
+        switch controller.state {
+        case .noPullRequest(let branch, _) where branch != form.head: break
+        case .pullRequest, .defaultBranch: break
+        default: return
+        }
+        if case .createPullRequest? = controller.confirmation?.action { controller.cancelConfirmation() }
+        controller.cancelPullRequest()
     }
 
     /// The question for an outward step: what is sent where, Cancel and the step.
@@ -407,7 +447,7 @@ private struct NoteRow: View {
             HStack(spacing: theme.z(8)) {
                 icon
                 titleText.lineLimit(1)
-                command
+                command(narrow: false)
                 Spacer(minLength: theme.z(6))
                 buttons
             }
@@ -420,7 +460,7 @@ private struct NoteRow: View {
                     Spacer(minLength: theme.z(6))
                     buttons
                 }
-                command
+                command(narrow: true)
                     .padding(.leading, theme.z(24))
             }
             .padding(.vertical, theme.z(5))
@@ -440,16 +480,18 @@ private struct NoteRow: View {
             .foregroundStyle(theme.textPrimary)
     }
 
-    private var command: some View {
+    /// "Sign in with [gh auth login] in Terminal". In the narrow layout it takes the width it is given: the chip
+    /// shortens in the middle (its tooltip and a click still copy the whole command) rather than running past the bar.
+    private func command(narrow: Bool) -> some View {
         HStack(spacing: theme.z(5)) {
-            Text(lead)
+            Text(lead).fixedSize()
             CodeChip(code)
-            if let trail { Text(trail) }
+            if let trail { Text(trail).fixedSize() }
         }
         .font(theme.font(size: 12))
         .foregroundStyle(theme.textTertiary)
         .lineLimit(1)
-        .fixedSize()
+        .fixedSize(horizontal: !narrow, vertical: !narrow)
     }
 
     @ViewBuilder private var buttons: some View {
@@ -612,6 +654,7 @@ private struct CodeChip: View {
         } label: {
             Text(code)
                 .font(theme.font(size: 11.5, design: .monospaced))
+                .truncationMode(.middle)
                 .foregroundStyle(theme.inlineCodeText)
                 .padding(.horizontal, theme.z(5))
                 .padding(.vertical, theme.z(1.5))

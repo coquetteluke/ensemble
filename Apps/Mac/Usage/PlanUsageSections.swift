@@ -277,9 +277,11 @@ enum RemotePlanSummaries {
         return result
     }
 
-    static func claudePlan(_ limits: ClaudePlanLimits?) -> RemotePlanUsage {
+    static func claudePlan(_ limits: ClaudePlanLimits?, now: Date = Date()) -> RemotePlanUsage {
         let plan = SubscriptionPlan.claude
-        guard let limits else { return RemotePlanUsage(id: plan.id, title: plan.title, note: "Plan limits appear after the first Claude reply.") }
+        guard let limits = limits.map({ PlanLimitsView.settled($0, now: now) }) else {
+            return RemotePlanUsage(id: plan.id, title: plan.title, note: "Plan limits appear after the first Claude reply.")
+        }
         let windows = PlanLimitsView.rows(for: limits).map { row in
             RemotePlanUsage.Window(id: row.name, label: PlanLimitsView.label(for: row.name), usedFraction: min(max(row.utilization, 0), 1),
                                    resetsAt: row.resetsAt)

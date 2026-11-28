@@ -71,10 +71,11 @@ struct SidePaneTabStrip: View {
         }
     }
 
-    /// One row per pane that is not open yet.
+    /// One row per pane that is not open yet. The terminal takes the keyboard when it opens, so the menu does not hand
+    /// it back to the message box.
     static func addSections(closed: [SidePane.Kind], open: @escaping (SidePane.Kind) -> Void) -> [AppMenuSection] {
         [AppMenuSection(id: "panes", items: closed.map { kind in
-            AppMenuItem(id: kind.title, title: kind.title, symbol: kind.symbol) { open(kind) }
+            AppMenuItem(id: kind.title, title: kind.title, symbol: kind.symbol, movesKeyboard: kind == .terminal) { open(kind) }
         })]
     }
 

@@ -492,8 +492,8 @@ public final class AgentToolsServer: AgentToolsAttaching, Sendable {
 
     /// The session a call belongs to. A session bridge always speaks for its own session. A folder bridge (OpenCode)
     /// speaks for the session OpenCode names in `_meta` only if that is an OpenCode session Ensemble prompted on this
-    /// exact server in this folder (`allow(openCodeSession:on:)`), or a subagent of one; Claude and ACP sessions in the
-    /// same folder, and OpenCode sessions on another server, are refused.
+    /// exact server in this folder (`allow(openCodeSession:on:)`), or a subagent of one (or of the thread it serves);
+    /// Claude and ACP sessions in the same folder, and OpenCode sessions on another server, are refused.
     func resolveCaller(_ target: AgentToolsTarget, meta: JSONValue?, host: any AgentToolsHost, siteGrants: Bool) async -> AgentToolsCaller? {
         switch target {
         case .session(let id):
@@ -502,7 +502,14 @@ public final class AgentToolsServer: AgentToolsAttaching, Sendable {
             guard let sessionID = meta?["ai.opencode/sessionID"]?.stringValue, !sessionID.isEmpty, sessionID.count < 200 else { return nil }
             let allowed = state.withLock { $0.openCodeSessions[target] ?? [] }
             var known = allowed.contains(sessionID)
-            if !known, let root = await host.rootSession(of: sessionID), root != sessionID { known = allowed.contains(root) }
+            if !known, let root = await host.rootSession(of: sessionID), root != sessionID {
+                known = allowed.contains(root)
+                // A thread switched from Claude or agy to an OpenCode model: Ensemble prompts the thread's OpenCode
+                // session, but its subagents lead up to the thread itself, so that session is matched by its thread.
+                for other in allowed where !known {
+                    if await host.rootSession(of: other) == root { known = true }
+                }
+            }
             guard known, await host.session(sessionID, isIn: folder, server: server) else { return nil }
             return AgentToolsCaller(sessionID: sessionID, canUseSiteGrants: siteGrants)
         }
