@@ -2,6 +2,10 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (Version 0.1.9)
+
+- Version 0.1.9 (build 10): newest transcription models (OpenAI GPT-Transcribe, Gemini 3.5 Transcribe, ElevenLabs Scribe v3) and Settings picker menus that open at their final size instead of stuttering through a resize.
+
 ## 2026-11-28 (newest transcription models, smoother pop-ups)
 
 - Cloud voice models on their newest speech models: OpenAI GPT-Transcribe (gpt-4o-transcribe shuts down on 2027-02-26), ElevenLabs Scribe v3 (no sound tags), Google Gemini 3.5 Transcribe through the Interactions API with the code words as custom vocabulary. Request shapes from each service's docs; not run with real keys.
