@@ -4,7 +4,7 @@ Newest first. One line per finished piece; details in commits.
 
 ## 2026-11-28 (Version 0.1.9)
 
-- Version 0.1.9 (build 10): newest transcription models (OpenAI GPT-Transcribe, Gemini 3.5 Transcribe, ElevenLabs Scribe v3) and Settings picker menus that open at their final size instead of stuttering through a resize.
+- Version 0.1.9 (build 10): newest transcription models (OpenAI GPT-Transcribe, Gemini 3.5 Transcribe, ElevenLabs Scribe v3), Settings picker menus that open at their final size instead of stuttering through a resize, and permanent fix for dictation silence hallucinations (adaptive noise-floor speech detection, strict OpenRouter system prompt without vocabulary roleplay bait, response cleanup filter, and Gemini sorted first on OpenRouter).
 
 ## 2026-11-28 (newest transcription models, smoother pop-ups)
 

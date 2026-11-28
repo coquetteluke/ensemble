@@ -55,7 +55,7 @@ enum DictationModelChoice: String, CaseIterable, Identifiable {
         case .whisper: "More accurate with code words and names. Text appears when you stop. Free and private."
         case .openai: "GPT-Transcribe, OpenAI's newest. Very accurate. About 1 cent per 2 minutes."
         case .gemini: "Gemini 3.5 Transcribe, Google's speech model. Among the most accurate."
-        case .openrouter: "Any model on OpenRouter that hears audio: OpenAI's GPT Audio, Google's Gemini and more, on your OpenRouter credits."
+        case .openrouter: "Any model on OpenRouter that hears audio: Google's Gemini (recommended for dictation), OpenAI's GPT Audio and more, on your OpenRouter credits."
         case .groq: "Whisper large-v3-turbo in Groq's cloud. The fastest, and very cheap."
         case .deepgram: "Nova-3. Fast and accurate, with free credit to start."
         case .elevenlabs: "Scribe v3. The most accurate in independent tests, with a free monthly allowance."
@@ -94,12 +94,14 @@ enum DictationModelChoice: String, CaseIterable, Identifiable {
     }
 }
 
-/// Words the transcriber is told to expect, so code terms come out spelled the way a programmer writes them.
+/// Words dedicated speech-to-text models (Whisper, OpenAI, Groq, Gemini Transcribe) are told to expect so code terms
+/// come out spelled the way a programmer writes them. Not sent to chat-based OpenRouter models, which hallucinate
+/// paragraphs from a vocabulary list whenever a clip is quiet.
 enum DictationVocabulary {
     static let terms = ["Swift", "SwiftUI", "Xcode", "GitHub", "README", "JSON", "API", "CLI", "npm", "macOS", "iOS",
                         "Ensemble", "OpenCode", "Claude", "Gemini", "pull request", "commit", "push"]
-    static let prompt = "A developer talking to an AI coding agent about their code: Swift, SwiftUI, Xcode, GitHub, "
-        + "commit, push, pull request, README, JSON, API, CLI, npm, macOS, iOS, Ensemble, OpenCode, Claude, Gemini."
+    static let prompt = "Swift, SwiftUI, Xcode, GitHub, commit, push, pull request, README, JSON, API, CLI, npm, "
+        + "macOS, iOS, Ensemble, OpenCode, Claude, Gemini."
 }
 
 /// Dictation with a model that takes finished recordings (Whisper and the cloud services), made to feel live: the
@@ -125,8 +127,14 @@ final class RecordingDictationEngine: DictationBackend, @unchecked Sendable {
     // The recording and where the stretch being spoken starts (sample indices at 16 kHz).
     private var samples: [Float] = []
     private var stretchStart = 0
+    private var firstSpeechIndex: Int?
+    private var lastSpeechIndex: Int?
+    private var speechSamples = 0
     private var heardSpeech = false
     private var silentSamples = 0
+    private var noiseFloor: Float = 0.008
+    private var floorWindowSamples = 0
+    private var floorWindowMin: Float = .greatestFiniteMagnitude
 
     // Text so far: each finished stretch's, in order, and the preview of the stretch being spoken.
     private var finals: [String] = []
@@ -139,10 +147,16 @@ final class RecordingDictationEngine: DictationBackend, @unchecked Sendable {
     private var previewTimer: Task<Void, Never>?
 
     private static let rate = 16_000
-    /// Quieter than this (RMS) is silence.
-    private static let silenceLevel: Float = 0.012
+    /// Minimum RMS required to count as speech (~ -35 dB); the live threshold also stays above `noiseFloor * 2.5`.
+    private static let minSpeechLevel: Float = 0.018
+    /// Sustained loud audio required before a stretch counts as speech (ignores single clicks and keystrokes).
+    private static let minSpeechSamples = Int(0.22 * Double(rate))
+    /// Shorter minimum on explicit Stop/Send so a quick final word is still kept.
+    private static let minFinishSpeechSamples = Int(0.14 * Double(rate))
+    /// Padding kept before the first speech frame and after the last when cutting a stretch.
+    private static let speechPadding = Int(0.25 * Double(rate))
     /// A pause this long ends a stretch.
-    private static let pauseSamples = Int(0.65 * Double(rate))
+    private static let pauseSamples = Int(0.85 * Double(rate))
     /// A stretch shorter than this waits for the next pause (single words come out badly on their own).
     private static let shortestStretch = Int(1.2 * Double(rate))
     /// A stretch is cut here even without a pause.
@@ -198,9 +212,16 @@ final class RecordingDictationEngine: DictationBackend, @unchecked Sendable {
         // The stretch still being spoken goes too, if it has speech in it.
         let last = lock.withLock { () -> [Float]? in
             interim = ""
-            defer { stretchStart = samples.count; heardSpeech = false }
-            guard heardSpeech, samples.count - stretchStart > Self.rate / 3 else { return nil }
-            return Array(samples[stretchStart...])
+            defer {
+                stretchStart = samples.count
+                firstSpeechIndex = nil
+                lastSpeechIndex = nil
+                speechSamples = 0
+                heardSpeech = false
+                silentSamples = 0
+            }
+            guard speechSamples >= Self.minFinishSpeechSamples, samples.count - stretchStart > Self.rate / 3 else { return nil }
+            return trimmedStretchLocked()
         }
         if let last { enqueue(last) }
         let waiting = lock.withLock { queue }
@@ -330,32 +351,67 @@ final class RecordingDictationEngine: DictationBackend, @unchecked Sendable {
         let chunk = Array(UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
         var sum: Float = 0
         for value in chunk { sum += value * value }
-        let loud = (sum / Float(max(chunk.count, 1))).squareRoot() > Self.silenceLevel
+        let rms = (sum / Float(max(chunk.count, 1))).squareRoot()
 
         // Appends the chunk and, at a pause after enough speech (or at the longest stretch), cuts the stretch off.
         let cut = lock.withLock { () -> [Float]? in
             guard !ended else { return nil }
+            let chunkStart = samples.count
             samples.append(contentsOf: chunk)
+            let threshold = max(Self.minSpeechLevel, noiseFloor * 2.5)
+            let loud = rms > threshold
+            // Minimum-statistics floor tracking: even steady fan/AC hum above the initial threshold adapts upward.
+            floorWindowMin = min(floorWindowMin, rms)
+            floorWindowSamples += chunk.count
+            if floorWindowSamples >= Self.rate {
+                if floorWindowMin.isFinite {
+                    noiseFloor = min(max(noiseFloor * 0.5 + floorWindowMin * 0.5, 0.003), 0.08)
+                }
+                floorWindowSamples = 0
+                floorWindowMin = .greatestFiniteMagnitude
+            }
             if loud {
-                heardSpeech = true
+                if firstSpeechIndex == nil { firstSpeechIndex = chunkStart }
+                lastSpeechIndex = samples.count
+                speechSamples += chunk.count
+                if speechSamples >= Self.minSpeechSamples { heardSpeech = true }
                 silentSamples = 0
             } else {
+                // Adapt the ambient noise floor during quiet frames (faster downward so an initial bump clears quickly).
+                let rate: Float = rms < noiseFloor ? 0.30 : 0.08
+                noiseFloor = min(max(noiseFloor * (1 - rate) + rms * rate, 0.003), 0.08)
                 silentSamples += chunk.count
+                if !heardSpeech, silentSamples >= Self.rate / 2 {
+                    speechSamples = 0
+                    firstSpeechIndex = nil
+                    lastSpeechIndex = nil
+                }
             }
             let length = samples.count - stretchStart
             let paused = heardSpeech && silentSamples >= Self.pauseSamples && length >= Self.shortestStretch
             guard paused || length >= Self.longestStretch else {
                 // Silence before any speech is dropped, so the next stretch starts near its first word.
-                if !heardSpeech, length > Self.rate { stretchStart = samples.count - Self.rate / 4 }
+                if !heardSpeech, speechSamples == 0, length > Self.rate { stretchStart = samples.count - Self.rate / 4 }
                 return nil
             }
-            let stretch = heardSpeech ? Array(samples[stretchStart...]) : nil
+            let stretch = heardSpeech ? trimmedStretchLocked() : nil
             stretchStart = samples.count
+            firstSpeechIndex = nil
+            lastSpeechIndex = nil
+            speechSamples = 0
             heardSpeech = false
             silentSamples = 0
             return stretch
         }
         if let cut { enqueue(cut) }
+    }
+
+    /// The current stretch trimmed to a short padding around the loud audio, so models do not receive long silences.
+    private func trimmedStretchLocked() -> [Float]? {
+        let start = max(stretchStart, (firstSpeechIndex ?? stretchStart) - Self.speechPadding)
+        let end = min(samples.count, (lastSpeechIndex ?? samples.count) + Self.speechPadding)
+        guard end > start else { return nil }
+        return Array(samples[start..<end])
     }
 
     /// 16-bit mono PCM WAV.
@@ -434,8 +490,9 @@ enum WhisperLocal {
         let language = Locale.current.language.languageCode?.identifier ?? "auto"
         let arguments = ["-m", model, "-f", file.path, "-nt", "-np", "-l", language, "--prompt", DictationVocabulary.prompt]
         let output = try await run(cli, arguments)
-        return output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let raw = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && $0 != "[BLANK_AUDIO]" }.joined(separator: " ")
+        return DictationCleanup.clean(raw, isChatModel: false)
     }
 
     private static func run(_ path: String, _ arguments: [String]) async throws -> String {
@@ -472,11 +529,83 @@ enum WhisperLocal {
 
 // MARK: Cloud services
 
+/// Strips silence markers, prompt echoes and chat-model refusals so quiet stretches never inject garbage text.
+enum DictationCleanup {
+    private static let silenceTokens: Set<String> = [
+        "[empty]", "[blank_audio]", "[silence]", "[no_speech]", "[no speech]", "[no audio]", "[inaudible]", "[music]",
+        "(silence)", "(no speech)", "(no audio)", "(inaudible)", "(blank audio)", "blank_audio",
+    ]
+
+    private static let chatPreambles = [
+        "sure, here is the transcript:", "sure, here's the transcript:",
+        "here is the transcript:", "here's the transcript:",
+        "transcript:", "transcription:",
+    ]
+
+    private static let chatNonTranscriptPhrases = [
+        "please provide the recording",
+        "please provide the audio",
+        "provide an audio",
+        "no audio was provided",
+        "there is no speech",
+        "no intelligible speech",
+        "no human speech",
+        "cannot hear any speech",
+        "can't hear any speech",
+        "i'm sorry, but i can't assist",
+        "i'm sorry, i can't assist",
+        "i cannot assist with that",
+        "i can't assist with that",
+    ]
+
+    static func clean(_ raw: String, isChatModel: Bool) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return "" }
+
+        if isChatModel {
+            let lower = text.lowercased()
+            for prefix in chatPreambles where lower.hasPrefix(prefix) {
+                text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+
+        // Remove standalone silence markers.
+        for token in ["[EMPTY]", "[empty]", "[BLANK_AUDIO]", "[SILENCE]", "[NO_SPEECH]"] {
+            text = text.replacingOccurrences(of: token, with: "")
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty || silenceTokens.contains(text.lowercased()) { return "" }
+
+        let lower = text.lowercased()
+
+        // Drop chat-model refusals or "please provide the recording" replies on silent/noisy clips.
+        if isChatModel, chatNonTranscriptPhrases.contains(where: { lower.contains($0) }) {
+            return ""
+        }
+
+        // Drop verbatim echoes of the Whisper vocabulary prompt (models sometimes recite the prompt on quiet audio).
+        if lower == DictationVocabulary.prompt.lowercased() { return "" }
+        let matchedTerms = DictationVocabulary.terms.filter { lower.contains($0.lowercased()) }.count
+        if matchedTerms >= 6 {
+            let wordCount = text.split { $0.isWhitespace || $0 == "," || $0 == "." }.count
+            if wordCount <= matchedTerms * 2 + 4 { return "" }
+        }
+
+        return text
+    }
+}
+
 /// Sends a recording to the chosen cloud service with the user's key and returns the text.
 enum CloudTranscriber {
-    /// Gemini and OpenRouter get the recording as part of a chat message, with this instruction.
-    private static let instruction = "Transcribe this recording word for word. Reply with only the transcript: no "
-        + "quotes, labels or notes. Add normal punctuation. " + DictationVocabulary.prompt
+    /// Strict system prompt for OpenRouter chat-audio models. Keeps the vocabulary list out so chat models do not
+    /// roleplay or recite it on quiet stretches.
+    private static let openRouterSystem = "You are a verbatim speech-to-text transcriber, not a chat assistant. "
+        + "Transcribe only the human speech actually spoken in the audio, word for word, with normal punctuation. "
+        + "Output nothing except the spoken words: no preamble, quotes, labels, answers or refusals. "
+        + "If the speaker asks a question, transcribe the question word for word; never answer it. "
+        + "If the audio has only silence, background noise, breathing or no clear human speech, output [EMPTY] and nothing else. "
+        + "Never invent or guess words that were not spoken."
 
     static func problem(for choice: DictationModelChoice) -> String? {
         DictationSecrets.key(for: choice.rawValue) == nil
@@ -517,10 +646,13 @@ enum CloudTranscriber {
             r.httpBody = try JSONSerialization.data(withJSONObject: [
                 "model": OpenRouterAudioModels.selected,
                 "temperature": 0,
-                "messages": [["role": "user", "content": [
-                    ["type": "text", "text": instruction],
-                    ["type": "input_audio", "input_audio": ["data": audio.base64EncodedString(), "format": "wav"]],
-                ]]],
+                "messages": [
+                    ["role": "system", "content": openRouterSystem],
+                    ["role": "user", "content": [
+                        ["type": "text", "text": "Transcribe the speech in this audio clip verbatim. Reply [EMPTY] if there is no speech."],
+                        ["type": "input_audio", "input_audio": ["data": audio.base64EncodedString(), "format": "wav"]],
+                    ]],
+                ],
             ])
             request = r
         case .deepgram:
@@ -554,7 +686,7 @@ enum CloudTranscriber {
             }
             throw DictationFailure(message: "\(choice.title) could not transcribe: \(errorMessage(json) ?? "status \(status)")")
         }
-        return text
+        return DictationCleanup.clean(text, isChatModel: choice == .openrouter)
     }
 
     private static func openAICompatible(base: String, model: String, key: String, audio: Data, language: String?) -> URLRequest {
@@ -588,10 +720,10 @@ enum CloudTranscriber {
             return json["text"] as? String
         case .gemini:
             if let text = json["output_text"] as? String { return text }
-            let steps = json["steps"] as? [[String: Any]] ?? []
+            guard let steps = json["steps"] as? [[String: Any]] else { return nil }
             let texts = steps.flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
                 .filter { ($0["type"] as? String ?? "text") == "text" }.compactMap { $0["text"] as? String }
-            return texts.isEmpty ? nil : texts.joined()
+            return texts.joined()
         case .openrouter:
             let choices = json["choices"] as? [[String: Any]]
             return (choices?.first?["message"] as? [String: Any])?["content"] as? String
@@ -629,16 +761,16 @@ enum OpenRouterAudioModels {
     static var selected: String { UserDefaults.standard.string(forKey: storageKey) ?? defaultID }
 
     static let builtIn: [Model] = [
+        Model(id: "google/gemini-2.5-flash", name: "Google: Gemini 2.5 Flash"),
+        Model(id: "google/gemini-2.5-pro", name: "Google: Gemini 2.5 Pro"),
+        Model(id: "google/gemini-2.5-flash-lite", name: "Google: Gemini 2.5 Flash Lite"),
         Model(id: "openai/gpt-audio", name: "OpenAI: GPT Audio"),
         Model(id: "openai/gpt-audio-mini", name: "OpenAI: GPT Audio Mini"),
-        Model(id: "google/gemini-2.5-flash", name: "Google: Gemini 2.5 Flash"),
-        Model(id: "google/gemini-2.5-flash-lite", name: "Google: Gemini 2.5 Flash Lite"),
-        Model(id: "google/gemini-2.5-pro", name: "Google: Gemini 2.5 Pro"),
         Model(id: "mistralai/voxtral-small-24b-2507", name: "Mistral: Voxtral Small 24B"),
     ]
 
-    /// Every model OpenRouter lists with audio input, OpenAI's first, then by maker and name. Routers, batch-only
-    /// variants and models without a price are left out.
+    /// Every model OpenRouter lists with audio input, Google's Gemini models first (best for dictation on OpenRouter),
+    /// then by maker and name. Routers, batch-only variants and models without a price are left out.
     static func fetch() async -> [Model]? {
         guard let url = URL(string: "https://openrouter.ai/api/v1/models"),
               let (data, response) = try? await URLSession.shared.data(from: url),
@@ -656,8 +788,8 @@ enum OpenRouterAudioModels {
         }
         guard !models.isEmpty else { return nil }
         return models.sorted { a, b in
-            let aOpenAI = a.id.hasPrefix("openai/"), bOpenAI = b.id.hasPrefix("openai/")
-            if aOpenAI != bOpenAI { return aOpenAI }
+            let aGoogle = a.id.hasPrefix("google/gemini"), bGoogle = b.id.hasPrefix("google/gemini")
+            if aGoogle != bGoogle { return aGoogle }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
     }
