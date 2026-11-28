@@ -190,8 +190,9 @@ final class SearchCenter {
         searchTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
-            let found = await indexer.search(key.text, filter: key.filter, folder: key.folder)
+            let searched = await indexer.search(key.text, filter: key.filter, folder: key.folder)
             guard !Task.isCancelled, let self else { return }
+            let found = self.listed(searched)
             let previous = self.rows.indices.contains(self.selection) ? self.rows[self.selection] : nil
             self.results = found
             self.resultsKey = key
@@ -201,6 +202,11 @@ final class SearchCenter {
         }
     }
 
+    /// Results without room agents' own sessions, which the room shows (the session list leaves them out too).
+    private func listed(_ found: [TranscriptSearchResult]) -> [TranscriptSearchResult] {
+        found.filter { !RoomsController.hidesFromSessionList($0.id, store: store) }
+    }
+
     /// Opens the selected row. Return pressed before the search for the typed text returned (results still from the
     /// text before) searches now and opens the first row found.
     func openSelected(window: WindowState) {
@@ -208,8 +214,9 @@ final class SearchCenter {
             searchTask?.cancel()
             let key = currentKey
             searchTask = Task { [weak self] in
-                let found = await indexer.search(key.text, filter: key.filter, folder: key.folder)
+                let searched = await indexer.search(key.text, filter: key.filter, folder: key.folder)
                 guard !Task.isCancelled, let self else { return }
+                let found = self.listed(searched)
                 self.results = found
                 self.resultsKey = key
                 self.hasSearched = true
