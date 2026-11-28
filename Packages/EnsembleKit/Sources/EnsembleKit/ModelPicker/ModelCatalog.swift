@@ -164,6 +164,11 @@ public enum ModelCatalog {
     /// Effort words some engines add to ids ("gemini-4-carbon-medium" for "Gemini 4 Carbon (Medium)").
     static let effortWords: Set<String> = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
+    /// The provider id of the Antigravity engine (`ACPAgentDefinition.antigravity`).
+    static let antigravityProvider = "antigravity"
+    /// How the tier of another maker's model run by Antigravity starts (`antigravity-claude-opus-5.5`).
+    static let antigravityTierPrefix = "antigravity-"
+
     /// The id without the `[1m]` suffix Claude ids may carry.
     static func baseID(_ id: String) -> String {
         id.lowercased().hasSuffix("[1m]") ? String(id.dropLast(4)) : id
@@ -213,7 +218,15 @@ public enum ModelCatalog {
                 parsed = fromName
             }
         }
-        let tier = parsed.tier.isEmpty ? raw : parsed.tier
+        var tier = parsed.tier.isEmpty ? raw : parsed.tier
+        if model.ref.providerID == antigravityProvider, let other = parsed.maker, other != .gemini {
+            // Antigravity runs a few models of other makers on the Google plan (Claude, GPT-OSS). They stay in the
+            // Gemini folder as their own rows, after Google's, and are never merged with the Claude engine's model of
+            // the same name: picking one runs it through Antigravity and counts against the Google plan.
+            let version = parsed.version.map(String.init).joined(separator: ".")
+            tier = [antigravityTierPrefix + other.id, tier, version].filter { !$0.isEmpty }.joined(separator: "-")
+            return ModelIdentity(maker: .gemini, tier: tier, version: [], name: displayName(model.name, maker: .gemini), tagged: tagged)
+        }
         return ModelIdentity(maker: parsed.maker, tier: tier, version: parsed.version,
                              name: displayName(model.name, maker: parsed.maker), tagged: tagged)
     }
@@ -449,7 +462,9 @@ public enum ModelCatalog {
         // Unranked tiers first, in the engines' order, then ranked tiers from most to least capable.
         let unranked = tierOrder.filter { !maker.tierRank.contains($0) }
         let ranked = maker.tierRank.filter { tierOrder.contains($0) }
-        let tiers = unranked + ranked
+        // Other makers' models that Antigravity runs come last in the Gemini folder.
+        let borrowed = { (tier: String) in tier.hasPrefix(antigravityTierPrefix) }
+        let tiers = unranked.filter { !borrowed($0) } + ranked + unranked.filter(borrowed)
         let newestMajor = choices.compactMap(\.version.first).max()
 
         var current: [ModelChoice] = []

@@ -146,6 +146,11 @@ struct ModelPickerView: View {
             await access.load(store: store)
         }
         .task {
+            // A plan change or an engine update can bring other models: read the list again if it is a few minutes old.
+            guard !isSnapshot, let store = markingStore else { return }
+            await store.refreshModelsIfStale()
+        }
+        .task {
             // What Ollama and LM Studio say now: started, stopped, models pulled (no more than every 30 seconds).
             guard !isSnapshot, let center = markingStore?.localModels else { return }
             await center.refresh()

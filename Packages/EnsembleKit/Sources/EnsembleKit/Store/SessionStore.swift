@@ -106,6 +106,12 @@ public final class SessionStore {
     @ObservationIgnored public var sideQuestionRecordURL: URL?
     /// The start-time deletion of copies left by an earlier run (tests await it).
     @ObservationIgnored var sideQuestionCleanupTask: Task<Void, Never>?
+    /// Asks the engines for their models about once an hour, so a plan change or a new model shows without a relaunch.
+    @ObservationIgnored var modelRefreshTask: Task<Void, Never>?
+    /// When the model list was last read from the engines.
+    @ObservationIgnored var modelsReadAt: Date?
+    /// How often the model list is read again while the app runs.
+    public static let modelRefreshInterval: Duration = .seconds(3600)
     /// Trust cards put away, messages refused in untrusted folders, trust errors (`SessionStore+Trust.swift`).
     public let trustNotes = SessionTrustNotes()
     /// The rewind sheet and the notices left after rewinds (`Rewind+Store.swift`).
@@ -194,6 +200,7 @@ public final class SessionStore {
         async let pending = try? engine.pendingPermissions()
         async let schedules = try? engine.schedules()
         self.models = await models ?? []
+        modelsReadAt = Date()
         self.providers = await providers ?? []
         self.connectors = await connectors ?? []
         self.schedules = await schedules ?? []
@@ -208,12 +215,28 @@ public final class SessionStore {
             select(first.id)
         }
         permissionSyncTask = Task { [weak self] in await self?.syncAllPermissionRules() }
+        modelRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.modelRefreshInterval)
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshProviders()
+            }
+        }
+    }
+
+    /// Reads the model list again when it is older than `maxAge` seconds (the model picker calls it when it opens).
+    /// Engines keep their own short caches, so this rarely starts a tool.
+    public func refreshModelsIfStale(maxAge: TimeInterval = 120) async {
+        if let modelsReadAt, Date().timeIntervalSince(modelsReadAt) < maxAge { return }
+        await refreshProviders()
     }
 
     /// Stops following live events.
     public func stopListening() {
         eventTask?.cancel()
         eventTask = nil
+        modelRefreshTask?.cancel()
+        modelRefreshTask = nil
     }
 
     private func listen() {
@@ -531,7 +554,10 @@ public final class SessionStore {
 
     public func refreshProviders() async {
         if let list = try? await engine.providers(), list != providers { providers = list }
-        if let list = try? await engine.models(), list != models { models = list }
+        if let list = try? await engine.models() {
+            modelsReadAt = Date()
+            if list != models { models = list }
+        }
         // The engine listed no model at launch (it was still starting): the first list fills in the store's choice.
         if isLoaded, defaultModel == nil { chooseFallbackDefaultModel() }
         // A key removed or a sign-out can leave the store's own choice without an account, and a key added can bring a
