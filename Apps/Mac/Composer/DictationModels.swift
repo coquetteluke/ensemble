@@ -55,7 +55,7 @@ enum DictationModelChoice: String, CaseIterable, Identifiable {
         case .whisper: "More accurate with code words and names. Text appears when you stop. Free and private."
         case .openai: "gpt-4o-transcribe, the most accurate. About 1 cent per 2 minutes."
         case .gemini: "Gemini 2.5 Flash listens and writes it down. Very accurate, and Google's free tier covers light use."
-        case .openrouter: "Gemini 2.5 Flash through your OpenRouter credits."
+        case .openrouter: "Any model on OpenRouter that hears audio: OpenAI's GPT Audio, Google's Gemini and more, on your OpenRouter credits."
         case .groq: "Whisper large-v3-turbo in Groq's cloud. The fastest, and very cheap."
         case .deepgram: "Nova-3. Fast and accurate, with free credit to start."
         case .elevenlabs: "Scribe. Very accurate, with a free monthly allowance."
@@ -384,7 +384,7 @@ enum CloudTranscriber {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.setValue("Ensemble", forHTTPHeaderField: "X-Title")
             r.httpBody = try JSONSerialization.data(withJSONObject: [
-                "model": "google/gemini-2.5-flash",
+                "model": OpenRouterAudioModels.selected,
                 "temperature": 0,
                 "messages": [["role": "user", "content": [
                     ["type": "text", "text": instruction],
@@ -476,5 +476,55 @@ enum CloudTranscriber {
         if let detail = json?["detail"] as? [String: Any], let message = detail["message"] as? String { return message }
         if let message = json?["err_msg"] as? String { return message }
         return nil
+    }
+}
+
+// MARK: OpenRouter's audio models
+
+/// The OpenRouter models that take audio, for the OpenRouter voice model's own model choice. Read live from
+/// OpenRouter's model list; the built-in list is used until it arrives, or when OpenRouter cannot be reached.
+enum OpenRouterAudioModels {
+    struct Model: Hashable, Identifiable {
+        let id: String
+        let name: String
+    }
+
+    static let storageKey = "dictationOpenRouterModel"
+    static let defaultID = "google/gemini-2.5-flash"
+
+    static var selected: String { UserDefaults.standard.string(forKey: storageKey) ?? defaultID }
+
+    static let builtIn: [Model] = [
+        Model(id: "openai/gpt-audio", name: "OpenAI: GPT Audio"),
+        Model(id: "openai/gpt-audio-mini", name: "OpenAI: GPT Audio Mini"),
+        Model(id: "google/gemini-2.5-flash", name: "Google: Gemini 2.5 Flash"),
+        Model(id: "google/gemini-2.5-flash-lite", name: "Google: Gemini 2.5 Flash Lite"),
+        Model(id: "google/gemini-2.5-pro", name: "Google: Gemini 2.5 Pro"),
+        Model(id: "mistralai/voxtral-small-24b-2507", name: "Mistral: Voxtral Small 24B"),
+    ]
+
+    /// Every model OpenRouter lists with audio input, OpenAI's first, then by maker and name. Routers, batch-only
+    /// variants and models without a price are left out.
+    static func fetch() async -> [Model]? {
+        guard let url = URL(string: "https://openrouter.ai/api/v1/models"),
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let list = json["data"] as? [[String: Any]] else { return nil }
+        let models = list.compactMap { entry -> Model? in
+            guard let id = entry["id"] as? String,
+                  let modalities = (entry["architecture"] as? [String: Any])?["input_modalities"] as? [String],
+                  modalities.contains("audio"),
+                  !id.contains(":batch"), !id.hasPrefix("openrouter/"), !id.hasPrefix("~"),
+                  let prompt = ((entry["pricing"] as? [String: Any])?["prompt"] as? String).flatMap(Double.init),
+                  prompt >= 0 else { return nil }
+            return Model(id: id, name: entry["name"] as? String ?? id)
+        }
+        guard !models.isEmpty else { return nil }
+        return models.sorted { a, b in
+            let aOpenAI = a.id.hasPrefix("openai/"), bOpenAI = b.id.hasPrefix("openai/")
+            if aOpenAI != bOpenAI { return aOpenAI }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
     }
 }

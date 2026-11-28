@@ -805,6 +805,10 @@ private struct SetupVoiceModelPicker: View {
                     SettingsOption(value: $0.rawValue, title: $0.title, detail: $0.detail)
                 }, menuWidth: 340)
                 .padding(.horizontal, theme.z(12))
+                if choice == .openrouter {
+                    OpenRouterModelPicker(setup: setup)
+                        .padding(.horizontal, theme.z(12))
+                }
                 if setup.hasKey(choice) {
                     readyRow("Your \(choice.service) key is saved.")
                 } else {

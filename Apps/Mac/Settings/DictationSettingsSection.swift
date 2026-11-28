@@ -88,6 +88,9 @@ struct DictationSettingsSection: View {
 
     @ViewBuilder private var cloudRows: some View {
         let saved = setup.hasKey(choice)
+        if choice == .openrouter {
+            OpenRouterModelPicker(setup: setup)
+        }
         LabeledContent {
             HStack(spacing: theme.z(8)) {
                 InputField(saved ? "Saved. Paste a new key to replace it" : choice.keyPlaceholder, text: $key, secure: true)
@@ -137,6 +140,9 @@ final class DictationSetup {
     var modelProblem: String?
     /// The cloud services that have a saved key.
     var savedKeys: Set<String> = []
+    /// OpenRouter's models that take audio (the built-in list until OpenRouter's own arrives).
+    var openRouterModels = OpenRouterAudioModels.builtIn
+    @ObservationIgnored private var fetchedOpenRouter = false
     var keyProblem: String?
     @ObservationIgnored private var download: URLSessionDownloadTask?
     @ObservationIgnored private var observation: NSKeyValueObservation?
@@ -144,6 +150,10 @@ final class DictationSetup {
     func refresh() async {
         whisperCLI = WhisperLocal.cliPath()
         savedKeys = Set(DictationModelChoice.cloud.map(\.rawValue).filter { DictationSecrets.key(for: $0) != nil })
+        if DictationModelChoice.current == .openrouter, !fetchedOpenRouter, let models = await OpenRouterAudioModels.fetch() {
+            fetchedOpenRouter = true
+            openRouterModels = models
+        }
         let model = await Task.detached { WhisperLocal.modelPath() }.value
         whisperModel = model
         appleInstalled = await DictationEngines.modelInstalled()
@@ -240,5 +250,20 @@ final class DictationSetup {
         } else {
             savedKeys.remove(choice.rawValue)
         }
+    }
+}
+
+/// The model the OpenRouter voice model sends the recording to.
+struct OpenRouterModelPicker: View {
+    let setup: DictationSetup
+    @AppStorage(OpenRouterAudioModels.storageKey) private var model = OpenRouterAudioModels.defaultID
+
+    var body: some View {
+        let models = setup.openRouterModels
+        // A model chosen earlier that the list no longer has stays shown, so the row never reads blank.
+        let options = (models.contains { $0.id == model } ? models : [OpenRouterAudioModels.Model(id: model, name: model)] + models)
+        SettingsPicker("Model", selection: $model, options: options.map {
+            SettingsOption(value: $0.id, title: $0.name, detail: $0.id)
+        }, menuWidth: 340)
     }
 }
