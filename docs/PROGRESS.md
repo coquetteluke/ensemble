@@ -2,6 +2,10 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (Version 0.1.7)
+
+- Version 0.1.7 (build 8): clicks on the window's top row work in full screen. With the menu bar always shown, macOS keeps its full-screen title strip on screen as a 52-point window over the app's own top row (sidebar and pane buttons, Add agent, Back in Settings) and it took every click there; `FullScreenClickForwarder` passes such clicks to the main window, and clicks on macOS's own controls in the strip still go to macOS. This replaces the Back-only click catcher. Also in this version: OpenRouter dictation picks any OpenRouter model that hears audio (OpenAI's GPT Audio and Mini first, read live from OpenRouter). Verified with real clicks in the installed app: the context panel button opened and closed, Settings opened from the sidebar, Accounts opened, and Luke confirmed every button works.
+
 ## 2026-11-28 (Version 0.1.6)
 
 - Version 0.1.6 (build 7): voice model choice for dictation (Apple, Whisper on this Mac, or a cloud service with the user's own key: OpenAI gpt-4o-transcribe, Google Gemini 2.5 Flash, OpenRouter (Gemini 2.5 Flash), Groq whisper-large-v3-turbo, Deepgram Nova-3, ElevenLabs Scribe; one key per service in `SecretVault`, checked against each service with a fake key), also on the setup screen's "Voice and alerts" step with what the chosen model still needs (install Whisper, download its model, or paste a key); Settings' Back button works in full screen, where macOS's title strip took its clicks.

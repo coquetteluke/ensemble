@@ -48,9 +48,6 @@ final class FullScreenClickForwarder {
         guard let strip = event.window else { return false }
         let isDown = [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type)
         let main: NSWindow
-        if isDown, strip.frame.height < 120 {
-            NSLog("FullScreenClickForwarder: press in %@ strip=%d", String(describing: type(of: strip)), Self.isTitleStrip(strip) ? 1 : 0)
-        }
         if isDown {
             guard Self.isTitleStrip(strip), let under = Self.mainWindow(under: strip),
                   !Self.hitsSystemButton(event, in: strip) else {
