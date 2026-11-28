@@ -2,6 +2,10 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (voice models for dictation)
+
+- Settings > General > Dictation picks the voice model: Apple on this Mac (live text), Whisper large-v3-turbo through whisper.cpp on this Mac, or OpenAI gpt-4o-transcribe with the user's key (kept in `SecretVault` through `DictationSecrets`). Whisper and OpenAI record, then transcribe on stop (the mic shows a spinner meanwhile), with a prompt that names common code words. Settings installs whisper.cpp with Homebrew, downloads the 574 MB model, or uses a copy Spotlight finds. Verified: a spoken sentence through `whisper-cli` with the app's arguments and through the app's WAV writer came back word for word; Mac build; full `EnsembleKit` tests (the one flaky local-model test aside). Not tried: a real OpenAI request (no key here).
+
 ## 2026-11-28 (Version 0.1.5)
 
 - Version 0.1.5 (build 6): the setup screen, Apple's on-device speech model for dictation, the full-page drop overlay, files and the mic on the new session page, conversation limits, and the room's work since 0.1.4 (room sessions out of the sidebar, the Gemini model list, drag and drop fixes, bugs left from 2026-11-27).

@@ -232,6 +232,7 @@ struct GeneralSettingsView: View {
                                    tint: mode.isDangerous ? theme.danger : nil)
                 })
             }
+            DictationSettingsSection()
             FontSettingsSection()
             SafetyCheckSettingsSection(store: store)
             TrustedFoldersSection()

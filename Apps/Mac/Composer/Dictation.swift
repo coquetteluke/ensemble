@@ -37,6 +37,8 @@ final class DictationController {
     private(set) var level: Double = 0
     /// The speech model is downloading (the first time only, a few hundred MB from Apple).
     private(set) var downloadingModel = false
+    /// Recording stopped and the model is turning it into text (Whisper and OpenAI).
+    private(set) var transcribing = false
 
     /// The composer marks where dictated text goes (the cursor or selection) when recording starts.
     @ObservationIgnored var onBegin: (() -> Void)?
@@ -64,6 +66,8 @@ final class DictationController {
     }
 
     func toggle() {
+        // A press while the recording is being turned into text waits for that text.
+        guard !transcribing else { return }
         if isRecording { stop() } else { Task { await start() } }
     }
 
@@ -135,8 +139,10 @@ final class DictationController {
         }
         engine.finish()
         let current = generation
+        let waits = engine.waitsForText
+        transcribing = waits
         finishTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(waits ? 120 : 3))
             if self?.generation == current { self?.tearDown(notify: true) }
         }
     }
@@ -162,13 +168,15 @@ final class DictationController {
     private func ended(_ message: String?, generation current: Int) {
         guard generation == current else { return }
         let wasRecording = phase == .recording
+        let wasTranscribing = transcribing
         tearDown(notify: true)
         if wasRecording { phase = .idle }
-        if let message, wasRecording { phase = .unavailable(DictationProblem(message: message)) }
+        if let message, wasRecording || wasTranscribing { phase = .unavailable(DictationProblem(message: message)) }
     }
 
     private func tearDown(notify: Bool) {
         downloadingModel = false
+        transcribing = false
         finishTimeout?.cancel()
         finishTimeout = nil
         removeEscapeMonitor()
@@ -264,12 +272,28 @@ protocol DictationBackend: AnyObject, Sendable {
     func finish()
     /// Stops at once.
     func cancel()
+    /// True when the text only comes after `finish` (the whole recording is transcribed then).
+    var waitsForText: Bool { get }
+}
+
+extension DictationBackend {
+    var waitsForText: Bool { false }
 }
 
 /// Picks the best recogniser this Mac has: Apple's on-device speech model (`SpeechTranscriber`, the one Notes and
 /// Voice Memos use, downloaded once), else the dictation model, else the older `SFSpeechRecognizer`.
 enum DictationEngines {
     static func make(locale: Locale, onDownload: @escaping @Sendable (Bool) -> Void) async throws -> any DictationBackend {
+        switch DictationModelChoice.current {
+        case .whisper:
+            if let problem = WhisperLocal.problem() { throw DictationFailure(message: problem) }
+            return RecordingDictationEngine(transcribe: { try await WhisperLocal.transcribe($0) })
+        case .openai:
+            if let problem = OpenAITranscriber.problem() { throw DictationFailure(message: problem) }
+            return RecordingDictationEngine(transcribe: { try await OpenAITranscriber.transcribe($0) })
+        case .apple:
+            break
+        }
         if let engine = try await AnalyzerDictationEngine.make(locale: locale, onDownload: onDownload) { return engine }
         if let problem = await DictationPermissions.speechCheck() { throw DictationFailure(message: problem.message) }
         return try DictationEngine(locale: locale)
@@ -628,7 +652,7 @@ struct DictationButton: View {
                         .strokeBorder(theme.danger.opacity(0.35 + 0.65 * dictation.level), lineWidth: theme.z(1.5))
                         .scaleEffect(1 + 0.12 * dictation.level)
                 }
-                if dictation.downloadingModel {
+                if dictation.downloadingModel || dictation.transcribing {
                     ProgressView()
                         .controlSize(.small)
                         .scaleEffect(0.7)
@@ -645,7 +669,8 @@ struct DictationButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(dictation.downloadingModel ? "Downloading the speech model (first use only)"
+        .help(dictation.transcribing ? "Turning your speech into text"
+              : dictation.downloadingModel ? "Downloading the speech model (first use only)"
               : (recording ? "Stop dictation (Esc)" : "Dictate"))
         .accessibilityLabel(recording ? "Stop dictation" : "Dictate")
     }

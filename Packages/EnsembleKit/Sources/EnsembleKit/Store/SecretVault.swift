@@ -3,7 +3,7 @@ import Foundation
 import Security
 
 /// All of the Mac app's saved secrets in ONE login keychain item: the iPhone pairing code, the relay key, the alert
-/// settings and the optional Anthropic API key.
+/// settings, the optional Anthropic API key and the optional OpenAI key for dictation.
 ///
 /// Why one item: the app has no Apple team id, so macOS ties "Always Allow" to the exact build, and after every
 /// update it asks for the login password once per item it reads (measured on macOS 27.2). One item means one
@@ -17,6 +17,7 @@ final class SecretVault: @unchecked Sendable {
         "com.coquetteluke.ensemble.remote",
         "com.coquetteluke.ensemble.alerts",
         "Ensemble Claude API key",
+        DictationSecrets.service,
     ]
 
     static let shared = SecretVault(backend: .login)
