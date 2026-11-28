@@ -1,6 +1,6 @@
-# Handoff: to the next agent (2026-11-27)
+# Handoff: Claude to Gemini (2026-11-27)
 
-The session that built this round ran out of Luke's weekly Claude plan allowance. Luke now continues with Claude Code on his own Anthropic API key, which costs money per token. (An earlier version of this note handed the work to Gemini in Antigravity; Google ended Luke's Google AI plan the same evening, so that is off.) This note is what you need. Work in the order below.
+The session that built this round ran out of Luke's weekly Claude plan allowance, so Luke hands the rest to Gemini in Antigravity, on the Google AI Pro plan he took out on the evening of 2026-11-27 (his earlier Google AI plan had ended the same day). This note is what you need. Work in the order below.
 
 ## Start here
 1. Read `CLAUDE.md` (repo rules), `docs/DESIGN.md`, the newest entry at the top of `docs/PROGRESS.md`, then this file and `docs/handoff/2026-11-27-bugs-left.md`.
@@ -8,8 +8,9 @@ The session that built this round ran out of Luke's weekly Claude plan allowance
 3. The bug hunt behind `bugs-left.md`: report in `~/Bug Fixing/ensemble/2026-11-27-bug-hunt.md`, raw runs in `~/Bug Fixing/ensemble/runs/`, what each fix agent did in `~/Bug Fixing/ensemble/fix/batch*-result.json`, and the hunt and fix workflows in `~/Bug Fixing/workflows/` (`bug-hunt-ensemble.js`, `fix-ensemble.js`).
 
 ## Rules that matter most
-- **API cost:** every token costs Luke money. Work one focused agent at a time; no wide multi-agent fan-outs (the hunt that made bugs-left.md used about 16 agents per round) unless Luke says yes to that size first. Say roughly what a step will cost before a large one, and report what was spent at the end of each part.
-- **Google:** Luke's Google AI plan ended on 2026-11-27. Gemini inside Ensemble (agy) may now run on Google's free tier with fewer models and lower limits, or ask to sign in again. Do not make live agy calls to find out; ask Luke to open the app and tell you what the Gemini group shows.
+- **Plan limits:** Google AI Pro has usage limits. Work one focused agent at a time; no wide multi-agent fan-outs (the hunt that made bugs-left.md used about 16 agents per round) unless Luke says yes to that size first. Report how far each part got if a limit stops you.
+- **Google:** Luke is on Google AI Pro since 2026-11-27. Which Gemini models agy offers (and so what Ensemble's Gemini group can show) depends on that plan: read it from agy's own answers, never hard-code it. No live agy calls that spend the plan just to iterate; one probe per change is fine.
+- **Also landing tonight:** a Plan / API key switch in the model picker (so Claude models can run on Luke's Anthropic API key). Check `git log` for it before touching `Apps/Mac/Composer/ModelPicker.swift` or `ModelPicker/ModelAccess.swift`.
 - **No em dashes anywhere:** code, comments, UI text, docs, commits. Use commas, colons or full stops.
 - **Plain-language commit messages,** no conventional-commit prefixes.
 - **Never push** unless Luke asks for that push. His GitHub account was suspended once for pushing too fast: one repo per ask, about a day apart, never in a loop.
