@@ -294,6 +294,11 @@ struct ComposerView: View {
 
     /// Return or the send button: `/btw` is handled here, everything else by the window (commands, queue, send).
     private func submit() {
+        // Dictating: the message goes once the last words are in the box.
+        if liveDictation.isBusy {
+            liveDictation.finish(then: submit)
+            return
+        }
         liveDictation.cancel()
         recall.reset()
         mention.close()
@@ -599,6 +604,10 @@ struct ComposerView: View {
                     accentColor: NSColor(theme.accent),
                     onSubmit: submit,
                     onSteer: {
+                        if liveDictation.isBusy {
+                            liveDictation.finish(then: { window.steerDraft(store: store) })
+                            return
+                        }
                         liveDictation.cancel()
                         recall.reset()
                         mention.close()
@@ -902,7 +911,9 @@ struct ComposerView: View {
     }
 
     @ViewBuilder private var sendButton: some View {
-        let hasText = !(snapshotDraft ?? draft.wrappedValue).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        // While dictating, Send waits for the last words, so it is ready even before any text has come.
+        let hasText = !(snapshotDraft ?? draft.wrappedValue).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !attachments.isEmpty || dictation.isBusy
         if session.isWorking && !hasText {
             Button {
                 Task { await store.stop(session.id) }

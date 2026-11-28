@@ -181,12 +181,12 @@ struct NewSessionPage: View {
             Button(action: create) {
                 Image(systemName: creating ? "ellipsis" : "arrow.up")
                     .font(theme.font(size: 13, weight: .semibold))
-                    .foregroundStyle(canSend ? theme.onAccent : theme.textTertiary)
+                    .foregroundStyle(canSend || dictation.isBusy ? theme.onAccent : theme.textTertiary)
                     .frame(width: theme.z(28), height: theme.z(28))
-                    .background(Circle().fill(canSend ? theme.accent : theme.hover))
+                    .background(Circle().fill(canSend || dictation.isBusy ? theme.accent : theme.hover))
             }
             .buttonStyle(FilledHoverButtonStyle(fill: .accent))
-            .disabled(!canSend)
+            .disabled(!canSend && !dictation.isBusy)
             .help("Start the session and send (Return)")
             .accessibilityLabel("Start the session and send")
         }
@@ -462,6 +462,11 @@ struct NewSessionPage: View {
     }
 
     private func create() {
+        // Dictating: the session starts once the last words are in the box.
+        if dictation.isBusy {
+            dictation.finish(then: create)
+            return
+        }
         guard canSend else { return }
         dictation.cancel()
         creating = true

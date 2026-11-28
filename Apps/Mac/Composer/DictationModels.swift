@@ -100,27 +100,56 @@ enum DictationVocabulary {
         + "commit, push, pull request, README, JSON, API, CLI, npm, macOS, iOS, Ensemble, OpenCode, Claude, Gemini."
 }
 
-/// Dictation that records first and turns the whole recording into text when you stop (Whisper and OpenAI). The
-/// microphone's audio is converted to 16 kHz mono as it arrives and kept in memory; on stop it is written to a WAV
-/// file in the temporary folder, handed to `transcribe`, and the file is removed.
+/// Dictation with a model that takes finished recordings (Whisper and the cloud services), made to feel live: the
+/// microphone's audio is converted to 16 kHz mono as it arrives, and each time you pause the stretch since the last
+/// pause is sent off, so its text lands in the message box while you keep talking. With `previewsInterim` (Whisper on
+/// this Mac, where a run costs nothing) the stretch you are still speaking is transcribed every moment too and shown
+/// until its final text replaces it. Stretches are transcribed one at a time, in order. On stop, the last stretch is
+/// sent and dictation ends when every stretch has its text.
 final class RecordingDictationEngine: DictationBackend, @unchecked Sendable {
     typealias Transcribe = @Sendable (URL) async throws -> String
 
     private let transcribe: Transcribe
+    private let previewsInterim: Bool
     private let audio = AVAudioEngine()
     private let lock = NSLock()
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
     private var converter: AVAudioConverter?
-    private var samples: [Float] = []
     private var lastLevelTime: TimeInterval = 0
-    private var work: Task<Void, Never>?
     private var ended = false
     private var onText: (@Sendable (String, Bool) -> Void)?
     private var onEnd: (@Sendable (String?) -> Void)?
 
+    // The recording and where the stretch being spoken starts (sample indices at 16 kHz).
+    private var samples: [Float] = []
+    private var stretchStart = 0
+    private var heardSpeech = false
+    private var silentSamples = 0
+
+    // Text so far: each finished stretch's, in order, and the preview of the stretch being spoken.
+    private var finals: [String] = []
+    private var interim = ""
+    private var failure: String?
+    /// The stretches waiting for text, run one after another.
+    private var queue: Task<Void, Never>?
+    private var queued = 0
+    private var previewTask: Task<Void, Never>?
+    private var previewTimer: Task<Void, Never>?
+
+    private static let rate = 16_000
+    /// Quieter than this (RMS) is silence.
+    private static let silenceLevel: Float = 0.012
+    /// A pause this long ends a stretch.
+    private static let pauseSamples = Int(0.65 * Double(rate))
+    /// A stretch shorter than this waits for the next pause (single words come out badly on their own).
+    private static let shortestStretch = Int(1.2 * Double(rate))
+    /// A stretch is cut here even without a pause.
+    private static let longestStretch = 25 * rate
+
     var waitsForText: Bool { true }
 
-    init(transcribe: @escaping Transcribe) {
+    init(previewsInterim: Bool = false, transcribe: @escaping Transcribe) {
+        self.previewsInterim = previewsInterim
         self.transcribe = transcribe
     }
 
@@ -150,40 +179,44 @@ final class RecordingDictationEngine: DictationBackend, @unchecked Sendable {
             input.removeTap(onBus: 0)
             throw DictationFailure(message: "The microphone could not start: \(error.localizedDescription)")
         }
+        if previewsInterim {
+            previewTimer = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    self?.preview()
+                }
+            }
+        }
     }
 
     func finish() {
         stopAudio()
-        let recorded = lock.withLock { samples }
-        // Under a third of a second is a click on the button, not speech.
-        guard recorded.count > 5_000 else {
-            endOnce(nil)
-            return
+        previewTimer?.cancel()
+        lock.withLock { previewTask }?.cancel()
+        // The stretch still being spoken goes too, if it has speech in it.
+        let last = lock.withLock { () -> [Float]? in
+            interim = ""
+            defer { stretchStart = samples.count; heardSpeech = false }
+            guard heardSpeech, samples.count - stretchStart > Self.rate / 3 else { return nil }
+            return Array(samples[stretchStart...])
         }
-        let transcribe = self.transcribe
-        work = Task { [weak self] in
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("ensemble-dictation-\(UUID().uuidString).wav")
-            defer { try? FileManager.default.removeItem(at: file) }
-            do {
-                try Self.writeWAV(recorded, sampleRate: 16_000, to: file)
-                let text = try await transcribe(file)
-                guard !Task.isCancelled, let self else { return }
-                let deliver = self.lock.withLock { self.onText }
-                deliver?(text.trimmingCharacters(in: .whitespacesAndNewlines), false)
-                self.endOnce(nil)
-            } catch is CancellationError {
-                self?.endOnce(nil)
-            } catch let failure as DictationFailure {
-                self?.endOnce(failure.message)
-            } catch {
-                self?.endOnce("Dictation could not be turned into text: \(error.localizedDescription)")
-            }
+        if let last { enqueue(last) }
+        let waiting = lock.withLock { queue }
+        Task { [weak self] in
+            await waiting?.value
+            guard let self else { return }
+            // The last stretch may have been queued after `waiting` was read.
+            while let more = self.lock.withLock({ self.queued > 0 ? self.queue : nil }) { await more.value }
+            let (texts, failure) = self.lock.withLock { (self.finals, self.failure) }
+            self.endOnce(texts.isEmpty ? failure : nil)
         }
     }
 
     func cancel() {
         stopAudio()
-        work?.cancel()
+        previewTimer?.cancel()
+        lock.withLock { previewTask }?.cancel()
+        lock.withLock { queue }?.cancel()
         endOnce(nil)
     }
 
@@ -199,6 +232,73 @@ final class RecordingDictationEngine: DictationBackend, @unchecked Sendable {
     private func stopAudio() {
         if audio.isRunning { audio.stop() }
         audio.inputNode.removeTap(onBus: 0)
+    }
+
+    /// Everything said so far, as the message box shows it.
+    private func emit() {
+        let (text, deliver) = lock.withLock { () -> (String, (@Sendable (String, Bool) -> Void)?) in
+            let parts = finals + (interim.isEmpty ? [] : [interim])
+            return (parts.joined(separator: " "), ended ? nil : onText)
+        }
+        deliver?(text, false)
+    }
+
+    /// Sends a stretch off after the ones already waiting.
+    private func enqueue(_ stretch: [Float]) {
+        let transcribe = self.transcribe
+        lock.withLock {
+            let previous = queue
+            queued += 1
+            queue = Task { [weak self] in
+                await previous?.value
+                defer { if let self { self.lock.withLock { self.queued -= 1 } } }
+                guard !Task.isCancelled, let self else { return }
+                do {
+                    let text = try await Self.run(stretch, transcribe)
+                    self.lock.withLock {
+                        if !text.isEmpty { self.finals.append(text) }
+                        self.interim = ""
+                    }
+                    self.emit()
+                } catch is CancellationError {
+                } catch let failure as DictationFailure {
+                    self.lock.withLock { self.failure = failure.message }
+                } catch {
+                    self.lock.withLock { self.failure = "Dictation could not be turned into text: \(error.localizedDescription)" }
+                }
+            }
+        }
+    }
+
+    /// The stretch being spoken, transcribed for the preview (when no final is being worked on).
+    private func preview() {
+        let stretch = lock.withLock { () -> [Float]? in
+            guard previewTask == nil, !ended, queued == 0, heardSpeech,
+                  samples.count - stretchStart > Int(0.8 * Double(Self.rate)) else { return nil }
+            return Array(samples[stretchStart...])
+        }
+        guard let stretch else { return }
+        let transcribe = self.transcribe
+        let task = Task { [weak self] in
+            let text = try? await Self.run(stretch, transcribe)
+            guard let self else { return }
+            self.lock.withLock { self.previewTask = nil }
+            guard !Task.isCancelled, let text else { return }
+            let stillOpen = self.lock.withLock { () -> Bool in
+                guard self.queued == 0, self.heardSpeech else { return false }
+                self.interim = text
+                return true
+            }
+            if stillOpen { self.emit() }
+        }
+        lock.withLock { previewTask = task }
+    }
+
+    private static func run(_ stretch: [Float], _ transcribe: Transcribe) async throws -> String {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ensemble-dictation-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try writeWAV(stretch, sampleRate: rate, to: file)
+        return try await transcribe(file).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func receive(_ buffer: AVAudioPCMBuffer, onLevel: @Sendable (Double) -> Void) {
@@ -226,7 +326,34 @@ final class RecordingDictationEngine: DictationBackend, @unchecked Sendable {
         }
         guard status != .error, output.frameLength > 0, let data = output.floatChannelData?[0] else { return }
         let chunk = Array(UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
-        lock.withLock { samples.append(contentsOf: chunk) }
+        var sum: Float = 0
+        for value in chunk { sum += value * value }
+        let loud = (sum / Float(max(chunk.count, 1))).squareRoot() > Self.silenceLevel
+
+        // Appends the chunk and, at a pause after enough speech (or at the longest stretch), cuts the stretch off.
+        let cut = lock.withLock { () -> [Float]? in
+            guard !ended else { return nil }
+            samples.append(contentsOf: chunk)
+            if loud {
+                heardSpeech = true
+                silentSamples = 0
+            } else {
+                silentSamples += chunk.count
+            }
+            let length = samples.count - stretchStart
+            let paused = heardSpeech && silentSamples >= Self.pauseSamples && length >= Self.shortestStretch
+            guard paused || length >= Self.longestStretch else {
+                // Silence before any speech is dropped, so the next stretch starts near its first word.
+                if !heardSpeech, length > Self.rate { stretchStart = samples.count - Self.rate / 4 }
+                return nil
+            }
+            let stretch = heardSpeech ? Array(samples[stretchStart...]) : nil
+            stretchStart = samples.count
+            heardSpeech = false
+            silentSamples = 0
+            return stretch
+        }
+        if let cut { enqueue(cut) }
     }
 
     /// 16-bit mono PCM WAV.

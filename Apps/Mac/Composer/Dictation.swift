@@ -51,6 +51,8 @@ final class DictationController {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var escapeMonitor: Any?
     @ObservationIgnored private var finishTimeout: Task<Void, Never>?
+    /// What runs once dictation has put in its last words (Send pressed while dictating).
+    @ObservationIgnored private var afterFinish: (() -> Void)?
 
     /// For snapshots: draws the button as recording.
     init(previewPhase: Phase = .idle, previewLevel: Double = 0) {
@@ -59,6 +61,20 @@ final class DictationController {
     }
 
     var isRecording: Bool { phase == .recording || phase == .starting }
+
+    /// Listening, or still turning what was said into text.
+    var isBusy: Bool { isRecording || transcribing }
+
+    /// Stops listening and runs `action` once the last words are in the message box (at once when not dictating).
+    /// Send uses it, so a message never leaves without the end of what was said.
+    func finish(then action: @escaping () -> Void) {
+        guard isBusy else {
+            action()
+            return
+        }
+        afterFinish = action
+        if isRecording { stop() }
+    }
 
     var problem: DictationProblem? {
         if case .unavailable(let problem) = phase { return problem }
@@ -149,6 +165,7 @@ final class DictationController {
 
     /// Stops at once and drops anything not yet recognised (the message is being sent).
     func cancel() {
+        afterFinish = nil
         let wasActive = isRecording || engine != nil
         if isRecording { phase = .idle }
         level = 0
@@ -186,6 +203,11 @@ final class DictationController {
         generation += 1
         level = 0
         if notify, hadEngine { onEnd?() }
+        if let action = afterFinish {
+            afterFinish = nil
+            // After the message box has taken the last text.
+            DispatchQueue.main.async(execute: action)
+        }
     }
 
     /// Esc stops dictation before anything else sees it (otherwise it would stop the agent).
@@ -287,7 +309,7 @@ enum DictationEngines {
         switch DictationModelChoice.current {
         case .whisper:
             if let problem = WhisperLocal.problem() { throw DictationFailure(message: problem) }
-            return RecordingDictationEngine(transcribe: { try await WhisperLocal.transcribe($0) })
+            return RecordingDictationEngine(previewsInterim: true, transcribe: { try await WhisperLocal.transcribe($0) })
         case .apple:
             break
         case let cloud:

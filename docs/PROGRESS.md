@@ -2,6 +2,10 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (live text for Whisper and the cloud voice models)
+
+- Whisper and the cloud voice models cut the recording at each pause (0.65 s of quiet after 1.2 s or more of speech, or at 25 s) and transcribe each stretch while you keep talking, in order, so text lands in the message box sentence by sentence. Whisper on this Mac also previews the stretch being spoken every 1.2 s. Send, Return and Option-Return while dictating stop listening and send once the last words are in (`DictationController.finish(then:)`); Send stays clickable while dictating. Verified: the engine's own code, fed a three-sentence recording with pauses and Whisper large-v3-turbo, put each sentence in the box at its pause, word for word, and ended only after the last one; Mac build.
+
 ## 2026-11-28 (Version 0.1.7)
 
 - Version 0.1.7 (build 8): clicks on the window's top row work in full screen. With the menu bar always shown, macOS keeps its full-screen title strip on screen as a 52-point window over the app's own top row (sidebar and pane buttons, Add agent, Back in Settings) and it took every click there; `FullScreenClickForwarder` passes such clicks to the main window, and clicks on macOS's own controls in the strip still go to macOS. This replaces the Back-only click catcher. Also in this version: OpenRouter dictation picks any OpenRouter model that hears audio (OpenAI's GPT Audio and Mini first, read live from OpenRouter). Verified with real clicks in the installed app: the context panel button opened and closed, Settings opened from the sidebar, Accounts opened, and Luke confirmed every button works.
