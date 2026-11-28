@@ -1,13 +1,15 @@
-# Handoff: Claude to Gemini (2026-11-27)
+# Handoff: to the next agent (2026-11-27)
 
-Claude's weekly allowance is almost used up, so Luke is handing the rest of this round to Gemini in Antigravity. This note is what you need. Work in the order below.
+The session that built this round ran out of Luke's weekly Claude plan allowance. Luke now continues with Claude Code on his own Anthropic API key, which costs money per token. (An earlier version of this note handed the work to Gemini in Antigravity; Google ended Luke's Google AI plan the same evening, so that is off.) This note is what you need. Work in the order below.
 
 ## Start here
 1. Read `CLAUDE.md` (repo rules), `docs/DESIGN.md`, the newest entry at the top of `docs/PROGRESS.md`, then this file and `docs/handoff/2026-11-27-bugs-left.md`.
-2. This round's work is on `main` (merged from the branch `claude/local-models-task-routing`). Luke asked for one push to GitHub and one to GitLab tonight; check `git log origin/main -1` to see whether it went out.
+2. This round's work is on `main` at GitHub and GitLab (`651e222`, pushed and installed in /Applications on 2026-11-27). The main checkout at `~/Ensemble` may still be behind: run `git status` there, then `git pull --ff-only origin main`. This updated note is one local commit on the branch `claude/local-models-task-routing` after `651e222`: `git merge --ff-only claude/local-models-task-routing` brings it in.
 3. The bug hunt behind `bugs-left.md`: report in `~/Bug Fixing/ensemble/2026-11-27-bug-hunt.md`, raw runs in `~/Bug Fixing/ensemble/runs/`, what each fix agent did in `~/Bug Fixing/ensemble/fix/batch*-result.json`, and the hunt and fix workflows in `~/Bug Fixing/workflows/` (`bug-hunt-ensemble.js`, `fix-ensemble.js`).
 
 ## Rules that matter most
+- **API cost:** every token costs Luke money. Work one focused agent at a time; no wide multi-agent fan-outs (the hunt that made bugs-left.md used about 16 agents per round) unless Luke says yes to that size first. Say roughly what a step will cost before a large one, and report what was spent at the end of each part.
+- **Google:** Luke's Google AI plan ended on 2026-11-27. Gemini inside Ensemble (agy) may now run on Google's free tier with fewer models and lower limits, or ask to sign in again. Do not make live agy calls to find out; ask Luke to open the app and tell you what the Gemini group shows.
 - **No em dashes anywhere:** code, comments, UI text, docs, commits. Use commas, colons or full stops.
 - **Plain-language commit messages,** no conventional-commit prefixes.
 - **Never push** unless Luke asks for that push. His GitHub account was suspended once for pushing too fast: one repo per ask, about a day apart, never in a loop.
