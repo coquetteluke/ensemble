@@ -69,8 +69,19 @@ extension SessionStore {
            session.info.model.map({ runsOnSameEngine($0, model) }) ?? true {
             tokens = used
         }
-        return ModelFitRequest(use: modelUse(for: session), hasPictures: !Self.pictures(in: files).isEmpty,
-                               conversationTokens: tokens)
+        let hasPictures = !Self.pictures(in: files).isEmpty && !picturesAreDescribed(for: session, on: model)
+        return ModelFitRequest(use: modelUse(for: session), hasPictures: hasPictures, conversationTokens: tokens)
+    }
+
+    /// True when pictures sent to `model` in `session` go to the Describe pictures route instead (`describedPictures`),
+    /// so a model that cannot read them still gets their description.
+    func picturesAreDescribed(for session: SessionModel, on model: ModelRef) -> Bool {
+        #if os(macOS)
+        guard !hiddenSessionIDs.contains(session.id), let vision = route(for: .describePictures).model else { return false }
+        return !vision.isSameModel(as: model)
+        #else
+        return false
+        #endif
     }
 
     private func unanswered(_ warnings: [ModelFitWarning], in primaryID: String, files: [URL]) -> [ModelFitWarning] {

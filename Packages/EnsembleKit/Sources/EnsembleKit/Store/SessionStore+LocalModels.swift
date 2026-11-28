@@ -34,6 +34,17 @@ extension SessionStore {
         center.reloadEngineModels = { [weak self] in await self?.refreshProviders() }
         center.onChange = { [weak self] in self?.localRuntimesDidChange() }
         localRuntimesDidChange()
+        Task { [weak self] in await self?.followLocalRuntimeAddresses() }
+    }
+
+    /// Points the local runtime checks at the addresses the engine itself uses (an Ollama on another Mac set in
+    /// OpenCode's config), so its models are not called "not running" because nothing answers on this Mac's default port.
+    func followLocalRuntimeAddresses() async {
+        guard let center = localModels, let source = engine as? any EngineLocalRuntimeAddresses,
+              let addresses = await source.localRuntimeAddresses() else { return }
+        let before = center.servers
+        center.followEngineAddresses(addresses)
+        if center.servers != before { await center.refresh(force: true) }
     }
 
     /// Why the model `ref` names cannot be used right now because of its local runtime: the runtime does not answer,

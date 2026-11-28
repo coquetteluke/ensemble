@@ -96,6 +96,8 @@ actor ACPEngineCore {
         var date: Date
         var models: [ACPConfigChoice]
         var efforts: [String]
+        /// The levels each model takes (`ACPModelList.efforts`), by model id.
+        var effortsByModel: [String: [String]] = [:]
         /// True when models come from a `model` config option (set with `session/set_config_option`), false when from
         /// the older `models` field (set with `session/set_model`).
         var fromConfig: Bool
@@ -122,6 +124,9 @@ actor ACPEngineCore {
     private var waitingForSlot: [String] = []
     private var generation = 0
     private var catalog: Catalog?
+    /// The agent's executable and its modification date when the catalog was read: a new version (an update replaces
+    /// the file) can offer other models, so the catalog and the running agent are dropped once it changes.
+    private var executableStamp: (path: String, modified: Date?)?
     private var contextSizes: [String: Int] = [:]
     private var commandsByDirectory: [String: [ACPCommand]] = [:]
     private var latestCommands: [ACPCommand]?
@@ -498,11 +503,14 @@ actor ACPEngineCore {
     private func updateCatalog(configOptions: [ACPConfigOption], models: [ACPConfigChoice]) {
         let modelOption = configOptions.first { $0.category == "model" } ?? configOptions.first { $0.id == "model" }
         let effortOption = configOptions.first { $0.category == "thought_level" }
+        let levels = effortOption?.choices.map(\.value) ?? []
         if let modelOption, !modelOption.choices.isEmpty {
-            catalog = Catalog(date: Date(), models: modelOption.choices, efforts: effortOption?.choices.map(\.value) ?? [], fromConfig: true)
+            catalog = Catalog(date: Date(), models: modelOption.choices, efforts: levels,
+                              effortsByModel: ACPModelList.effortsByModel(modelOption.choices, levels: levels, listed: models), fromConfig: true)
         } else if !models.isEmpty {
-            catalog = Catalog(date: Date(), models: models, efforts: effortOption?.choices.map(\.value) ?? [], fromConfig: false)
+            catalog = Catalog(date: Date(), models: models, efforts: levels, fromConfig: false)
         }
+        executableStamp = Self.stamp(of: executableURL())
     }
 
     // MARK: Sessions
@@ -627,8 +635,11 @@ actor ACPEngineCore {
 
     func setEffort(_ id: String, effort: EffortLevel?) async throws {
         var record = try record(id)
-        if let effort, let catalog, !catalog.efforts.isEmpty, !catalog.efforts.contains(effort.rawValue) {
-            throw ACPEngineError.invalidArgument("\(definition.displayName) has no \(effort.label) effort level.")
+        if let effort, let catalog, !catalog.efforts.isEmpty {
+            let levels = record.model.flatMap { catalog.effortsByModel[$0.id] } ?? catalog.efforts
+            guard levels.contains(effort.rawValue) else {
+                throw ACPEngineError.invalidArgument("\(definition.displayName) has no \(effort.label) effort level for this model.")
+            }
         }
         let previous = record.model
         if record.model == nil {
@@ -710,6 +721,10 @@ actor ACPEngineCore {
         let cwd = WorkspaceTrust.resolvedPath(record.directory) ?? record.directory
         // Ensemble's own tools (`AgentToolsServer`) for this session only.
         let tools = configuration.agentTools?.attachment(for: .session(id)).map { [$0.acpServer] } ?? []
+        // The key only works from a helper this very agent process started, so another agent's shell cannot use it.
+        if !tools.isEmpty, let pid = connections[key]?.process.pid {
+            configuration.agentTools?.expect(.agentProcess(pid: pid), for: .session(id))
+        }
         lives[id]?.ensembleToolsAttached = !tools.isEmpty
         let base: JSONValue = ["cwd": .string(cwd), "mcpServers": .array(tools)]
         var setup: ACPSessionSetup?
@@ -1302,7 +1317,27 @@ actor ACPEngineCore {
         return await authState(refresh: false).version
     }
 
+    private static func stamp(of url: URL?) -> (path: String, modified: Date?)? {
+        guard let url else { return nil }
+        let resolved = url.resolvingSymlinksInPath()
+        let modified = (try? FileManager.default.attributesOfItem(atPath: resolved.path))?[.modificationDate] as? Date
+        return (resolved.path, modified)
+    }
+
+    /// True when the agent's executable is not the one the catalog was read from (updated, moved or reinstalled). The
+    /// running agent is then restarted when idle, so the next probe asks the new version.
+    private func executableChanged() -> Bool {
+        guard let old = executableStamp else { return false }
+        let now = Self.stamp(of: executableURL())
+        guard now?.path != old.path || now?.modified != old.modified else { return false }
+        // Mid-turn the old agent keeps running: the old stamp stays, so the next look tries again.
+        guard restartIfIdle() else { return false }
+        executableStamp = nil
+        return true
+    }
+
     private func currentCatalog() async -> Catalog? {
+        if executableChanged() { catalog = nil }
         if let catalog, Date().timeIntervalSince(catalog.date) < 600 { return catalog }
         guard executableURL() != nil else { return nil }
         try? await probe()
@@ -1315,11 +1350,8 @@ actor ACPEngineCore {
         // The agent runs its own tools with every model. Pictures are sent inline only when it says it takes them
         // (`promptCapabilities.image`, as in `send`); while it has not answered yet, what it reads stays unknown.
         let inputKinds = info(.normal).map { $0.promptImage ? ["text", "image"] : ["text"] }
-        return catalog.models.map { choice in
-            ModelInfo(ref: ModelRef(providerID: definition.id, id: choice.value), name: choice.name, providerName: definition.providerName,
-                      contextLimit: contextSizes[choice.value], variants: catalog.efforts, available: signedIn,
-                      supportsTools: true, inputKinds: inputKinds)
-        }
+        return ACPModelList.models(catalog.models, effortsByModel: catalog.effortsByModel, fallbackEfforts: catalog.efforts,
+                                   definition: definition, contextSizes: contextSizes, available: signedIn, inputKinds: inputKinds)
     }
 
     func providers() async -> [ProviderInfo] {
@@ -1329,7 +1361,7 @@ actor ACPEngineCore {
 
     func modelOptions(for model: ModelRef) async -> ModelOptions {
         guard model.providerID == definition.id, let catalog = await currentCatalog() else { return ModelOptions() }
-        let levels = catalog.efforts.compactMap(EffortLevel.init(rawValue:))
+        let levels = (catalog.effortsByModel[model.id] ?? catalog.efforts).compactMap(EffortLevel.init(rawValue:))
         return ModelOptions(effortLevels: levels, defaultEffort: nil, supportsFastMode: false)
     }
 

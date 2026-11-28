@@ -31,7 +31,7 @@ struct TerminalMenuCommand: View {
 @MainActor
 final class EnsembleAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        TerminalCenter.shared.confirmQuit() ? .terminateNow : .terminateCancel
+        TerminalCenter.shared.requestQuit(in: sender)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -492,10 +492,17 @@ enum CommandRegistry {
             return store != nil && (context.window.route == .session || context.window.route == .room || context.window.route == .hub)
         case .newRoom, .newCompeteRoom, .newBlindDebate: return context.search.rooms != nil
         case .sendMessage, .switchModel, .switchMode, .modeAsk, .modeAcceptEdits, .modeAuto, .modePlan, .modeBypass, .focusComposer,
-             .renameSession, .archiveSession, .revealFolder, .compactConversation, .sideQuestion, .jumpToMessage, .openPromptLibrary:
+             .archiveSession, .revealFolder, .compactConversation, .sideQuestion, .openPromptLibrary:
             return session != nil
+        case .renameSession, .jumpToMessage:
+            return session != nil && !context.window.split.isActive && !context.window.centerPageOpen
         case .stopAgent: return session?.isWorking ?? false
-        case .forkSession: return session != nil && (store?.supportsHistory ?? false)
+        case .forkSession:
+            guard let store, let session else { return false }
+            let primaryID = store.primarySessionID(for: session.id)
+            return store.supportsHistory
+                && ((store.engine as? any EngineForkAvailability)?.canFork(primaryID) ?? true)
+                && !store.threadLinks.hasLinks(for: primaryID)
         case .changeEffort: return !(store?.options(for: session?.info.model)?.effortLevels.isEmpty ?? true)
         case .toggleFastMode: return store?.options(for: session?.info.model)?.supportsFastMode ?? false
         // Only the one prompt on screen, never a prompt the user can't see. Always allow saves a rule, so it
@@ -506,7 +513,7 @@ enum CommandRegistry {
         case .closeSidePaneTab, .fillWindowWithSidePane: return context.window.showContextPanel && context.window.sidePane != .context
         case .openHub, .openScheduled, .openUsage: return store != nil
         case .promoteToRoom:
-            guard let store, let session, !session.isSubagent,
+            guard let store, let session, !session.isSubagent, !context.window.centerPageOpen,
                   store.sessionAgentIDs[session.id] == nil else { return false }
             let activeRooms = context.search.rooms ?? RoomsController.live ?? AgentToolsCenter.shared.rooms
             return activeRooms != nil && store.models.filter(\.available).count >= 2
@@ -516,8 +523,12 @@ enum CommandRegistry {
                 return activeRooms?.selectedEngine != nil
             }
             return session != nil
-        case .nextTab, .previousTab: return context.window.openTabs.count >= 2
-        case .closeCurrentTab: return !context.window.openTabs.isEmpty
+        case .nextTab, .previousTab:
+            guard let store else { return false }
+            return context.window.liveTabs(store: store, rooms: context.search.rooms).count >= 2
+        case .closeCurrentTab:
+            guard let store else { return false }
+            return !context.window.liveTabs(store: store, rooms: context.search.rooms).isEmpty
         case .reopenClosedTab: return !context.window.closedTabs.isEmpty
         case .openInSplit:
             guard let store, store.selected != nil else { return false }
@@ -573,7 +584,13 @@ enum CommandRegistry {
         case .compactConversation:
             if let store, let session { window.runSlashCommand("compact", arguments: "", store: store, session: session) }
         case .revealFolder:
-            if let session { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.directory)]) }
+            if let session {
+                if !FileManager.default.fileExists(atPath: session.directory) {
+                    store?.lastError = "The folder \(Format.abbreviatedPath(session.directory)) no longer exists."
+                } else if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: session.directory) {
+                    store?.lastError = "Could not show \(Format.abbreviatedPath(session.directory)) in Finder."
+                }
+            }
         case .nextTab:
             if let store { window.selectAdjacentTab(1, store: store, rooms: search.rooms) }
         case .previousTab:

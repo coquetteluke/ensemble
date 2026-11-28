@@ -7,6 +7,7 @@ import EnsembleKit
 struct SplitSessionsView: View {
     let store: SessionStore
     @Bindable var window: WindowState
+    var search: SearchCenter? = nil
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var dragStart: [Double]?
@@ -20,7 +21,7 @@ struct SplitSessionsView: View {
                     if index > 0 {
                         divider(index - 1, layout: layout, total: proxy.size.width)
                     }
-                    SplitPaneView(store: store, window: window, pane: pane, width: widths[index],
+                    SplitPaneView(store: store, window: window, search: search, pane: pane, width: widths[index],
                                   isFirst: index == 0, isLast: index == layout.panes.count - 1,
                                   focused: layout.focusedID == pane.id, showsFocus: layout.panes.count > 1)
                         // Each pane is exactly the view's height with its header at the top: one whose cards cannot
@@ -113,6 +114,7 @@ struct SplitSessionsView: View {
 struct SplitPaneView: View {
     let store: SessionStore
     let window: WindowState
+    var search: SearchCenter? = nil
     let pane: SplitLayout.Pane
     /// The pane's width: the header and the conversation are laid out to it, so a conversation wider than the pane
     /// (a composer row that cannot shrink further) never pushes the header out of place.
@@ -124,6 +126,7 @@ struct SplitPaneView: View {
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.zoom) private var zoom
+    @Environment(\.fileLinkActions) private var inheritedFileLinkActions
 
     /// The narrowest pane, at 100%, whose composer and status line fit at their most compact (measured: `Split pane
     /// check` in the snapshot run). Wider panes fit everything at the window's zoom (`ComposerRowLevel`).
@@ -152,6 +155,10 @@ struct SplitPaneView: View {
                     .environment(\.transcriptActions,
                                  MainView.transcriptActions(store: store, session: session, window: window,
                                                             paneWindow: paneWindow, ownsShortcuts: focused))
+                    .environment(\.fileLinkActions,
+                                 search?.fileLinkActions(for: session.directory, onInteract: {
+                                     window.focusPane(pane.id, store: store)
+                                 }) ?? inheritedFileLinkActions)
                     .task(id: session.id) {
                         guard !isSnapshot, !session.transcriptLoaded else { return }
                         await store.loadSession(session.id)
@@ -317,7 +324,7 @@ private struct MouseDownMonitor: NSViewRepresentable {
 
         private func start() {
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
                 MainActor.assumeIsolated {
                     guard let self, let window = self.window, event.window === window else { return }
                     let point = self.convert(event.locationInWindow, from: nil)

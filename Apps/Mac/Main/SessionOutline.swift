@@ -9,6 +9,10 @@ final class ChapterPins {
     static let storageKey = "chapterPins"
 
     private var pins: [String: Set<String>]
+    /// Maps a local `user-<UUID>` id created this run to its engine message id once resolved, so pins survive relaunch
+    /// while still highlighting the local row this run.
+    private var aliases: [String: [String: String]] = [:]
+    @ObservationIgnored private var generations: [String: Int] = [:]
     @ObservationIgnored private let defaults: UserDefaults?
 
     init(defaults: UserDefaults?, pins: [String: Set<String>] = [:]) {
@@ -20,11 +24,49 @@ final class ChapterPins {
         }
     }
 
-    func pinned(in sessionID: String) -> Set<String> { pins[sessionID] ?? [] }
+    func pinned(in sessionID: String) -> Set<String> {
+        var result = pins[sessionID] ?? []
+        if let sessionAliases = aliases[sessionID] {
+            for (localID, engineID) in sessionAliases where result.contains(engineID) {
+                result.insert(localID)
+            }
+        }
+        return result
+    }
 
-    func toggle(_ itemID: String, in sessionID: String) {
+    func toggle(_ itemID: String, in sessionID: String, resolveEngineID: (() async -> String?)? = nil) {
         var set = pins[sessionID] ?? []
-        if set.contains(itemID) { set.remove(itemID) } else { set.insert(itemID) }
+        let resolved = aliases[sessionID]?[itemID]
+        let key = sessionID + "|" + itemID
+        let generation = (generations[key] ?? 0) + 1
+        generations[key] = generation
+
+        let alreadyPinned = set.contains(itemID) || (resolved.map { set.contains($0) } ?? false)
+        if alreadyPinned {
+            set.remove(itemID)
+            if let resolved { set.remove(resolved) }
+            aliases[sessionID]?[itemID] = nil
+            save(set, for: sessionID)
+            return
+        }
+
+        set.insert(itemID)
+        save(set, for: sessionID)
+
+        guard itemID.hasPrefix("user-"), let resolveEngineID else { return }
+        Task { @MainActor [weak self] in
+            guard let engineID = await resolveEngineID(), !engineID.isEmpty,
+                  let self, self.generations[key] == generation else { return }
+            var current = self.pins[sessionID] ?? []
+            guard current.contains(itemID) else { return }
+            current.remove(itemID)
+            current.insert(engineID)
+            self.aliases[sessionID, default: [:]][itemID] = engineID
+            self.save(current, for: sessionID)
+        }
+    }
+
+    private func save(_ set: Set<String>, for sessionID: String) {
         pins[sessionID] = set.isEmpty ? nil : set
         defaults?.set(pins.mapValues { $0.sorted() }, forKey: Self.storageKey)
     }
@@ -33,6 +75,7 @@ final class ChapterPins {
 /// The title row's outline button: opens a list of the messages you sent in this session. Click one to jump to it;
 /// pin the ones worth coming back to, and they become the session's chapters.
 struct SessionOutlineButton: View {
+    var store: SessionStore? = nil
     let session: SessionModel
     @Bindable var window: WindowState
     var pins: ChapterPins = .shared
@@ -72,9 +115,31 @@ struct SessionOutlineButton: View {
                                    NotificationCenter.default.post(name: .ensembleJumpToMessage, object: nil,
                                                                    userInfo: ["sessionID": session.id, "itemID": entry.id])
                                },
-                               onPin: { entry in pins.toggle(entry.id, in: session.id) })
+                               onPin: { entry in
+                                   pins.toggle(entry.id, in: session.id) {
+                                       await resolveEngineMessageID(for: entry.id)
+                                   }
+                               })
                 .ensembleTheme()
         }
+    }
+
+    /// Maps a local `user-<UUID>` id to the engine's real message id by its position among your messages, matching
+    /// `SessionStore.engineMessageID(for:in:)`.
+    private func resolveEngineMessageID(for messageID: String) async -> String? {
+        guard messageID.hasPrefix("user-"), let store else { return messageID }
+        let localUsers = session.items.compactMap { item -> String? in
+            if case .user(let id, _, _) = item { return id }
+            return nil
+        }
+        guard let position = localUsers.firstIndex(of: messageID) else { return nil }
+        let primaryID = store.primarySessionID(for: session.id)
+        guard let fresh = try? await store.engine.transcript(primaryID) else { return nil }
+        let engineUsers = fresh.compactMap { item -> String? in
+            if case .user(let id, _, _) = item { return id }
+            return nil
+        }
+        return position < engineUsers.count ? engineUsers[position] : nil
     }
 }
 

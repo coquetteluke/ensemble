@@ -26,6 +26,10 @@ final class ScheduleCenter {
     }
     /// False for sample data, which never touches the saved holds.
     @ObservationIgnored private var savesHolds = false
+    /// The Scheduled page's open editor per window (`editor(for:)`).
+    private var openEditors: [ObjectIdentifier: OpenEditor] = [:]
+    /// What each open editor holds so far, saved as it is typed; not observed, so typing redraws only the editor.
+    @ObservationIgnored private var editorDrafts: [UUID: ScheduleEditorDraft] = [:]
 
     static let heldForRunsKey = "scheduleKeepAwakeHolds"
 
@@ -132,4 +136,47 @@ struct ScheduleEditorRequest: Identifiable {
     let id = UUID()
     var task: ScheduledTask
     var isNew: Bool
+}
+
+/// What has been typed in an open editor so far, so it can be shown again as it was.
+struct ScheduleEditorDraft {
+    var task: ScheduledTask
+    var bypassConfirmed: Bool
+    var modelPickedByHand: Bool
+}
+
+/// The editor each window has open on its Scheduled page, and its draft. Kept here rather than in the page, so a
+/// centre page (New room) or a maximized side pane that tears the page down does not lose what was being written.
+extension ScheduleCenter {
+    struct OpenEditor {
+        weak var window: WindowState?
+        var request: ScheduleEditorRequest
+    }
+
+    /// The window that owns the main window's state: a pane's state hands its Scheduled page on to it.
+    private static func key(_ window: WindowState) -> WindowState { window.host ?? window }
+
+    func editor(for window: WindowState) -> ScheduleEditorRequest? {
+        let owner = Self.key(window)
+        guard let open = openEditors[ObjectIdentifier(owner)], open.window === owner else { return nil }
+        return open.request
+    }
+
+    func setEditor(_ request: ScheduleEditorRequest?, for window: WindowState) {
+        let owner = Self.key(window)
+        openEditors = openEditors.filter { $0.value.window != nil }
+        if let old = openEditors[ObjectIdentifier(owner)], old.request.id != request?.id {
+            editorDrafts[old.request.id] = nil
+        }
+        openEditors[ObjectIdentifier(owner)] = request.map { OpenEditor(window: owner, request: $0) }
+        let open = Set(openEditors.values.map(\.request.id))
+        editorDrafts = editorDrafts.filter { open.contains($0.key) }
+    }
+
+    func draft(for request: ScheduleEditorRequest) -> ScheduleEditorDraft? { editorDrafts[request.id] }
+
+    func saveDraft(_ draft: ScheduleEditorDraft, for request: ScheduleEditorRequest) {
+        guard openEditors.values.contains(where: { $0.request.id == request.id }) else { return }
+        editorDrafts[request.id] = draft
+    }
 }

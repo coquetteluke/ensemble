@@ -93,6 +93,7 @@ struct NewSessionPage: View {
         }
         .onAppear(perform: loadDefaults)
         .onChange(of: window.newSessionToken) { loadDefaults() }
+        .onChange(of: window.newSessionSubmitToken) { create() }
         .onChange(of: directory) {
             // Another folder brings its own default model, unless a model was picked by hand on this page.
             if !modelPickedByHand { applyDefaultModel() }

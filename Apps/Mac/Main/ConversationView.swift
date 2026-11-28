@@ -21,6 +21,7 @@ struct ConversationView: View {
     @State private var findQuery = ""
     @State private var findIndex = 0
     @State private var findScrollToken = 0
+    @State private var fileDropTargeted = false
     @FocusState private var findFieldFocused: Bool
     @Environment(\.transcriptActions) private var parentActions
 
@@ -54,13 +55,21 @@ struct ConversationView: View {
                                 findIndex = findResult.nextIndex(after: findIndex)
                                 findScrollToken &+= 1
                             },
-                            onClose: closeFind
+                            onClose: { closeFind(returnFocus: true) }
                         )
                         .padding(.top, theme.z(10))
                         .padding(.trailing, theme.z(16))
                         .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
+                .overlay {
+                    if fileDropTargeted && SessionDragState.shared.activeSessionID == nil {
+                        fileDropOverlay
+                    }
+                }
+                .modifier(FileDrop(enabled: !isSnapshot, targeted: $fileDropTargeted) { urls in
+                    window.attachments[session.id] = ComposerAttachments.adding(urls, to: window.attachments[session.id] ?? [])
+                })
             ComposerColumn {
                 // "Trust this folder?" when the session's engine skips or refuses the folder's own settings.
                 SessionTrustCard(store: store, session: session)
@@ -87,7 +96,8 @@ struct ConversationView: View {
             findFieldFocused = true
         }
         .onChange(of: session.id) {
-            closeFind()
+            closeFind(returnFocus: false)
+            fileDropTargeted = false
         }
         .onChange(of: findQuery) {
             findIndex = 0
@@ -100,14 +110,38 @@ struct ConversationView: View {
                 findIndex = count - 1
             }
         }
-        .background(FindEscapeMonitor(isActive: showFind, shouldHandle: { showFind }, onEscape: closeFind))
+        .background(FindEscapeMonitor(isActive: showFind, shouldHandle: { showFind }, onEscape: { closeFind(returnFocus: true) }))
     }
 
-    private func closeFind() {
+    private var fileDropOverlay: some View {
+        let corner = theme.z(10)
+        return ZStack {
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(theme.accent.opacity(theme.isDark ? 0.07 : 0.05))
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .strokeBorder(theme.accent.opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+            HStack(spacing: theme.z(6)) {
+                Image(systemName: "paperclip")
+                    .font(theme.font(size: 12, weight: .medium))
+                Text("Drop to attach")
+                    .font(theme.font(size: 12.5, weight: .medium))
+            }
+            .foregroundStyle(theme.textPrimary)
+            .padding(.horizontal, theme.z(12))
+            .frame(height: theme.z(28))
+            .background(Capsule().fill(theme.elevated))
+            .overlay(Capsule().strokeBorder(theme.border))
+        }
+        .padding(theme.z(8))
+        .allowsHitTesting(false)
+    }
+
+    private func closeFind(returnFocus: Bool) {
         withAnimation(.easeOut(duration: 0.12)) { showFind = false }
         findQuery = ""
         findIndex = 0
         findFieldFocused = false
+        if returnFocus { window.composerFocusToken &+= 1 }
     }
 
     private var activeRooms: RoomsController? {
@@ -455,8 +489,8 @@ private struct FindEscapeMonitor: View {
 
     private func handle(_ event: NSEvent) -> Bool {
         guard shouldHandle(), event.keyCode == 53 else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control])
-        guard modifiers.isEmpty else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard modifiers.isEmpty, !EscapeKeyMonitor.leavesKeysAlone(for: event), !PopoverWindows.anyOpen else { return false }
         onEscape()
         return true
     }

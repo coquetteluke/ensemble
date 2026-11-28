@@ -137,6 +137,44 @@ import Testing
         #expect(!AgentToolsBinding.agentProcess(pid: 2000).isExact)
     }
 
+    @Test func anAgyKeyIsRefusedFromAClaudeProcessTheAppStarted() throws {
+        // claude (pid 4000) was started with its session's private `--mcp-config`; agy (pid 2000) with none. Both are
+        // children of the app (pid 1000). The Claude agent's shell `exec`s the helper with agy's borrowed key.
+        let config = "/tmp/ensemble-claude-settings-z/agent-tools.json"
+        var processes = AgentToolsFakeProcesses(parents: [2000: 1000, 4000: 1000],
+                                                arguments: [4000: ["-p", "--mcp-config", config, "--verbose"]])
+        let peer = AgentToolsPeer(pid: getpid(), auditToken: nil)
+        func refusal(parent: Int32, claudeConfigs: Set<String>) -> String? {
+            processes.helperParent = parent
+            return AgentToolsPeerCheck.refusal(peer, binding: .appChild, processes: processes, claudeConfigs: claudeConfigs)
+        }
+        #expect(refusal(parent: 4000, claudeConfigs: [config]) == "the helper was started by another session's agent")
+        #expect(refusal(parent: 2000, claudeConfigs: [config]) == nil)
+        // Claude's own key still works from its own process.
+        processes.helperParent = 4000
+        #expect(AgentToolsPeerCheck.refusal(peer, binding: .claude(configPath: config), processes: processes,
+                                            claudeConfigs: [config]) == nil)
+
+        // Through the server: the Claude binding it was told about is enough to refuse the agy key from claude.
+        let live = AgentToolsLiveParent(4000)
+        processes.liveHelperParent = live
+        let (server, host, path) = try makeAgentToolsServer(processes: processes)
+        defer { server.stop() }
+        _ = try #require(server.attachment(for: .session("claude")))
+        server.expect(.claude(configPath: config), for: .session("claude"))
+        let agyKey = try #require(server.attachment(for: .session("agy"))).key
+        func agyCallGetsThrough(from parent: Int32, id: Int) throws -> Bool {
+            live.pid = parent
+            let client = try AgentToolsRawClient(path: path)
+            client.hello(agyKey)
+            client.request(id, "ping")
+            return client.next(timeout: 5)?["result"] == [:]
+        }
+        #expect(try !agyCallGetsThrough(from: 4000, id: 1))
+        #expect(try agyCallGetsThrough(from: 2000, id: 2))
+        #expect(host.calls.isEmpty)
+    }
+
     // MARK: Subagents of switched threads
 
     @Test func aSubagentOfAThreadSwitchedToOpenCodeSpeaksThroughTheFolderBridge() async throws {

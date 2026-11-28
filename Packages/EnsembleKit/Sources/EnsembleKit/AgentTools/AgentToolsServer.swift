@@ -396,7 +396,12 @@ public final class AgentToolsServer: AgentToolsAttaching, Sendable {
     private func verify(_ connection: AgentToolsConnection, for target: AgentToolsTarget) -> Bool {
         guard let peer = connection.peer, let processes = state.withLock({ $0.processes }) else { return false }
         let binding = binding(for: target)
-        guard AgentToolsPeerCheck.refusal(peer, binding: binding, processes: processes) == nil else { return false }
+        let claudeConfigs = state.withLock { state in
+            Set(state.bindings.values.compactMap { if case .claude(let path) = $0 { path } else { nil } })
+        }
+        guard AgentToolsPeerCheck.refusal(peer, binding: binding, processes: processes, claudeConfigs: claudeConfigs) == nil else {
+            return false
+        }
         connection.siteGrants = binding.isExact
         return true
     }

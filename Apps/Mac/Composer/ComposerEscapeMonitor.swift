@@ -49,6 +49,7 @@ struct ComposerEscapeMonitor: View {
 
     private func take(_ event: NSEvent) -> Bool {
         guard event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+              !EscapeKeyMonitor.leavesKeysAlone(for: event),
               fieldHasKeyboard(event.window) else { return false }
         onEscape()
         return true

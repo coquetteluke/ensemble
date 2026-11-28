@@ -189,7 +189,7 @@ final class PlanLimitLoader {
             meter = nil
             return
         }
-        meter = limits.map(PlanLimitMeter.init(limits:)) ?? PlanLimitMeter(windows: [])
+        meter = limits.map { PlanLimitMeter(limits: PlanLimitsView.settled($0, now: Date())) } ?? PlanLimitMeter(windows: [])
     }
 
     /// Who pays for `model`, as the engine says: the model's own entry, else its provider's. Nil when not known.

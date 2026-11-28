@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import EnsembleKit
 
 /// Message box: text, attachments, attach button, permission-mode menu, model chip, dictation, send or stop.
@@ -32,6 +33,7 @@ struct ComposerView: View {
     @State private var showEffortMenu = false
     @State private var showPromptLibrary = false
     @State private var dropTargeted = false
+    @State private var textDropTargeted = false
     @State private var slashSelection = 0
     /// The draft the slash menu was closed for with Esc (it stays closed until the text changes).
     @State private var slashDismissedFor: String?
@@ -166,14 +168,23 @@ struct ComposerView: View {
             liveDictation.cancel()
             recall.reset()
             mention.close()
+            dropTargeted = false
+            textDropTargeted = false
             // The field stays on screen for the next session; what Undo holds was typed in the last one.
             textEditor.clearUndo()
         }
-        .onDisappear { liveDictation.cancel() }
+        .onDisappear {
+            liveDictation.cancel()
+            textDropTargeted = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            textDropTargeted = false
+        }
     }
 
     private var composerBox: some View {
-        VStack(alignment: .leading, spacing: theme.z(10)) {
+        let targeted = dropTargeted || textDropTargeted
+        return VStack(alignment: .leading, spacing: theme.z(10)) {
             if let problem = dictation.problem {
                 DictationProblemRow(problem: problem) { dictation.dismissProblem() }
             }
@@ -192,7 +203,7 @@ struct ComposerView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: theme.z(16), style: .continuous)
-                .strokeBorder(dropTargeted ? theme.accent : theme.border, lineWidth: 1)
+                .strokeBorder(targeted ? theme.accent : theme.border, lineWidth: targeted ? 1.5 : 1)
         )
         .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(10), y: theme.z(3))
         .modifier(FileDrop(enabled: !isSnapshot, targeted: $dropTargeted) { urls in attach(urls) })
@@ -595,7 +606,8 @@ struct ComposerView: View {
                     onCursor: noteCursor,
                     editor: textEditor,
                     dictation: liveDictation,
-                    onAttach: attach
+                    onAttach: attach,
+                    onDropTargeted: { textDropTargeted = $0 }
                 )
                 .frame(height: min(max(textHeight, theme.z(22)), theme.z(220)))
             }
@@ -1185,20 +1197,125 @@ private struct CappedWidth: Layout {
     }
 }
 
-/// Accepts dropped files. Off in snapshots, where the drop target cannot be drawn.
+/// Accepts dropped files and pictures (including screenshots or images dragged out of apps without a file).
+/// Ignores sidebar session drags and plain web links, and clears its highlight if a drag ends without `dropExited`.
+/// Off in snapshots, where the drop target cannot be drawn.
 struct FileDrop: ViewModifier {
     let enabled: Bool
     @Binding var targeted: Bool
-    let onDrop: ([URL]) -> Void
+    let onDrop: @MainActor ([URL]) -> Void
+    @State private var cleanupTask: Task<Void, Never>?
+
+    static let acceptedTypes: [UTType] = [.fileURL, .image, .png, .tiff, .jpeg]
 
     func body(content: Content) -> some View {
         if enabled {
-            content.dropDestination(for: URL.self) { urls, _ in
-                onDrop(urls)
-                return true
-            } isTargeted: { targeted = $0 }
+            content
+                .onDrop(of: Self.acceptedTypes, delegate: Delegate(targeted: $targeted, onDrop: onDrop))
+                .onChange(of: targeted) { _, active in
+                    cleanupTask?.cancel()
+                    cleanupTask = nil
+                    guard active else { return }
+                    // Guard against macOS dropping `dropExited` (Escape cancel, rapid pointer exit, nested views).
+                    cleanupTask = Task { @MainActor in
+                        while !Task.isCancelled, NSEvent.pressedMouseButtons & 1 != 0 {
+                            try? await Task.sleep(for: .milliseconds(80))
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled else { return }
+                        targeted = false
+                    }
+                }
+                .onDisappear {
+                    cleanupTask?.cancel()
+                    cleanupTask = nil
+                    targeted = false
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    cleanupTask?.cancel()
+                    cleanupTask = nil
+                    targeted = false
+                }
         } else {
             content
+        }
+    }
+
+    private struct Delegate: DropDelegate {
+        @Binding var targeted: Bool
+        let onDrop: @MainActor ([URL]) -> Void
+
+        private static let imageTypes: [UTType] = [.png, .tiff, .jpeg, .heic, .gif, .webP, .image]
+
+        private func isSupported(_ info: DropInfo) -> Bool {
+            if info.hasItemsConforming(to: [SessionDrag.type]) { return false }
+            if MainActor.assumeIsolated({ SessionDragState.shared.activeSessionID != nil }) { return false }
+            return info.hasItemsConforming(to: FileDrop.acceptedTypes)
+        }
+
+        func validateDrop(info: DropInfo) -> Bool { isSupported(info) }
+
+        func dropEntered(info: DropInfo) {
+            targeted = isSupported(info)
+        }
+
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            let ok = isSupported(info)
+            targeted = ok
+            return DropProposal(operation: ok ? .copy : .forbidden)
+        }
+
+        func dropExited(info: DropInfo) {
+            targeted = false
+        }
+
+        func performDrop(info: DropInfo) -> Bool {
+            targeted = false
+            guard isSupported(info) else { return false }
+            let providers = info.itemProviders(for: FileDrop.acceptedTypes)
+            guard !providers.isEmpty else { return false }
+            var handled = false
+            for provider in providers {
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                    handled = true
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        let url: URL? = if let url = item as? URL {
+                            url
+                        } else if let data = item as? Data {
+                            URL(dataRepresentation: data, relativeTo: nil)
+                        } else if let string = item as? String {
+                            URL(string: string)
+                        } else {
+                            nil
+                        }
+                        guard let url, url.isFileURL else { return }
+                        Task { @MainActor in onDrop([url]) }
+                    }
+                } else if let imageType = Self.imageTypes.first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) {
+                    handled = true
+                    _ = provider.loadDataRepresentation(forTypeIdentifier: imageType.identifier) { data, _ in
+                        guard let data, let png = Self.pngData(from: data, type: imageType) else { return }
+                        Task { @MainActor in
+                            let cache = MessagePictureCache(directory: MessagePictureCache.appDirectory)
+                            if let url = cache.store(data: png) { onDrop([url]) }
+                        }
+                    }
+                }
+            }
+            return handled
+        }
+
+        /// Keeps PNG bytes as they are; converts TIFF, JPEG, HEIC or other images to PNG for the picture cache.
+        private static func pngData(from data: Data, type: UTType) -> Data? {
+            if type == .png { return data }
+            if let bitmap = NSBitmapImageRep(data: data), let png = bitmap.representation(using: .png, properties: [:]) {
+                return png
+            }
+            if let image = NSImage(data: data), let tiff = image.tiffRepresentation,
+               let bitmap = NSBitmapImageRep(data: tiff) {
+                return bitmap.representation(using: .png, properties: [:])
+            }
+            return nil
         }
     }
 }

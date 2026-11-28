@@ -146,6 +146,11 @@ struct ModelPickerView: View {
             await access.load(store: store)
         }
         .task {
+            // A plan change or an engine update can bring other models: read the list again if it is a few minutes old.
+            guard !isSnapshot, let store = markingStore else { return }
+            await store.refreshModelsIfStale()
+        }
+        .task {
             // What Ollama and LM Studio say now: started, stopped, models pulled (no more than every 30 seconds).
             guard !isSnapshot, let center = markingStore?.localModels else { return }
             await center.refresh()
@@ -373,7 +378,7 @@ struct ModelPickerView: View {
         let note = note(choice, marks: marks, selected: selected, current: currentOption, several: several, ready: ready)
         VStack(alignment: .leading, spacing: 0) {
             ModelPickerRow(
-                name: choice.name,
+                name: choice.rowName,
                 note: note?.text,
                 noteIsWarning: note?.tone == .warning,
                 // A local model's real context when its runtime says, else the engine's; 32768 reads "32k".
@@ -398,6 +403,7 @@ struct ModelPickerView: View {
         if !ready { return ModelPickerNote("Not set up") }
         if let note = marks.note { return note }
         if selected, several, let current { return ModelPickerNote(current.title) }
+        if choice.runsThroughAntigravity { return ModelPickerNote("Through Antigravity") }
         if let route = choice.primary, route.billing == .free, choice.routes.allSatisfy({ $0.billing == .free }) { return ModelPickerNote("Free") }
         return nil
     }

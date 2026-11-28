@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import EnsembleKit
 
 /// Multi-line message field. Return sends, Shift-Return inserts a new line, Shift-Tab cycles the permission mode,
@@ -29,6 +30,8 @@ struct ComposerTextView: NSViewRepresentable {
     var dictation: DictationController?
     /// Files and pictures pasted or dropped into the field.
     var onAttach: ([URL]) -> Void = { _ in }
+    /// True while a supported file or picture drag hovers over the field (keeps the composer border lit).
+    var onDropTargeted: (Bool) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -63,8 +66,14 @@ struct ComposerTextView: NSViewRepresentable {
         context.coordinator.textView = textView
         context.coordinator.connect(dictation)
         editor?.coordinator = context.coordinator
-        (textView as? ComposerNSTextView)?.onAttach = { [weak coordinator = context.coordinator] urls in
-            coordinator?.parent.onAttach(urls)
+        if let composerView = textView as? ComposerNSTextView {
+            composerView.updateDragTypeRegistration()
+            composerView.onAttach = { [weak coordinator = context.coordinator] urls in
+                coordinator?.parent.onAttach(urls)
+            }
+            composerView.onDropTargeted = { [weak coordinator = context.coordinator] targeted in
+                coordinator?.parent.onDropTargeted(targeted)
+            }
         }
         DispatchQueue.main.async {
             context.coordinator.updateHeight()
@@ -324,6 +333,14 @@ struct ComposerTextView: NSViewRepresentable {
 /// clipboard).
 final class ComposerNSTextView: NSTextView {
     var onAttach: (([URL]) -> Void)?
+    var onDropTargeted: ((Bool) -> Void)?
+
+    private static let promiseQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.coquetteluke.ensemble.composer-file-promises"
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
 
     override func paste(_ sender: Any?) {
         let urls = ComposerPasteboard.attachments(from: .general)
@@ -341,21 +358,63 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
-        super.acceptableDragTypes + [.fileURL, .png, .tiff]
+        super.acceptableDragTypes + ComposerPasteboard.dragTypes
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        ComposerPasteboard.hasAttachments(sender.draggingPasteboard) ? .copy : super.draggingEntered(sender)
+        if ComposerPasteboard.isSessionDrag(sender.draggingPasteboard) {
+            onDropTargeted?(false)
+            return []
+        }
+        if ComposerPasteboard.hasAttachments(sender.draggingPasteboard, forDrop: true) {
+            onDropTargeted?(true)
+            return .copy
+        }
+        onDropTargeted?(false)
+        return super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        ComposerPasteboard.hasAttachments(sender.draggingPasteboard) ? .copy : super.draggingUpdated(sender)
+        if ComposerPasteboard.isSessionDrag(sender.draggingPasteboard) {
+            onDropTargeted?(false)
+            return []
+        }
+        if ComposerPasteboard.hasAttachments(sender.draggingPasteboard, forDrop: true) {
+            onDropTargeted?(true)
+            return .copy
+        }
+        onDropTargeted?(false)
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onDropTargeted?(false)
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        onDropTargeted?(false)
+        super.draggingEnded(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if ComposerPasteboard.isSessionDrag(sender.draggingPasteboard) { return false }
+        // `NSTextView` refuses image drops here when `isRichText` and `importsGraphics` are false, so
+        // `performDragOperation` would never run for pictures unless we accept them first.
+        if ComposerPasteboard.hasAttachments(sender.draggingPasteboard, forDrop: true) { return true }
+        return super.prepareForDragOperation(sender)
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let urls = ComposerPasteboard.attachments(from: sender.draggingPasteboard)
+        onDropTargeted?(false)
+        let pasteboard = sender.draggingPasteboard
+        if ComposerPasteboard.isSessionDrag(pasteboard) { return false }
+        let urls = ComposerPasteboard.attachments(from: pasteboard, forDrop: true)
         if !urls.isEmpty, let onAttach {
             onAttach(urls)
+            return true
+        }
+        if let onAttach, ComposerPasteboard.receivePromisedFiles(from: pasteboard, queue: Self.promiseQueue, onReceive: onAttach) {
             return true
         }
         return super.performDragOperation(sender)
@@ -365,33 +424,95 @@ final class ComposerNSTextView: NSTextView {
 /// What on a pasteboard gets attached to the message instead of typed.
 @MainActor
 enum ComposerPasteboard {
+    private static let extraImageTypes: [NSPasteboard.PasteboardType] = [
+        .png, .tiff,
+        NSPasteboard.PasteboardType(UTType.jpeg.identifier),
+        NSPasteboard.PasteboardType(UTType.heic.identifier),
+        NSPasteboard.PasteboardType(UTType.gif.identifier),
+        NSPasteboard.PasteboardType(UTType.webP.identifier),
+        NSPasteboard.PasteboardType(UTType.image.identifier),
+    ]
+
+    static var dragTypes: [NSPasteboard.PasteboardType] {
+        [.fileURL] + extraImageTypes + NSFilePromiseReceiver.readableDraggedTypes.map(NSPasteboard.PasteboardType.init(rawValue:))
+    }
+
+    static func isSessionDrag(_ pasteboard: NSPasteboard) -> Bool {
+        if SessionDragState.shared.activeSessionID != nil { return true }
+        let sessionType = NSPasteboard.PasteboardType(SessionDrag.type.identifier)
+        return (pasteboard.types ?? []).contains(sessionType)
+    }
+
     private static func fileURLs(_ pasteboard: NSPasteboard) -> [URL] {
         (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
 
-    /// A picture with no text beside it: a screenshot, or a picture copied out of an app. Text with a picture (a
-    /// copied part of a web page) is pasted as text.
-    private static func hasLonePicture(_ pasteboard: NSPasteboard) -> Bool {
-        let types = pasteboard.types ?? []
-        return !types.contains(.string) && (types.contains(.png) || types.contains(.tiff))
+    private static func hasImageData(_ pasteboard: NSPasteboard) -> Bool {
+        let types = Set(pasteboard.types ?? [])
+        return extraImageTypes.contains { types.contains($0) }
     }
 
-    static func hasAttachments(_ pasteboard: NSPasteboard) -> Bool {
-        !fileURLs(pasteboard).isEmpty || hasLonePicture(pasteboard)
+    private static func hasFilePromises(_ pasteboard: NSPasteboard) -> Bool {
+        pasteboard.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil)
+    }
+
+    /// A picture with no text beside it: a screenshot, or a picture copied out of an app. Text with a picture (a
+    /// copied part of a web page) is pasted as text. On a drop, browsers also put the image's URL string on the
+    /// pasteboard alongside the image bytes, so a dragged picture attaches even when a string is present.
+    private static func hasPicture(_ pasteboard: NSPasteboard, forDrop: Bool) -> Bool {
+        guard hasImageData(pasteboard) else { return false }
+        if forDrop { return true }
+        let types = pasteboard.types ?? []
+        return !types.contains(.string)
+    }
+
+    static func hasAttachments(_ pasteboard: NSPasteboard, forDrop: Bool = false) -> Bool {
+        if forDrop && isSessionDrag(pasteboard) { return false }
+        return !fileURLs(pasteboard).isEmpty || hasPicture(pasteboard, forDrop: forDrop) || (forDrop && hasFilePromises(pasteboard))
     }
 
     /// Files as they are; a picture that has no file is saved as a PNG in the picture cache first.
     static func attachments(from pasteboard: NSPasteboard,
+                            forDrop: Bool = false,
                             cache: MessagePictureCache = MessagePictureCache(directory: MessagePictureCache.appDirectory)) -> [URL] {
         let files = fileURLs(pasteboard)
         if !files.isEmpty { return files }
-        guard hasLonePicture(pasteboard) else { return [] }
+        guard hasPicture(pasteboard, forDrop: forDrop) else { return [] }
         if let png = pasteboard.data(forType: .png), let url = cache.store(data: png) { return [url] }
-        if let tiff = pasteboard.data(forType: .tiff), let bitmap = NSBitmapImageRep(data: tiff),
-           let png = bitmap.representation(using: .png, properties: [:]), let url = cache.store(data: png) {
+        for type in extraImageTypes where type != .png {
+            guard let data = pasteboard.data(forType: type), let png = pngData(from: data),
+                  let url = cache.store(data: png) else { continue }
             return [url]
         }
         return []
+    }
+
+    /// Receives files promised by Photos, Mail or other apps into the picture cache directory and passes each file to `onReceive`.
+    static func receivePromisedFiles(from pasteboard: NSPasteboard,
+                                     queue: OperationQueue,
+                                     destination: URL = MessagePictureCache.appDirectory,
+                                     onReceive: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        guard let receivers = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil) as? [NSFilePromiseReceiver],
+              !receivers.isEmpty else { return false }
+        try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        for receiver in receivers {
+            receiver.receivePromisedFiles(atDestination: destination, options: [:], operationQueue: queue) { url, error in
+                guard error == nil else { return }
+                Task { @MainActor in onReceive([url]) }
+            }
+        }
+        return true
+    }
+
+    private static func pngData(from data: Data) -> Data? {
+        if let bitmap = NSBitmapImageRep(data: data), let png = bitmap.representation(using: .png, properties: [:]) {
+            return png
+        }
+        if let image = NSImage(data: data), let tiff = image.tiffRepresentation,
+           let bitmap = NSBitmapImageRep(data: tiff) {
+            return bitmap.representation(using: .png, properties: [:])
+        }
+        return nil
     }
 }
 

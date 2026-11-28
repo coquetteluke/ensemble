@@ -18,6 +18,8 @@ struct ScheduleEditorSheet: View {
     var embedded = false
     /// Cancel and Save call this on the page instead of closing a sheet.
     var onClose: (() -> Void)?
+    /// Told what the editor holds after each change, so the page can show it again after it was torn down.
+    var onDraftChange: ((ScheduleEditorDraft) -> Void)?
 
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -29,7 +31,8 @@ struct ScheduleEditorSheet: View {
     @State private var modelPickedByHand = false
 
     init(store: SessionStore, request: ScheduleEditorRequest, now: Date? = nil, trustLineOverride: NewSessionTrustLine?? = nil,
-         bypassConfirmed: Bool? = nil, embedded: Bool = false, onClose: (() -> Void)? = nil,
+         bypassConfirmed: Bool? = nil, embedded: Bool = false, restoring saved: ScheduleEditorDraft? = nil,
+         onDraftChange: ((ScheduleEditorDraft) -> Void)? = nil, onClose: (() -> Void)? = nil,
          onSave: @escaping (ScheduledTask) -> Void) {
         self.store = store
         self.request = request
@@ -37,9 +40,12 @@ struct ScheduleEditorSheet: View {
         self.trustLineOverride = trustLineOverride
         self.embedded = embedded
         self.onClose = onClose
+        self.onDraftChange = onDraftChange
         self.onSave = onSave
-        _draft = State(initialValue: request.task)
-        _bypassConfirmed = State(initialValue: bypassConfirmed ?? (!request.isNew && request.task.permissionMode == .bypass))
+        _draft = State(initialValue: saved?.task ?? request.task)
+        _bypassConfirmed = State(initialValue: saved?.bypassConfirmed ?? bypassConfirmed
+                                     ?? (!request.isNew && request.task.permissionMode == .bypass))
+        _modelPickedByHand = State(initialValue: saved?.modelPickedByHand ?? false)
     }
 
     private enum Target: Hashable { case newSession, oneSession }
@@ -124,6 +130,13 @@ struct ScheduleEditorSheet: View {
             // Another folder brings its own default model, unless a model was picked by hand in this editor.
             if request.isNew, !modelPickedByHand { draft.model = store.defaultModel(forFolder: draft.directory) }
         }
+        .onChange(of: draft) { reportDraft() }
+        .onChange(of: bypassConfirmed) { reportDraft() }
+        .onChange(of: modelPickedByHand) { reportDraft() }
+    }
+
+    private func reportDraft() {
+        onDraftChange?(ScheduleEditorDraft(task: draft, bypassConfirmed: bypassConfirmed, modelPickedByHand: modelPickedByHand))
     }
 
     // MARK: Fields

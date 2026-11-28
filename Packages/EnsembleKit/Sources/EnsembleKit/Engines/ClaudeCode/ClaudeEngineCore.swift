@@ -55,6 +55,9 @@ actor ClaudeEngineCore {
     private var contextWindows: [String: Int] = [:]
     private var children: [String: EngineSession] = [:]
     private var initializeInfo: ClaudeInitializeInfo?
+    /// The CLI file and its modification date when `initializeInfo` was read, and when. An update to the CLI can offer
+    /// other models, so the list is read again once the file changes, and at least every hour.
+    private var initializeInfoStamp: (path: String?, modified: Date?, read: Date)?
     private var commandCache: [String: (date: Date, info: ClaudeInitializeInfo)] = [:]
     private var skillsByDirectory: [String: Set<String>] = [:]
     private var terminalCommands: Set<String> = ["doctor", "color", "focus", "reload-plugins"]
@@ -618,7 +621,7 @@ actor ClaudeEngineCore {
     }
 
     private func storeInitialize(_ info: ClaudeInitializeInfo, directory: String) {
-        if !info.models.isEmpty { initializeInfo = info }
+        if !info.models.isEmpty { rememberModels(info) }
         commandCache[directory] = (Date(), info)
     }
 
@@ -1085,13 +1088,28 @@ actor ClaudeEngineCore {
         return info
     }
 
+    private func executableStamp() -> (path: String?, modified: Date?) {
+        guard let url = executableURL()?.resolvingSymlinksInPath() else { return (nil, nil) }
+        return (url.path, (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)
+    }
+
+    private func rememberModels(_ info: ClaudeInitializeInfo) {
+        let file = executableStamp()
+        initializeInfo = info
+        initializeInfoStamp = (file.path, file.modified, Date())
+    }
+
     private func modelCatalog() async -> ClaudeInitializeInfo? {
-        if let initializeInfo { return initializeInfo }
+        let file = executableStamp()
+        if let initializeInfo, let stamp = initializeInfoStamp, stamp.path == file.path, stamp.modified == file.modified,
+           Date().timeIntervalSince(stamp.read) < 3600 {
+            return initializeInfo
+        }
         if let info = await probeInitialize(directory: nil, settingSources: .none), !info.models.isEmpty {
-            initializeInfo = info
+            rememberModels(info)
             return info
         }
-        return nil
+        return initializeInfo
     }
 
     func models() async -> [ModelInfo] {
@@ -1392,7 +1410,7 @@ actor ClaudeEngineCore {
             throw ClaudeCodeError.processFailed("could not read the command list")
         }
         commandCache[key] = (Date(), info)
-        if initializeInfo == nil, !info.models.isEmpty { initializeInfo = info }
+        if initializeInfo == nil, !info.models.isEmpty { rememberModels(info) }
         return info.engineCommands(skills: skills, terminalOnly: terminalCommands)
     }
 }

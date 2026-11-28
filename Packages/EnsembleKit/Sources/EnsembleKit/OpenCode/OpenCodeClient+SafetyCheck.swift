@@ -18,10 +18,12 @@ extension OpenCodeClient: EngineSafetyCheckSupport {
         return source.id
     }
 
+    /// Waits past the usual minute for the first byte: every caller races it against its own deadline (the safety
+    /// check's answer limit, a routed text's timeout), which then cancels it.
     public func generateSafetyCheckText(prompt: String, model: ModelRef) async throws -> String {
         let body: JSONValue = ["prompt": .string(prompt), "model": try JSONValue(encoding: model.wire)]
         let response: Wire.DataEnvelope<SafetyCheckWire.GeneratedText> = try await send(
-            "POST", "/api/experimental/generate/text", body: body)
+            "POST", "/api/experimental/generate/text", body: body, patient: true)
         return response.data.text
     }
 

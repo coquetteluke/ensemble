@@ -33,7 +33,7 @@ struct MainView: View {
     /// The narrowest the centre gets when a wide pane (file viewer, review) opens on the right.
     static let centreMinWidth: CGFloat = 400
     /// Room the window's six toolbar buttons (background, changes, browser, terminal, customizations, context panel)
-    /// take at the top right, when no pane is open.
+    /// take at the top right at 100% zoom, when no pane is open. Callers scale it with `theme.z(...)`.
     static let toolbarButtonsWidth: CGFloat = 246
 
     /// Snapshots pass a fixed zoom; the app uses the stored View > Zoom setting.
@@ -55,7 +55,13 @@ struct MainView: View {
                 // File links open in this window's right-hand pane; the palette's New room uses the rooms.
                 search.window = window
                 search.rooms = rooms
-                if !isSnapshot { window.installZoomShortcut() }
+                if !isSnapshot {
+                    window.installZoomShortcut()
+                    TerminalCenter.shared.mainViewCount += 1
+                }
+            }
+            .onDisappear {
+                if !isSnapshot { TerminalCenter.shared.mainViewCount = max(0, TerminalCenter.shared.mainViewCount - 1) }
             }
     }
 
@@ -71,7 +77,7 @@ struct MainView: View {
                 }
                 // A side panel that fills the window covers the conversation until it is put back.
                 if !sidePaneFillsWindow {
-                    CenterColumn(store: store, window: window, rooms: rooms, remote: remote, openPage: centerPage, pages: pages,
+                    CenterColumn(store: store, window: window, rooms: rooms, search: search, remote: remote, openPage: centerPage, pages: pages,
                                  showsAttention: !isSnapshot || snapshotShowsAttention)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(theme.background)
@@ -105,7 +111,7 @@ struct MainView: View {
                                 // The band above the pane: tabs on the left, the window's buttons on the right.
                                 SidePaneTabStrip(window: window)
                                     .padding(.leading, sidePaneFillsWindow && !window.showSidebar ? (isFullScreen ? 36 : 110) : 0)
-                                    .frame(width: max(0, width - Self.toolbarButtonsWidth), alignment: .leading)
+                                    .frame(width: max(0, width - theme.z(Self.toolbarButtonsWidth)), alignment: .leading)
                             }
                         }
                         .overlay(
@@ -125,6 +131,7 @@ struct MainView: View {
         .overlay(alignment: .topLeading) { if isSnapshot { SnapshotWindowChrome(window: window) } }
         .ignoresSafeArea()
         .environment(\.transcriptActions, actions)
+        .environment(\.visualPresenter, VisualPresenter { source, kind in pages.visual = (source, kind) })
         // Row menus (sidebar rows, terminal tabs) stay quiet while the search overlay or the command palette is open.
         .environment(\.rowMenusSuspended, search.overlay != nil)
         .searchLayer(search, store: store, window: window)
@@ -186,7 +193,9 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: .ensembleFindInCurrentView)) { _ in
             window.findRequestToken &+= 1
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ensembleShowIPhonePairing)) { _ in
+        .onChange(of: RemotePairingRequest.shared.asked, initial: true) { _, asked in
+            guard asked else { return }
+            RemotePairingRequest.shared.asked = false
             // Pair iPhone is Settings > Remote with the code shown, inside this window.
             RemotePairingRequest.shared.pending = true
             UserDefaults.standard.set(SettingsSection.remote.rawValue, forKey: CustomizationsFocus.tabKey)
@@ -246,7 +255,7 @@ struct MainView: View {
     private var centerPage: CenterPage? {
         if isSnapshot { return snapshotPage }
         return CenterPage.open(importing: ClaudeImportCenter.shared.model != nil, newRoom: rooms?.showNewRoom == true,
-                               promoting: pages.promotingSessionID)
+                               promoting: pages.promotingSessionID, visual: pages.visual)
     }
 
     private func copyTranscriptMarkdown() {
@@ -321,7 +330,8 @@ struct MainView: View {
     @ViewBuilder private var sidePane: some View {
         switch window.sidePane {
         case .context:
-            ContextPanelView(store: store, session: store.selected, remoteControl: remoteControlBinding, topInset: 46)
+            ContextPanelView(store: store, session: store.selected, remoteControl: remoteControlBinding, topInset: 46,
+                             openSettings: { window.openSettings() })
         case .file(let path, let line):
             FilesPane(link: search.filePreview ?? FileLink(path: path, line: line), base: paneBaseDirectory,
                       onOpen: { search.openFile(FileLink(path: $0)) }, onClose: { window.closeSidePane() },
@@ -355,7 +365,10 @@ struct MainView: View {
                 }
             }
         case .terminal:
-            TerminalPane(store: store, rooms: rooms, route: window.route, onClose: { window.closeSidePane() })
+            TerminalPane(store: store, rooms: rooms, route: window.route, onClose: {
+                window.closeSidePane()
+                window.composerFocusToken &+= 1
+            })
         }
     }
 
@@ -510,6 +523,7 @@ struct CenterColumn: View {
     let store: SessionStore
     @Bindable var window: WindowState
     var rooms: RoomsController?
+    var search: SearchCenter? = nil
     /// For the Settings page's Remote section.
     var remote: RemoteControlController?
     /// A screen shown in place of the page (it replaced a sheet), with its own title row.
@@ -569,13 +583,14 @@ struct CenterColumn: View {
         switch window.route {
         case .session:
             if showsSplit {
-                SplitSessionsView(store: store, window: window)
+                SplitSessionsView(store: store, window: window, search: search)
                     .modifier(SessionDropTarget(store: store, window: window))
             } else if let session = store.selected {
                 ConversationView(store: store, session: session, window: window)
                     .modifier(SessionDropTarget(store: store, window: window))
             } else {
                 EmptySessionView(store: store, window: window, rooms: rooms)
+                    .modifier(SessionDropTarget(store: store, window: window))
             }
         case .hub:
             HubView(store: store, window: window, rooms: rooms)
@@ -595,7 +610,8 @@ struct CenterColumn: View {
                          trailingInset: window.showContextPanel ? 0 : MainView.toolbarButtonsWidth,
                          showsSidePanel: window.contextPanelVisible,
                          openSession: { id in window.open(id, store: store) },
-                         openSettings: { window.openSettings() })
+                         openSettings: { window.openSettings() },
+                         openSidePanel: { if !window.contextPanelVisible { window.toggleContextPanel() } })
                     .environment(\.interactionStore, store)
                     .id(engine.state.id)
             } else {
@@ -628,6 +644,12 @@ struct WindowNotices: View {
                     // A new question gets a card of its own, which takes the keyboard again. The retry is part of it:
                     // the card's Return and Escape keep the question the card was made with.
                     .id("\(pending.folder)|\(pending.modelName)|\(pending.retry)")
+                    .padding(.horizontal, theme.z(16))
+                    .padding(.top, theme.z(8))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if let quit = TerminalCenter.shared.quitQuestion {
+                WindowQuestionBanner(question: quit, symbol: "terminal")
                     .padding(.horizontal, theme.z(16))
                     .padding(.top, theme.z(8))
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -852,7 +874,7 @@ struct CenterHeader: View {
                     .disabled(disabled)
                     .help(disabled ? "Needs at least 2 available models" : "Add agents and continue in a room")
                 }
-                SessionOutlineButton(session: session, window: window)
+                SessionOutlineButton(store: store, session: session, window: window)
             if window.isZenMode {
                 Button {
                     window.toggleZenMode()
@@ -876,7 +898,7 @@ struct CenterHeader: View {
             }
                 // Room for the window's toolbar button when no pane is open on the right.
                 TranscriptViewModeMenu()
-                    .padding(.trailing, window.showContextPanel ? theme.z(14) : MainView.toolbarButtonsWidth)
+                    .padding(.trailing, window.showContextPanel ? theme.z(14) : theme.z(MainView.toolbarButtonsWidth))
             }
         }
         .padding(.leading, theme.z(18))

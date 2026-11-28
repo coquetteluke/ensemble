@@ -165,10 +165,11 @@ struct WindowQuestionBanner: View {
     @State private var answered = false
 
     var body: some View {
+        let tint = question.destructive ? theme.danger : theme.warning
         HStack(alignment: .top, spacing: theme.z(10)) {
             Image(systemName: symbol)
                 .font(theme.font(size: 13))
-                .foregroundStyle(theme.warning)
+                .foregroundStyle(tint)
                 .padding(.top, theme.z(1))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: theme.z(4)) {
@@ -192,11 +193,11 @@ struct WindowQuestionBanner: View {
         .background(
             RoundedRectangle(cornerRadius: theme.z(10), style: .continuous)
                 .fill(theme.elevated)
-                .overlay(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).fill(theme.warning.opacity(0.06)))
+                .overlay(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).fill(tint.opacity(0.06)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: theme.z(10), style: .continuous)
-                .strokeBorder(theme.warning.opacity(0.45), lineWidth: 1)
+                .strokeBorder(tint.opacity(0.45), lineWidth: 1)
         )
         .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(8), y: theme.z(2))
         .background(EscapeKeyMonitor(isActive: !answered, onEscape: cancel, onKey: { key in

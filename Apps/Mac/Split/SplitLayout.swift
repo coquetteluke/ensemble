@@ -97,6 +97,37 @@ struct SplitLayout: Codable, Equatable {
         panes[index].sessionID = sessionID
     }
 
+    /// Moves an existing pane to `position` (in the layout's pre-move coordinates, 0..panes.count) and focuses it,
+    /// keeping its width share. Does nothing when the pane is already at that slot.
+    @discardableResult
+    mutating func move(_ paneID: UUID, to position: Int) -> Bool {
+        guard isActive, let from = panes.firstIndex(where: { $0.id == paneID }) else { return false }
+        let clamped = min(max(position, 0), panes.count)
+        let destination = clamped > from ? clamped - 1 : clamped
+        guard destination != from else {
+            focusedID = paneID
+            return false
+        }
+        let pane = panes.remove(at: from)
+        let fraction = fractions.remove(at: from)
+        panes.insert(pane, at: destination)
+        fractions.insert(fraction, at: destination)
+        focusedID = paneID
+        return true
+    }
+
+    /// True when dropping `sessionID` at `(paneIndex, after)` would move, insert or replace a pane (as opposed to
+    /// landing back in the pane's own spot).
+    func wouldChange(dropping sessionID: String, paneIndex: Int, after: Bool) -> Bool {
+        guard isActive else { return true }
+        let index = min(max(paneIndex, 0), panes.count - 1)
+        guard let existingIndex = panes.firstIndex(where: { $0.sessionID == sessionID }) else { return true }
+        if isFull { return existingIndex != index }
+        let position = after ? index + 1 : index
+        let destination = position > existingIndex ? position - 1 : position
+        return destination != existingIndex
+    }
+
     /// Moves the divider right of pane `index` by `delta` (a share of the width) from the `start` fractions, keeping
     /// both neighbours at least `minFraction` wide.
     mutating func resize(divider index: Int, from start: [Double], by delta: Double, minFraction: Double) {

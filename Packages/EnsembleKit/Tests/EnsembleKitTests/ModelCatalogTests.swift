@@ -89,11 +89,15 @@ import Testing
         let codexMax = identity("openai", "gpt-5.1-codex-max", "GPT-5.1 Codex Max")
         #expect(codexMax.tier == "codex-max")
         let thinking = identity("antigravity", "claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)")
-        #expect(thinking.maker == .claude && thinking.tier == "opus" && thinking.version == [4, 6] && thinking.name == "Opus 4.6")
+        // Another maker's model run by Antigravity is its own row in the Gemini folder, never the Claude engine's model.
+        #expect(thinking.maker == .gemini && thinking.tier == "antigravity-claude-opus-4.6" && thinking.version.isEmpty)
+        #expect(thinking.name == "Claude Opus 4.6")
         let unknown = identity("opencode", "big-pickle", "Big Pickle")
         #expect(unknown.maker == nil && unknown.tier == "big-pickle")
         let oss = identity("antigravity", "gpt-oss-120b-medium", "GPT-OSS 120B (Medium)")
-        #expect(oss.maker == .chatGPT && oss.tier == "oss-120b" && oss.version.isEmpty)
+        #expect(oss.maker == .gemini && oss.tier == "antigravity-chatgpt-oss-120b" && oss.version.isEmpty)
+        let apiOSS = identity("openrouter", "gpt-oss-120b", "GPT-OSS 120B")
+        #expect(apiOSS.maker == .chatGPT && apiOSS.tier == "oss-120b")
     }
 
     // MARK: Folders
@@ -119,9 +123,10 @@ import Testing
         #expect(opus.routes.map(\.billing) == [.subscription, .apiKey])
         #expect(opus.contextLimit == 1_000_000)
         #expect(opus.id == "claude|opus|5.5")
-        // The same Claude model through Google's plan is one entry with two subscriptions.
+        // The same Claude model through Google's plan is not mixed in: it is a row of the Gemini folder.
         let sonnet46 = try #require(claude.older.first { $0.name == "Sonnet 4.6" })
-        #expect(sonnet46.routes.map(\.ref.providerID) == ["claude-code", "antigravity"])
+        #expect(sonnet46.routes.map(\.ref.providerID) == ["claude-code"])
+        #expect(!claude.all.contains { $0.routes.contains { $0.ref.providerID == "antigravity" } })
         #expect(!folders.contains { $0.id == "other" })
     }
 
@@ -129,12 +134,13 @@ import Testing
         let folders = ModelCatalog.folders(Self.everything, billing: Self.billing)
         let gemini = try #require(folder("gemini", folders))
         #expect(gemini.current.map(\.name) == ["Gemini 4 Carbon", "Gemini 4 Argon", "Gemini 4 Hydrogen", "Orchestrator (Carbon)",
-                                               "Orchestrator (Argon)", "Gemini 3.8 Flash"])
+                                               "Orchestrator (Argon)", "Gemini 3.8 Flash", "Claude Sonnet 4.6", "Claude Opus 4.6",
+                                               "GPT-OSS 120B"])
         // Two major versions behind the newest Gemini: older, although it is the newest Pro on the API.
         #expect(gemini.older.map(\.name) == ["Gemini 2.5 Pro"])
 
         let chatGPT = try #require(folder("chatgpt", folders))
-        #expect(chatGPT.current.map(\.name) == ["GPT-OSS 120B", "GPT-5.5", "GPT-5.5 mini"])
+        #expect(chatGPT.current.map(\.name) == ["GPT-5.5", "GPT-5.5 mini"])
         #expect(Set(chatGPT.older.map(\.name)) == ["GPT-4.1", "o3"])
 
         let grok = try #require(folder("grok", folders))
@@ -169,7 +175,7 @@ import Testing
         #expect(ModelCatalog.folder(for: ModelRef(providerID: "claude-code", id: "sonnet"), in: folders)?.id == "claude")
         #expect(ModelCatalog.choice(for: ModelRef(providerID: "antigravity", id: "gemini-3.8-flash"), in: folders)?.name == "Gemini 3.8 Flash")
         #expect(ModelCatalog.choice(for: ModelRef(providerID: "nowhere", id: "x"), in: folders) == nil)
-        #expect(ModelCatalog.search("sonnet 4.6", in: folders).map(\.name) == ["Sonnet 4.6"])
+        #expect(ModelCatalog.search("sonnet 4.6", in: folders).map(\.name) == ["Sonnet 4.6", "Claude Sonnet 4.6"])
         #expect(ModelCatalog.search("GOOGLE AI", in: folders).count == 9)
         #expect(ModelCatalog.search("fable", in: folders).map(\.name) == ["Fable 5.2", "Fable 5.1", "Fable 5"])
         #expect(ModelCatalog.search("  ", in: folders).isEmpty)

@@ -111,7 +111,8 @@ struct BrowserWindowSync: ViewModifier {
         }
         guard !ids.isEmpty else { return [] }
         let sessions = Dictionary(store.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return ids.filter { sessions[$0].map { $0.info.archived } ?? true }.sorted()
+        // A backing session (a session that switched engines) is alive while its primary is.
+        return ids.filter { sessions[store.primarySessionID(for: $0)].map { $0.info.archived } ?? true }.sorted()
     }
 
     /// Browser owners whose session is gone.

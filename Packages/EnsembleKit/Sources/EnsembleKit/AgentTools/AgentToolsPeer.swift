@@ -14,7 +14,8 @@ import Security
 // `--mcp-config` file. agy serves every session from one process, and OpenCode's server can be told by anyone who reads
 // its password (in its `service.json`) to start an MCP server with any command and a borrowed key; so for those
 // "Always for this site" is never used. An agent's shell can `exec` the helper, which then has that agent as its
-// parent: only a binding that names the engine process (`claude`, `agentProcess`) refuses it, `appChild` does not.
+// parent: a binding that names the engine process (`claude`, `agentProcess`) refuses it, and `appChild` refuses a
+// parent that is one of Ensemble's Claude processes, but not a shell of another agent served by `appChild`.
 
 /// The engine process a key belongs to, checked against the helper's parent on every connection.
 public enum AgentToolsBinding: Equatable, Sendable {
@@ -66,8 +67,11 @@ public protocol AgentToolsProcesses: Sendable {
 
 /// The checks on a peer, kept apart from the system lookups so they can be tested.
 public enum AgentToolsPeerCheck {
-    /// Why the peer may not use a key with this binding, or nil.
-    public static func refusal(_ peer: AgentToolsPeer, binding: AgentToolsBinding, processes: any AgentToolsProcesses) -> String? {
+    /// Why the peer may not use a key with this binding, or nil. `claudeConfigs` are the `--mcp-config` files of every
+    /// Claude binding the server knows: a helper whose parent was started with one of them belongs to that Claude
+    /// session, so it may not use an `appChild` key (a Claude agent's shell that `exec`s the helper with an agy key).
+    public static func refusal(_ peer: AgentToolsPeer, binding: AgentToolsBinding, processes: any AgentToolsProcesses,
+                               claudeConfigs: Set<String> = []) -> String? {
         guard processes.isHelper(peer) else { return "not Ensemble's agent tools helper" }
         guard let parent = processes.parent(of: peer.pid) else { return "the helper's parent is gone" }
         switch binding {
@@ -79,6 +83,9 @@ public enum AgentToolsPeerCheck {
             return nil
         case .appChild:
             guard processes.parent(of: parent) == processes.appPID else { return "the helper was not started by an agent Ensemble started" }
+            if !claudeConfigs.isEmpty, !mcpConfigs(processes.arguments(of: parent) ?? []).isDisjoint(with: claudeConfigs) {
+                return "the helper was started by another session's agent"
+            }
             return nil
         case .agentProcess(let pid):
             guard parent == pid, processes.parent(of: parent) == processes.appPID else {

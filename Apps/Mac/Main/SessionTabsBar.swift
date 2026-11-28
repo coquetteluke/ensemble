@@ -171,7 +171,7 @@ private struct WorkspaceTabPill: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Close tab (Command-W)")
+                .help("Close tab (Option-Command-W)")
                 .accessibilityLabel("Close tab \(title)")
             }
         }

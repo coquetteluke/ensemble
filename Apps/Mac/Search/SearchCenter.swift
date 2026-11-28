@@ -190,8 +190,9 @@ final class SearchCenter {
         searchTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
-            let found = await indexer.search(key.text, filter: key.filter, folder: key.folder)
+            let searched = await indexer.search(key.text, filter: key.filter, folder: key.folder)
             guard !Task.isCancelled, let self else { return }
+            let found = self.listed(searched)
             let previous = self.rows.indices.contains(self.selection) ? self.rows[self.selection] : nil
             self.results = found
             self.resultsKey = key
@@ -201,6 +202,11 @@ final class SearchCenter {
         }
     }
 
+    /// Results without room agents' own sessions, which the room shows (the session list leaves them out too).
+    private func listed(_ found: [TranscriptSearchResult]) -> [TranscriptSearchResult] {
+        found.filter { !RoomsController.hidesFromSessionList($0.id, store: store) }
+    }
+
     /// Opens the selected row. Return pressed before the search for the typed text returned (results still from the
     /// text before) searches now and opens the first row found.
     func openSelected(window: WindowState) {
@@ -208,8 +214,9 @@ final class SearchCenter {
             searchTask?.cancel()
             let key = currentKey
             searchTask = Task { [weak self] in
-                let found = await indexer.search(key.text, filter: key.filter, folder: key.folder)
+                let searched = await indexer.search(key.text, filter: key.filter, folder: key.folder)
                 guard !Task.isCancelled, let self else { return }
+                let found = self.listed(searched)
                 self.results = found
                 self.resultsKey = key
                 self.hasSearched = true
@@ -277,9 +284,10 @@ final class SearchCenter {
         return nil
     }
 
-    func openFile(_ link: FileLink) {
+    func openFile(_ link: FileLink, base overrideBase: String? = nil) {
         if store != nil || rooms != nil {
-            guard let base = activeFileBase, FileLinkCache.diskCheck(link.path, base: base) else { return }
+            guard let base = overrideBase ?? activeFileBase, !base.isEmpty,
+                  FileLinkCache.diskCheck(link.path, base: base) else { return }
         }
         lastOpened = link
         FileViewerOpens.shared.opened()
@@ -308,6 +316,23 @@ final class SearchCenter {
                                       FileLinkCache.diskCheck(link.path, base: base) else { return [] }
                             }
                             return FileActions.menu(for: link) { self.openFile($0) }
+                        })
+    }
+
+    /// File link actions scoped to one split pane's folder: checks containment strictly against that pane's own
+    /// folder and focuses the pane before opening the viewer or menu.
+    func fileLinkActions(for base: String, onInteract: @escaping @MainActor () -> Void) -> FileLinkActions {
+        FileLinkActions(open: { [weak self] link in
+                            onInteract()
+                            self?.openFile(link, base: base)
+                        },
+                        menu: { [weak self] link in
+                            guard let self else { return [] }
+                            if self.store != nil || self.rooms != nil {
+                                guard !base.isEmpty, FileLinkCache.diskCheck(link.path, base: base) else { return [] }
+                            }
+                            onInteract()
+                            return FileActions.menu(for: link) { self.openFile($0, base: base) }
                         })
     }
 }

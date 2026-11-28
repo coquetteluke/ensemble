@@ -371,6 +371,9 @@ public final class GitHubPullRequestController {
         guard let fresh = await service.localRepository(hooks.directory(), baseHint: repoInfo?.defaultBranch) else {
             return "Could not read this folder's git settings"
         }
+        if let now = fresh.branch, now != plan.branch {
+            return "This folder is now on \(now), not \(plan.branch)"
+        }
         guard let push = fresh.pushRemote else { return fresh.pushProblem ?? "Could not tell where this branch is pushed" }
         guard push.isSameRepository(as: plan.remote), fresh.remoteName == plan.remoteName else {
             return "\(plan.remoteName) now pushes to \(push.slug), not \(plan.remote.slug)"

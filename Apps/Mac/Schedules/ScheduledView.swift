@@ -22,7 +22,11 @@ struct ScheduledView: View {
 
     @Environment(\.theme) private var theme
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var editor: ScheduleEditorRequest?
+    /// The open editor, kept by `ScheduleCenter` so it outlives this page (a centre page or a maximized pane hides it).
+    private var editor: ScheduleEditorRequest? {
+        get { ScheduleCenter.shared.editor(for: window) }
+        nonmutating set { ScheduleCenter.shared.setEditor(newValue, for: window) }
+    }
     @State private var expanded: Set<UUID>?
     @State private var typedQuery: String?
     @State private var showSort = false
@@ -36,7 +40,10 @@ struct ScheduledView: View {
             if let request = editor ?? (isSnapshot ? initialEditor : nil) {
                 InWindowPage(title: request.isNew ? "New scheduled task" : "Edit scheduled task", isTitleRow: false, scrolls: false,
                              onClose: { editor = nil }) {
-                    ScheduleEditorSheet(store: store, request: request, now: now, embedded: true, onClose: { editor = nil }) { task in
+                    ScheduleEditorSheet(store: store, request: request, now: now, embedded: true,
+                                        restoring: ScheduleCenter.shared.draft(for: request),
+                                        onDraftChange: { ScheduleCenter.shared.saveDraft($0, for: request) },
+                                        onClose: { editor = nil }) { task in
                         if request.isNew {
                             scheduler.add(task)
                         } else {

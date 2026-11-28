@@ -40,7 +40,10 @@ struct SidePaneTabStrip: View {
                 SidePaneTabChip(kind: kind, isFront: kind == front,
                                 showsTitle: titles == .all || (titles == .frontOnly && kind == front),
                                 select: { window.selectPaneTab(kind) },
-                                close: { window.closePaneTab(kind) })
+                                close: {
+                                    window.closePaneTab(kind)
+                                    if kind == .terminal { window.composerFocusToken &+= 1 }
+                                })
             }
         }
     }

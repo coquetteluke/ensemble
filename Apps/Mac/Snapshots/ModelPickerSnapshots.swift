@@ -103,6 +103,11 @@ enum ModelPickerSnapshots {
                 }
             }
             // A free model is current: its folder stays closed with a check, and Claude is on top.
+            // A Gemini model is current: the Gemini group is on top with every model agy offers.
+            written += save("model-picker-gemini-\(tone)\(suffix)", to: directory, width: 360, zoom: zoom, scheme: scheme) {
+                card { ModelPickerView(models: models, billing: billing, current: ModelRef(providerID: "antigravity", id: "gemini-4-neon"),
+                                       context: context) { _ in } }
+            }
             written += save("model-picker-free-current-\(tone)\(suffix)", to: directory, width: 360, zoom: zoom, scheme: scheme) {
                 card { ModelPickerView(models: models, billing: billing, current: ModelRef(providerID: "opencode", id: "big-pickle"),
                                        context: context) { _ in } }
@@ -204,10 +209,14 @@ enum ModelPickerSnapshots {
         ]) + list("claude-code", "Claude (your subscription)", 200_000, [
             ("claude-haiku-4-5-20251001", "Haiku 4.5"), ("claude-opus-4-6", "Opus 4.6"), ("claude-sonnet-4-6", "Sonnet 4.6"),
         ])
+        // agy 1.5.10 on Google AI Pro (`Fixtures/acp/agy-session-new-google-ai-pro.json`), named as the ACP engine names them.
         let gemini = list("antigravity", "Gemini (your Google AI subscription)", 1_048_576, [
-            ("gemini-4-carbon", "Gemini 4 Carbon"), ("gemini-4-argon", "Gemini 4 Argon"), ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
-            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"), ("gemini-3.8-flash", "Gemini 3.8 Flash"),
-            ("claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"), ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
+            ("gemini-4-neon", "Gemini 4 Neon"), ("gemini-4-carbon", "Gemini 4 Carbon"), ("gemini-4-argon", "Gemini 4 Argon"),
+            ("gemini-4-hydrogen", "Gemini 4 Hydrogen"), ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"), ("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+            ("gemini-3.8-flash", "Gemini 3.8 Flash"), ("claude-opus-5-5", "Claude Opus 5.5 (through Antigravity)"),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5 (through Antigravity)"),
+            ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium) (through Antigravity)"),
         ])
         let chatGPT = list("openai", "OpenAI", 400_000, [("gpt-5.5", "GPT-5.5"), ("gpt-5.5-codex", "GPT-5.5 Codex"),
                                                          ("gpt-5.5-mini", "GPT-5.5 mini"), ("gpt-5.1", "GPT-5.1")])

@@ -18,8 +18,10 @@ struct SearchPanel: View {
     /// The sessions as the sidebar sees them (status and marks), for the start screen's groups. A snapshot without
     /// its own attention centre uses empty marks, never the user's saved ones.
     private var sidebarEntries: [SidebarEntry] {
-        if let injectedAttention { return store.sidebarEntries(marks: injectedAttention.marks) }
-        return store.sidebarEntries(marks: isSnapshot ? SessionAttentionMarks(fileURL: nil) : AttentionCenter.shared.marks)
+        // The session list's own rule: room agents' sessions are shown by their room.
+        if let injectedAttention { return AttentionCenter.listedEntries(store.sidebarEntries(marks: injectedAttention.marks), store: store) }
+        return AttentionCenter.listedEntries(
+            store.sidebarEntries(marks: isSnapshot ? SessionAttentionMarks(fileURL: nil) : AttentionCenter.shared.marks), store: store)
     }
 
     var body: some View {
