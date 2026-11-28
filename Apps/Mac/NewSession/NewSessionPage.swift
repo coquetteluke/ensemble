@@ -214,18 +214,23 @@ struct NewSessionPage: View {
     }
 
     private var modelMenu: some View {
-        ComposerChip(symbol: nil, title: selectedModelName, tint: nil, maxTitleWidth: theme.z(200)) {
+        // How the model is paid for, when it can run more than one way ("API key", "Subscription").
+        let way = ModelAccess.way(for: ModelRef(string: modelID), providers: store.providers,
+                                  access: ModelPickerAccess.shared.providers)
+        let named = selectedModelName + (way.map { ", paid with \($0.title)" } ?? "")
+        return ComposerChip(symbol: nil, title: selectedModelName, tint: nil, detail: way?.shortTitle, maxTitleWidth: theme.z(200)) {
             showModelMenu.toggle()
         }
         .fixedSize()
         // When the app chose the model, the tooltip says why.
-        .help(modelReason.map { "Model: \(selectedModelName). \($0.line)" } ?? "Model: \(selectedModelName)")
+        .help(modelReason.map { "Model: \(named). \($0.line)" } ?? "Model: \(named)")
         .accessibilityLabel("Model")
-        .accessibilityValue(selectedModelName)
+        .accessibilityValue(named)
         .popover(isPresented: $showModelMenu, arrowEdge: .bottom) {
-            // The page's job is a new agent session: models that cannot do it, or whose runtime is not running, are marked.
-            ModelPickerView(models: store.models, billing: modelBilling, current: ModelRef(string: modelID), context: nil,
-                            notesStore: store) { ref in
+            // The page's job is a new agent session: models that cannot do it, or whose runtime is not running, are
+            // marked. With the store as context the picker offers each model's ways to pay and takes a key in place.
+            ModelPickerView(models: store.models, billing: modelBilling, current: ModelRef(string: modelID),
+                            context: .init(store: store, session: nil)) { ref in
                 showModelMenu = false
                 pickModel(ref)
             }

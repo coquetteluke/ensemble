@@ -34,6 +34,25 @@ enum ModelPickerSnapshots {
                 ModelPickerView.KeyEntry(choiceID: choice.id, option: $0)
             }
         }
+        // "API key" picked on the Pay with row before any Anthropic key is saved: the key field opens under the row.
+        let opusKey = ModelCatalog.choice(for: opus, in: folders).flatMap { choice in
+            ModelAccess.options(for: choice, providers: providers).first { $0.missingKey != nil }.map {
+                ModelPickerView.KeyEntry(choiceID: choice.id, option: $0)
+            }
+        }
+        // With an Anthropic key saved and the session on it: the engine lists the key's models, and the chip says so.
+        let opusOnKey = ModelRef(providerID: "claude-code-api", id: "opus")
+        var keySeed = seed
+        keySeed.models = models + models.filter { $0.ref.providerID == "claude-code" }.map {
+            ModelInfo(ref: ModelRef(providerID: "claude-code-api", id: $0.ref.id), name: $0.name, providerName: "Claude (API key)",
+                      contextLimit: $0.contextLimit)
+        }
+        keySeed.providers = providers.map { $0.id == "claude-code-api" ? ProviderInfo(id: $0.id, name: $0.name, connected: true) : $0 }
+        if let index = keySeed.sessions.firstIndex(where: { $0.id == PreviewData.mainSessionID }) { keySeed.sessions[index].model = opusOnKey }
+        let keyStore = SessionStore(engine: PickerSnapshotEngine(base: PreviewEngine(seed: keySeed, delayScale: 0.01)))
+        keyStore.seed(keySeed)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let keySession = keyStore.session(PreviewData.mainSessionID)
 
         for scheme in [ColorScheme.dark, .light] {
             let tone = scheme == .dark ? "dark" : "light"
@@ -62,6 +81,25 @@ enum ModelPickerSnapshots {
                 card {
                     ModelPickerView(models: models, billing: billing, current: opus, context: context, initialOpen: ["gemini"],
                                     initialOptionsFor: carbon?.id, initialKeyEntry: carbonKey) { _ in }
+                }
+            }
+            written += save("model-picker-pay-key-\(tone)\(suffix)", to: directory, width: 360, zoom: zoom, scheme: scheme) {
+                card {
+                    ModelPickerView(models: models, billing: billing, current: opus, context: context,
+                                    initialKeyEntry: opusKey) { _ in }
+                }
+            }
+            // The new session page with the key saved and picked: no session yet, so no Effort or Fast mode.
+            written += save("model-picker-new-session-\(tone)\(suffix)", to: directory, width: 360, zoom: zoom, scheme: scheme) {
+                card {
+                    ModelPickerView(models: keyStore.models, billing: billing, current: opusOnKey,
+                                    context: .init(store: keyStore, session: nil)) { _ in }
+                }
+            }
+            if let keySession {
+                written += save("model-picker-chip-api-key-\(tone)\(suffix)", to: directory, width: 784, zoom: zoom, scheme: scheme) {
+                    ComposerView(store: keyStore, session: keySession, window: window, snapshotDraft: "Add a retry to the upload step")
+                        .padding(24)
                 }
             }
             // A free model is current: its folder stays closed with a check, and Claude is on top.

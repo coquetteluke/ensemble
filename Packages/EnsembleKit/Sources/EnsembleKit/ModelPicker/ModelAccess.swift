@@ -54,6 +54,16 @@ public struct ModelAccessOption: Hashable, Sendable, Identifiable {
     }
 
     public var isReady: Bool { available && missingKey == nil && ref != nil }
+
+    /// The one or two words a switch shows for the option: "Subscription", "Sign-in", "API key", "Free", "This Mac".
+    public var shortTitle: String {
+        switch billing {
+        case .subscription: id.hasSuffix("#oauth") ? "Sign-in" : "Subscription"
+        case .apiKey: "API key"
+        case .free: "Free"
+        case .local: "This Mac"
+        }
+    }
 }
 
 /// What the picker needs to know about an OpenCode provider's sign-ins. Ids and kinds only, never a secret.
@@ -162,6 +172,43 @@ public enum ModelAccess {
     public static func automatic(_ options: [ModelAccessOption], remembered: String?) -> ModelAccessOption? {
         if let remembered, let option = options.first(where: { $0.id == remembered }), option.isReady { return option }
         return options.count == 1 && options[0].isReady ? options[0] : nil
+    }
+
+    /// What a switch between `options` shows on each: the short titles, or the whole title for two options that would
+    /// read the same ("API key" twice when a model runs on the Claude CLI's key and on OpenCode's Anthropic key).
+    public static func switchTitles(_ options: [ModelAccessOption]) -> [String] {
+        let short = options.map(\.shortTitle)
+        return options.enumerated().map { index, option in
+            short.filter { $0 == short[index] }.count > 1 ? option.title : short[index]
+        }
+    }
+
+    /// How the session's model `ref` is paid for, for the composer's model chip, when the model can run more than one
+    /// way: a Claude model on the subscription or on an API key (whenever the Claude engine offers its key route), or a
+    /// provider signed in with both a browser sign-in and a key. Nil for a model with one way. Cheap: no catalog is
+    /// built, so the chip can ask on every redraw. `providers` are the engines' providers; `access` is OpenCode's
+    /// sign-in state by provider id.
+    public static func way(for ref: ModelRef?, providers: [ProviderInfo],
+                           access: [String: ModelProviderAccess] = [:]) -> ModelAccessOption? {
+        guard let ref else { return nil }
+        let provider = ref.providerID
+        let listed = Set(providers.map(\.id))
+        if let state = access[provider], state.offersBoth {
+            let name = providers.first { $0.id == provider }?.name ?? provider
+            return state.hasKey && state.activeMethod == .key
+                ? ModelAccessOption(id: "\(provider)#key", billing: .apiKey, title: keyTitle(provider, name: name), ref: ref, credential: .key)
+                : ModelAccessOption(id: "\(provider)#oauth", billing: .subscription, title: signInTitle(provider, name: name), ref: ref,
+                                    credential: state.hasKey ? .oauth : nil)
+        }
+        // Claude: the CLI on the subscription, and an Anthropic key on the CLI (`claude-code-api`) or on OpenCode.
+        let claudeKeyRoutes: Set<String> = [ClaudeModels.apiKeyProviderID, "anthropic"]
+        if provider == ClaudeModels.subscriptionProviderID, !listed.isDisjoint(with: claudeKeyRoutes) {
+            return ModelAccessOption(id: provider, billing: .subscription, title: "Claude subscription", ref: ref)
+        }
+        if claudeKeyRoutes.contains(provider), listed.contains(ClaudeModels.subscriptionProviderID) {
+            return ModelAccessOption(id: provider, billing: .apiKey, title: "Anthropic API key", ref: ref)
+        }
+        return nil
     }
 
     // MARK: Titles

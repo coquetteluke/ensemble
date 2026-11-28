@@ -812,18 +812,21 @@ struct ComposerView: View {
         let effective = store.effectiveModel(for: session)
         let staged = store.stagedModel(for: session.id)
         let name = store.modelName(effective)
+        // How the model is paid for, when it can run more than one way ("API key", "Subscription").
+        let way = ModelAccess.way(for: effective, providers: store.providers, access: ModelPickerAccess.shared.providers)
+        let paid = way.map { ", paid with \($0.title)" } ?? ""
         let helpText = staged != nil
-            ? "Next message: \(name) (current: \(store.modelName(session.info.model)))"
-            : "Model: \(name)"
+            ? "Next message: \(name)\(paid) (current: \(store.modelName(session.info.model)))"
+            : "Model: \(name)\(paid)"
         // Why this model: a folder's default, the app default, or staged for another engine (`ModelPickReason`).
         let why = store.modelPickReason(for: session).map { ". " + $0.line } ?? ""
         return ComposerChip(symbol: nil, title: name, tint: staged != nil ? theme.accent : nil,
-                            badge: staged != nil ? "Next" : nil, maxTitleWidth: maxTitleWidth) {
+                            badge: staged != nil ? "Next" : nil, detail: way?.shortTitle, maxTitleWidth: maxTitleWidth) {
             showModelMenu.toggle()
         }
         .help(helpText + why)
         .accessibilityLabel("Model")
-        .accessibilityValue(staged != nil ? "\(name), next message" : name)
+        .accessibilityValue((staged != nil ? "\(name), next message" : name) + paid)
         // With a model staged for the next message, a secondary click offers to keep the current one.
         .secondaryClickAppMenuWhenAny("Model actions", width: 260) { modelChipMenu }
         .popover(isPresented: $showModelMenu, arrowEdge: .bottom) {
@@ -1110,6 +1113,8 @@ struct ComposerChip: View {
     let title: String
     let tint: Color?
     var badge: String? = nil
+    /// After the title in a quieter colour and never cut ("API key" after a model's name).
+    var detail: String? = nil
     var iconOnly = false
     /// The row counts the title as at most this wide; it is cut to the room the row gives it.
     var maxTitleWidth: CGFloat?
@@ -1129,6 +1134,13 @@ struct ComposerChip: View {
                             .font(theme.font(size: 12.5))
                             .lineLimit(1)
                             .truncationMode(.tail)
+                    }
+                    if let detail {
+                        Text("\u{00B7} \(detail)")
+                            .font(theme.font(size: 12.5))
+                            .foregroundStyle(tint == nil ? theme.textTertiary : theme.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     if let badge {
                         Text(badge)

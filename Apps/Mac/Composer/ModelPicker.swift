@@ -41,7 +41,8 @@ final class ModelPickerAccess {
 /// The composer's model picker, laid out like the reference app's model menu: the newest models of the session's
 /// maker at the top (keys 1 to 9 pick them), that maker's Older models, a folder for every other maker, then Effort
 /// and Fast mode. Picking a model that runs on a subscription and on an API key asks which, remembers the answer, and
-/// asks for the key right there when none is saved yet. Search looks through every folder.
+/// asks for the key right there when none is saved yet. The "Pay with" row under the list always shows the current
+/// model's ways and switches between them. Search looks through every folder.
 ///
 /// Models on this Mac are grouped by the program that runs them, with what that program says: a stopped runtime greys
 /// its models out and offers to start it, a model without tool calling is greyed out, and a small context is a
@@ -135,7 +136,7 @@ struct ModelPickerView: View {
                 .padding(.bottom, theme.z(6))
             }
             .frame(maxHeight: theme.z(430))
-            sessionControls
+            footer(folders)
         }
         .frame(width: theme.z(320))
         .fixedSize(horizontal: false, vertical: true)
@@ -587,26 +588,92 @@ struct ModelPickerView: View {
         }
     }
 
-    // MARK: Effort and fast mode
+    // MARK: Pay with, effort and fast mode
 
-    @ViewBuilder private var sessionControls: some View {
-        if let store = context?.store, let session = context?.session, !searching {
-            let options = store.options(for: session.info.model)
-            let levels = options?.effortLevels ?? []
-            let fast = options?.supportsFastMode == true
-            if !levels.isEmpty || fast {
+    /// Under the list: how the current model is paid for when it runs more than one way, then the session's Effort and
+    /// Fast mode.
+    @ViewBuilder private func footer(_ folders: [ModelFolder]) -> some View {
+        if let store = context?.store, !searching {
+            let payChoice = ModelCatalog.choice(for: current, in: folders)
+            let payOptions = payChoice.map { options($0) } ?? []
+            let session = context?.session
+            let modelOptions = session.flatMap { store.options(for: $0.info.model) }
+            let levels = modelOptions?.effortLevels ?? []
+            let fast = modelOptions?.supportsFastMode == true
+            if payOptions.count > 1 || !levels.isEmpty || fast {
                 HLine(color: theme.border)
                 VStack(alignment: .leading, spacing: theme.z(1)) {
-                    if !levels.isEmpty {
-                        effortRow(store: store, session: session, levels: levels, defaultLevel: options?.defaultEffort)
+                    if let payChoice, payOptions.count > 1 {
+                        payRow(payChoice, options: payOptions)
                     }
-                    if fast {
+                    if let session, !levels.isEmpty {
+                        effortRow(store: store, session: session, levels: levels, defaultLevel: modelOptions?.defaultEffort)
+                    }
+                    if let session, fast {
                         fastRow(store: store, session: session)
                     }
                 }
                 .padding(theme.z(6))
             }
         }
+    }
+
+    /// "Pay with": the current model's ways to pay, always in view. A click switches the model to that way for the
+    /// next message and remembers it, as choosing it under the model's "..." does; a way whose key is not saved yet
+    /// asks for the key right here first.
+    private func payRow(_ choice: ModelChoice, options: [ModelAccessOption]) -> some View {
+        let currentOption = ModelAccess.current(options, ref: current, access: access.providers)
+        let titles = ModelAccess.switchTitles(options)
+        let segments = options.enumerated().map { index, option in
+            PayWaySwitch.Segment(id: option.id, title: titles[index], help: payHelp(option, choice: choice, isCurrent: option.id == currentOption?.id),
+                                 enabled: option.available)
+        }
+        let control = PayWaySwitch(segments: segments, selected: currentOption?.id) { id in
+            guard let option = options.first(where: { $0.id == id }), id != currentOption?.id || option.missingKey != nil else { return }
+            if option.missingKey != nil { optionsFor = nil }
+            choose(option, for: choice)
+        }
+        return VStack(alignment: .leading, spacing: theme.z(4)) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: theme.z(8)) {
+                    payLabel
+                    Spacer(minLength: theme.z(8))
+                    control.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: theme.z(6)) {
+                    payLabel
+                    control
+                }
+                .padding(.vertical, theme.z(4))
+            }
+            .padding(.horizontal, theme.z(10))
+            .frame(minHeight: theme.z(30))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Pay with")
+            .accessibilityValue(currentOption?.title ?? "")
+            if let entry = keyEntry, entry.choiceID == choice.id, optionsFor != choice.id, let target = entry.option.missingKey {
+                keyForm(choice, option: entry.option, target: target)
+                    .padding(.horizontal, theme.z(4))
+            }
+        }
+    }
+
+    private var payLabel: some View {
+        HStack(spacing: theme.z(8)) {
+            Image(systemName: "creditcard")
+                .font(theme.font(size: 12))
+                .foregroundStyle(theme.textSecondary)
+                .frame(width: theme.z(16))
+            Text("Pay with")
+                .font(theme.font(size: 13))
+                .foregroundStyle(theme.textPrimary)
+        }
+    }
+
+    private func payHelp(_ option: ModelAccessOption, choice: ModelChoice, isCurrent: Bool) -> String {
+        if !option.available { return "\(option.title): not signed in" }
+        if let target = option.missingKey { return "Add your \(target.title) and use it for \(choice.name)" }
+        return isCurrent ? "\(choice.name) uses \(option.title)" : "Use \(option.title) for \(choice.name)"
     }
 
     private func effortRow(store: SessionStore, session: SessionModel, levels: [EffortLevel], defaultLevel: EffortLevel?) -> some View {
@@ -682,6 +749,51 @@ private struct EffortChip: View {
         .buttonStyle(.plain)
         .fixedSize()
         .onHover { hovering = $0 }
+    }
+}
+
+/// The "Pay with" switch: one segment per way to pay ("Subscription", "API key"), the current one raised.
+private struct PayWaySwitch: View {
+    struct Segment: Identifiable {
+        let id: String
+        let title: String
+        let help: String
+        let enabled: Bool
+    }
+
+    let segments: [Segment]
+    let selected: String?
+    let onSelect: (String) -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.z(2)) {
+            ForEach(segments) { segment in
+                let isSelected = segment.id == selected
+                Button {
+                    onSelect(segment.id)
+                } label: {
+                    Text(segment.title)
+                        .font(theme.font(size: 12, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(!segment.enabled ? theme.textTertiary : isSelected ? theme.textPrimary : theme.textSecondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, theme.z(8))
+                        .frame(height: theme.z(22))
+                        .background(RoundedRectangle(cornerRadius: theme.z(5), style: .continuous)
+                            .fill(isSelected ? theme.elevatedHover : .clear)
+                            .shadow(color: isSelected ? .black.opacity(theme.isDark ? 0.3 : 0.08) : .clear, radius: theme.z(1), y: theme.z(0.5)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!segment.enabled)
+                .help(segment.help)
+                .accessibilityLabel(segment.title)
+                .accessibilityHint(segment.help)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(theme.z(2))
+        .background(RoundedRectangle(cornerRadius: theme.z(7), style: .continuous).fill(theme.track.opacity(theme.isDark ? 0.7 : 0.6)))
     }
 }
 

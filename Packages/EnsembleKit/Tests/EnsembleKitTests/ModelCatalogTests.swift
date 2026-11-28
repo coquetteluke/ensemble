@@ -334,6 +334,53 @@ import Testing
         #expect(ModelAccess.automatic(ModelAccess.options(for: carbon, providers: [providers[0]]), remembered: nil)?.id == "antigravity")
     }
 
+    @Test func theSwitchShowsShortTitlesUnlessTwoReadTheSame() throws {
+        let folders = ModelCatalog.folders(Self.claudeCLI, billing: Self.billing)
+        let opus = try #require(folders.first?.current.first { $0.tier == "opus" })
+        let providers = [ProviderInfo(id: "claude-code", name: "Claude (your subscription)", connected: true),
+                         ProviderInfo(id: "claude-code-api", name: "Claude (API key)", connected: false)]
+        // Before any key is saved, the switch already offers the API key (to be entered).
+        let options = ModelAccess.options(for: opus, providers: providers)
+        #expect(ModelAccess.switchTitles(options) == ["Subscription", "API key"])
+        #expect(options[1].missingKey != nil)
+
+        let gpt = try #require(ModelCatalog.folders([Self.info("openai", "gpt-5.5", "GPT-5.5", providerName: "OpenAI")],
+                                                    billing: ["openai": .subscription]).first?.current.first)
+        let both = ["openai": ModelProviderAccess(hasSignIn: true, hasKey: true, acceptsKey: true)]
+        let signIn = ModelAccess.options(for: gpt, providers: [ProviderInfo(id: "openai", name: "OpenAI", connected: true)], access: both)
+        #expect(ModelAccess.switchTitles(signIn) == ["Sign-in", "API key"])
+
+        // Two key options (the CLI's and OpenCode's Anthropic key) keep their whole titles; the rest stay short.
+        let twoKeys = [
+            ModelAccessOption(id: "claude-code", billing: .subscription, title: "Claude subscription", ref: nil),
+            ModelAccessOption(id: "anthropic", billing: .apiKey, title: "Anthropic API key", ref: nil),
+            ModelAccessOption(id: "claude-code-api", billing: .apiKey, title: "Anthropic API key (Claude agent)", ref: nil),
+        ]
+        #expect(ModelAccess.switchTitles(twoKeys) == ["Subscription", "Anthropic API key", "Anthropic API key (Claude agent)"])
+    }
+
+    @Test func theChipSaysHowTheSessionsModelIsPaidFor() {
+        let claude = [ProviderInfo(id: "claude-code", name: "Claude (your subscription)", connected: true),
+                      ProviderInfo(id: "claude-code-api", name: "Claude (API key)", connected: false)]
+        let onPlan = ModelAccess.way(for: ModelRef(providerID: "claude-code", id: "opus"), providers: claude)
+        #expect(onPlan?.shortTitle == "Subscription" && onPlan?.title == "Claude subscription")
+        let onKey = ModelAccess.way(for: ModelRef(providerID: "claude-code-api", id: "opus", variant: "max"), providers: claude)
+        #expect(onKey?.shortTitle == "API key" && onKey?.title == "Anthropic API key")
+        // Without the Claude engine's key route the subscription is the only way: the chip says nothing extra.
+        #expect(ModelAccess.way(for: ModelRef(providerID: "claude-code", id: "opus"), providers: [claude[0]]) == nil)
+        #expect(ModelAccess.way(for: nil, providers: claude) == nil)
+
+        // OpenAI signed in both ways follows the active credential; signed in one way it has one way.
+        let openAI = [ProviderInfo(id: "openai", name: "OpenAI", connected: true)]
+        let gpt = ModelRef(providerID: "openai", id: "gpt-5.5")
+        let keyActive = ["openai": ModelProviderAccess(hasSignIn: true, hasKey: true, acceptsKey: true, activeMethod: .key)]
+        #expect(ModelAccess.way(for: gpt, providers: openAI, access: keyActive)?.title == "OpenAI API key")
+        let signInOnly = ["openai": ModelProviderAccess(hasSignIn: true, hasKey: false, acceptsKey: true)]
+        #expect(ModelAccess.way(for: gpt, providers: openAI, access: signInOnly)?.shortTitle == "Sign-in")
+        let keyOnly = ["openai": ModelProviderAccess(hasSignIn: false, hasKey: true, acceptsKey: true)]
+        #expect(ModelAccess.way(for: gpt, providers: openAI, access: keyOnly) == nil)
+    }
+
     @Test func providerAccessComesFromConnectionsWithoutSecrets() {
         let integration = OpenCodeIntegration(
             id: "openai", name: "OpenAI",
