@@ -1,5 +1,7 @@
 # Ensemble
 
+**I AM IN DESPERATE NEED OF ACTUAL PROGRAMMERS. I HAVE NO IDEA HOW TO CODE. PLEASE, IF YOU KNOW HOW TO CODE, HELP ME!! I'M VERY SCARED OF SECURITY FLAWS!!**
+
 **Code with several AI models at once, and let them work it out together.**
 
 Ensemble is a native Mac app, with an iPhone remote, for coding with Claude, GPT, Grok, Gemini, or any model you have an API key for. Each model is a full coding agent with real tools. Put several on one project as equal teammates and let them debate a decision, or split a job and build it together while you watch every message they send each other.
