@@ -100,7 +100,7 @@ import Testing
 
     @Test func buildsContextBreakdown() throws {
         let messages = try Fixtures.decode(Wire.DataEnvelope<[Wire.Message]>.self, "context.json").data
-        let context = ContextEstimator.breakdown(messages: messages, contextLimit: 128_000, outputLimit: 4096)
+        let context = ContextEstimator.breakdown(messages: messages, modelLimit: .init(context: 128_000, input: nil, output: 4096))
         #expect(context.limitTokens == 128_000)
         // The newest step's real prompt size: 10050 input + 4 output.
         #expect(context.usedTokens == 10_054)
@@ -116,7 +116,7 @@ import Testing
     }
 
     @Test func contextWithoutLimitHasNoFreeSpace() {
-        let context = ContextEstimator.breakdown(messages: [], contextLimit: nil, outputLimit: nil)
+        let context = ContextEstimator.breakdown(messages: [], modelLimit: nil)
         #expect(context.usedTokens == 0)
         #expect(context.limitTokens == 0)
         #expect(!context.categories.contains { $0.key == "free" })
@@ -135,6 +135,19 @@ import Testing
 
         let defaultModel = try Fixtures.decode(Wire.LocationEnvelope<Wire.Model?>.self, "model-default.json").data
         #expect(defaultModel?.providerID == "opencode")
+    }
+
+    @Test(arguments: [
+        (400_000, 272_000, 272_000), (628_000, 500_000, 500_000),
+        (128_000, 0, 128_000), (128_000, 200_000, 128_000), (0, 32_000, 32_000)
+    ])
+    func catalogAndMeterUseTheSameConversationLimit(total: Int, input: Int, expected: Int) throws {
+        let json = """
+        {"id":"m","providerID":"p","name":"M","limit":{"context":\(total),"input":\(input),"output":128000}}
+        """
+        let wire = try JSONDecoder().decode(Wire.Model.self, from: Data(json.utf8))
+        #expect(ModelInfo(wire: wire, providerName: nil).contextLimit == expected)
+        #expect(ContextEstimator.breakdown(messages: [], modelLimit: wire.limit).limitTokens == expected)
     }
 
     @Test func modelFactsComeFromCapabilitiesPriceAndStatus() throws {

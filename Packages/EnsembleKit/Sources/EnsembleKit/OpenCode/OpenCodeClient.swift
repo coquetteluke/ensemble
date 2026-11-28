@@ -322,8 +322,7 @@ public final class OpenCodeClient: OpenCodeAPI, Sendable {
             let models = (try? await wireModels(directory: info.location?.directory)) ?? []
             limit = models.first { $0.providerID == model.providerID && $0.id == model.id }?.limit
         }
-        return ContextEstimator.breakdown(messages: messages, contextLimit: limit?.context, outputLimit: limit?.output,
-                                          inputLimit: limit?.input)
+        return ContextEstimator.breakdown(messages: messages, modelLimit: limit)
     }
 
     /// Files changed over the whole session (from its first prompt to its newest one). The engine's diff only takes

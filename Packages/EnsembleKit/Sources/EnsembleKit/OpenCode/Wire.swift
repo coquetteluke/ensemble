@@ -248,6 +248,12 @@ enum Wire {
         let context: Int
         let input: Int?
         let output: Int?
+
+        /// The conversation sent on the next turn must fit both the input cap and the total window.
+        var conversationLimit: Int? {
+            guard let input, input > 0 else { return context > 0 ? context : nil }
+            return context > 0 ? min(input, context) : input
+        }
     }
 
     struct ModelVariant: Decodable, Hashable {

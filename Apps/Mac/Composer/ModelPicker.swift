@@ -361,18 +361,14 @@ struct ModelPickerView: View {
         return ModelAccess.options(for: choice, providers: store.providers, access: access.providers)
     }
 
-    /// What the store says about a row: its local runtime, and what it cannot do for the job.
-    private func marks(_ choice: ModelChoice) -> ModelPickerMarks {
-        guard let store = markingStore else { return .none }
-        return store.pickerMarks(for: choice, route: ModelCatalog.pickerRoute(for: choice, selected: current), session: context?.session)
-    }
-
     @ViewBuilder private func modelRow(_ choice: ModelChoice, shortcut: Int?) -> some View {
         let options = options(choice)
         let selected = choice.contains(current)
         let currentOption = selected ? ModelAccess.current(options, ref: current, access: access.providers) : nil
         let ready = options.contains { $0.isReady || ($0.available && $0.missingKey != nil) }
-        let marks = marks(choice)
+        let remembered = context == nil ? nil : ModelAccess.automatic(options, remembered: ModelAccessMemory.remembered(choice.id))?.ref
+        let route = ModelCatalog.pickerRoute(for: choice, selected: selected ? current : remembered)
+        let marks = markingStore?.pickerMarks(for: choice, route: route, session: context?.session) ?? .none
         let usable = ready && marks.pickable
         let several = context != nil && options.count > 1
         let note = note(choice, marks: marks, selected: selected, current: currentOption, several: several, ready: ready)
@@ -382,11 +378,11 @@ struct ModelPickerView: View {
                 note: note?.text,
                 noteIsWarning: note?.tone == .warning,
                 // A local model's real context when its runtime says, else the engine's; 32768 reads "32k".
-                context: (marks.context ?? choice.contextLimit).map(LocalModelText.tokens),
+                context: (marks.context ?? route?.contextLimit).map(LocalModelText.tokens),
                 selected: selected, usable: usable, shortcut: shortcut,
                 digitShortcut: searchFocused || searching || keyEntry != nil ? nil : shortcut,
                 payButton: several, payOpen: optionsFor == choice.id,
-                help: helpText(choice, marks: marks),
+                help: helpText(choice, route: route, marks: marks),
                 onPick: { pick(choice, options: options) },
                 onPay: { withAnimation(.easeOut(duration: 0.15)) { optionsFor = optionsFor == choice.id ? nil : choice.id } })
             if optionsFor == choice.id, context != nil {
@@ -410,9 +406,9 @@ struct ModelPickerView: View {
 
     /// The name, the context, who runs it, then what the store says: a local model's size and real context, why it
     /// cannot do the job, and where to raise a small context.
-    private func helpText(_ choice: ModelChoice, marks: ModelPickerMarks) -> String {
+    private func helpText(_ choice: ModelChoice, route: ModelRoute?, marks: ModelPickerMarks) -> String {
         var parts = [choice.name]
-        if marks.context == nil, let limit = choice.contextLimit { parts.append("\(Format.tokens(limit)) context") }
+        if marks.context == nil, let limit = route?.contextLimit { parts.append("\(Format.tokens(limit)) context") }
         parts.append(contentsOf: choice.routes.map(\.providerName))
         let first = parts.joined(separator: ", ")
         guard !marks.help.isEmpty else { return first }

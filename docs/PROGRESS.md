@@ -2,6 +2,10 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (conversation limits)
+
+- The Mac picker, model fit checks and OpenCode session meter use the provider's input cap when supplied. The picker reads the displayed route's limit, and the meter counts reply space only once. Verified 76 focused tests and built the Mac app against the tested EnsembleKit package.
+
 ## 2026-11-27 (sign in and out of the official apps, Luke's request)
 
 - Settings > Accounts, "Official apps": Claude has Sign out while signed in (asked first in the app's own question: "Sign out of Claude?", the `claude auth logout` it runs, Cancel and a red Sign out) and Sign in while signed out (`claude auth login --claudeai`). Google AI has Sign in (`agy acp --login`), and Sign in again while signed in: agy 1.5.10 lists no sign-out command in its help, so the row says so instead of faking one, and after a sign-in the agy agent restarts (unless a Gemini reply is running) so the next request starts it with the new sign-in. Each command is the app's own, run on a terminal of its own with the same environment its agents get; Ensemble never reads or writes a token, credential file or keychain item. While a command runs its button shows a spinner and is disabled; a sign-in waiting for the browser can be cancelled and offers "Open sign-in page" when the command printed one; afterwards the row checks the sign-in again and shows the command's error if it failed. Verified: 2,172 `EnsembleKit` tests (12 new, with a fake runner and system commands only), Mac and iOS Simulator builds, `accounts-official-apps` snapshots dark and light. Not run: the real sign-in and sign-out commands (they would sign Luke out).

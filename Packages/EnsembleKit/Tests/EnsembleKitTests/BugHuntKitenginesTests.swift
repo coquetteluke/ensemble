@@ -133,13 +133,13 @@ import Testing
         [{"id":"a1","type":"assistant","time":{"created":1},"content":[],
           "tokens":{"input":250000,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}]
         """.utf8))
-        let capped = ContextEstimator.breakdown(messages: messages, contextLimit: 400_000, outputLimit: 128_000, inputLimit: 272_000)
+        let capped = ContextEstimator.breakdown(messages: messages, modelLimit: .init(context: 400_000, input: 272_000, output: 128_000))
         let byKey = Dictionary(uniqueKeysWithValues: capped.categories.map { ($0.key, $0.tokens) })
-        #expect(capped.limitTokens == 400_000)
-        #expect(byKey["buffer"] == 128_000)
+        #expect(capped.limitTokens == 272_000)
+        #expect(byKey["buffer"] == 0)
         #expect(byKey["free"] == 22_000)
         // Without an input cap the buffer stays the reply's room, at most 32k.
-        let plain = ContextEstimator.breakdown(messages: messages, contextLimit: 400_000, outputLimit: 128_000)
+        let plain = ContextEstimator.breakdown(messages: messages, modelLimit: .init(context: 400_000, input: nil, output: 128_000))
         #expect(plain.categories.first { $0.key == "buffer" }?.tokens == 32_000)
     }
 

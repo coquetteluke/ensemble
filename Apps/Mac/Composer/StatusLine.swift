@@ -136,7 +136,9 @@ struct StatusLine: View {
         .padding(.horizontal, theme.z(-5))
         .onHover { contextHovered = $0 }
         .animation(.easeOut(duration: 0.12), value: contextHovered)
-        .help("\(percent) context: \(Format.tokens(context.usedTokens)) of \(Format.tokens(context.limitTokens)) tokens used")
+        .help(context.limitTokens > 0
+              ? "\(percent) context: \(Format.tokens(context.usedTokens)) of \(Format.tokens(context.limitTokens)) tokens used"
+              : "\(Format.tokens(context.usedTokens)) tokens used")
         .accessibilityLabel("Context")
         .accessibilityValue("\(percent) used")
     }

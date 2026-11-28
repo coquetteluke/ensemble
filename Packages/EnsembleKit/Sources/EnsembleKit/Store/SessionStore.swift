@@ -370,7 +370,7 @@ public final class SessionStore {
     /// Context use for a session, falling back to an empty breakdown sized to its model.
     public func contextBreakdown(for session: SessionModel) -> ContextBreakdown {
         if let context = session.context { return context }
-        let limit = model(for: session.info.model)?.contextLimit ?? 200_000
+        let limit = model(for: session.info.model)?.contextLimit ?? 0
         return ContextBreakdown(usedTokens: 0, limitTokens: limit, categories: [])
     }
 

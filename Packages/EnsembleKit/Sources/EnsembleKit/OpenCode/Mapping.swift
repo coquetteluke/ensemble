@@ -332,7 +332,7 @@ enum ContextEstimator {
     /// count (input + cache + output). Messages, tools and skills are estimated from their text. The rest of the
     /// real prompt (system prompt, tool definitions, skill list, instructions) is reported as `systemPrompt`.
     /// `buffer` is the space kept free for the reply and compaction, `free` is what is left.
-    static func breakdown(messages: [Wire.Message], contextLimit: Int?, outputLimit: Int?, inputLimit: Int? = nil) -> ContextBreakdown {
+    static func breakdown(messages: [Wire.Message], modelLimit: Wire.ModelLimit?) -> ContextBreakdown {
         var messageTokens = 0
         var toolTokens = 0
         var skillTokens = 0
@@ -372,14 +372,12 @@ enum ContextEstimator {
         let estimated = messageTokens + toolTokens + skillTokens
         let used = max(lastStepTokens ?? estimated, estimated)
         let systemPrompt = max(0, used - estimated)
-        let limit = max(contextLimit ?? 0, 0)
+        let limit = modelLimit?.conversationLimit ?? 0
         var buffer = 0
-        if limit > 0 {
-            let output = (outputLimit ?? 0) > 0 ? outputLimit! : limit / 5
-            // A model with its own input cap takes no more input than that, so the rest of the window is kept free
-            // (OpenCode compacts at the input cap when there is one).
-            let reserved = if let inputLimit, inputLimit > 0, inputLimit < limit { limit - inputLimit } else { min(output, 32_000) }
-            buffer = min(reserved, max(0, limit - used))
+        // With a separate, smaller input cap the reply allowance is already outside the displayed window.
+        if let modelLimit, limit > 0, limit == modelLimit.context {
+            let output = modelLimit.output.flatMap { $0 > 0 ? $0 : nil } ?? limit / 5
+            buffer = min(output, 32_000, max(0, limit - used))
         }
         let free = max(0, limit - used - buffer)
 
@@ -432,7 +430,7 @@ extension ModelInfo {
         // The base price is the row without a context tier. An empty list (local models) leaves the price unknown.
         let price = wire.cost?.first { $0.tier == nil } ?? wire.cost?.first
         self.init(ref: ModelRef(providerID: wire.providerID, id: wire.id), name: wire.name,
-                  providerName: providerName ?? wire.providerID, contextLimit: wire.limit?.context,
+                  providerName: providerName ?? wire.providerID, contextLimit: wire.limit?.conversationLimit,
                   variants: variants, available: wire.enabled ?? true,
                   supportsTools: wire.capabilities?.tools, inputKinds: wire.capabilities?.input,
                   outputKinds: wire.capabilities?.output, inputCostPerMillion: price?.input,
