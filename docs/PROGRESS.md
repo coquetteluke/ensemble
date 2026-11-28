@@ -2,6 +2,11 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (newest transcription models, smoother pop-ups)
+
+- Cloud voice models on their newest speech models: OpenAI GPT-Transcribe (gpt-4o-transcribe shuts down on 2027-02-26), ElevenLabs Scribe v3 (no sound tags), Google Gemini 3.5 Transcribe through the Interactions API with the code words as custom vocabulary. Request shapes from each service's docs; not run with real keys.
+- Smoother pop-ups: `scripts/install-mac.sh` builds Release, not Debug (the unoptimized Debug build made animations and menus visibly choppy; the released installer was already Release). Settings pickers stop measuring each row's text twice, and long lists (OpenRouter's models) build only the rows on screen.
+
 ## 2026-11-28 (Version 0.1.8)
 
 - Version 0.1.8 (build 9): live text for Whisper and the cloud voice models (each pause's words land while you talk), and Send waits for the last words before sending.

@@ -248,18 +248,29 @@ private struct SettingsPickerMenu<Value: Hashable>: View {
     var body: some View {
         Group {
             if options.count > 9 {
-                ScrollView { rows }
+                // Long lists (OpenRouter's models) build only the rows on screen.
+                ScrollView { rows(lazy: true) }
                     .frame(height: theme.z(380))
             } else {
-                rows
+                rows(lazy: false)
             }
         }
         .frame(width: theme.z(width))
         .background(theme.popover)
     }
 
-    private var rows: some View {
-        VStack(alignment: .leading, spacing: theme.z(2)) {
+    @ViewBuilder private func rows(lazy: Bool) -> some View {
+        if lazy {
+            LazyVStack(alignment: .leading, spacing: theme.z(2)) { rowList }
+                .padding(theme.z(6))
+        } else {
+            VStack(alignment: .leading, spacing: theme.z(2)) { rowList }
+                .padding(theme.z(6))
+        }
+    }
+
+    // The menu has a fixed width, so titles and details wrap to it without measuring each one twice.
+    private var rowList: some View {
             ForEach(options) { option in
                 Button { onSelect(option.value) } label: {
                     HStack(alignment: .top, spacing: theme.z(10)) {
@@ -273,12 +284,10 @@ private struct SettingsPickerMenu<Value: Hashable>: View {
                             Text(option.title)
                                 .font(theme.font(size: 13, weight: .medium))
                                 .foregroundStyle(option.tint ?? theme.textPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
                             if let detail = option.detail {
                                 Text(detail)
                                     .font(theme.font(size: 11.5))
                                     .foregroundStyle(theme.textTertiary)
-                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer(minLength: theme.z(8))
@@ -298,7 +307,5 @@ private struct SettingsPickerMenu<Value: Hashable>: View {
                 .disabled(option.disabled)
                 .opacity(option.disabled ? 0.5 : 1)
             }
-        }
-        .padding(theme.z(6))
     }
 }

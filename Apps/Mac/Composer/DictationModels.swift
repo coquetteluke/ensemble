@@ -53,12 +53,12 @@ enum DictationModelChoice: String, CaseIterable, Identifiable {
         switch self {
         case .apple: "Text appears as you speak. Free and private."
         case .whisper: "More accurate with code words and names. Text appears when you stop. Free and private."
-        case .openai: "gpt-4o-transcribe, the most accurate. About 1 cent per 2 minutes."
-        case .gemini: "Gemini 2.5 Flash listens and writes it down. Very accurate, and Google's free tier covers light use."
+        case .openai: "GPT-Transcribe, OpenAI's newest. Very accurate. About 1 cent per 2 minutes."
+        case .gemini: "Gemini 3.5 Transcribe, Google's speech model. Among the most accurate."
         case .openrouter: "Any model on OpenRouter that hears audio: OpenAI's GPT Audio, Google's Gemini and more, on your OpenRouter credits."
         case .groq: "Whisper large-v3-turbo in Groq's cloud. The fastest, and very cheap."
         case .deepgram: "Nova-3. Fast and accurate, with free credit to start."
-        case .elevenlabs: "Scribe. Very accurate, with a free monthly allowance."
+        case .elevenlabs: "Scribe v3. The most accurate in independent tests, with a free monthly allowance."
         }
     }
 
@@ -96,6 +96,8 @@ enum DictationModelChoice: String, CaseIterable, Identifiable {
 
 /// Words the transcriber is told to expect, so code terms come out spelled the way a programmer writes them.
 enum DictationVocabulary {
+    static let terms = ["Swift", "SwiftUI", "Xcode", "GitHub", "README", "JSON", "API", "CLI", "npm", "macOS", "iOS",
+                        "Ensemble", "OpenCode", "Claude", "Gemini", "pull request", "commit", "push"]
     static let prompt = "A developer talking to an AI coding agent about their code: Swift, SwiftUI, Xcode, GitHub, "
         + "commit, push, pull request, README, JSON, API, CLI, npm, macOS, iOS, Ensemble, OpenCode, Claude, Gemini."
 }
@@ -490,19 +492,21 @@ enum CloudTranscriber {
         let request: URLRequest
         switch choice {
         case .openai:
-            request = openAICompatible(base: "https://api.openai.com/v1", model: "gpt-4o-transcribe", key: key,
-                                       audio: audio, language: language)
+            // GPT-Transcribe takes a list of languages instead of one; it finds the language itself without one.
+            request = openAICompatible(base: "https://api.openai.com/v1", model: "gpt-transcribe", key: key,
+                                       audio: audio, language: nil)
         case .groq:
             request = openAICompatible(base: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo", key: key,
                                        audio: audio, language: language)
         case .gemini:
-            var r = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")!)
+            // Gemini 3.5 Transcribe, through the Interactions API, with the code words as custom vocabulary.
+            var r = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!)
             r.setValue(key, forHTTPHeaderField: "x-goog-api-key")
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.httpBody = try JSONSerialization.data(withJSONObject: [
-                "contents": [["parts": [["text": instruction],
-                                        ["inline_data": ["mime_type": "audio/wav", "data": audio.base64EncodedString()]]]]],
-                "generationConfig": ["temperature": 0],
+                "model": "models/gemini-3.5-transcribe",
+                "input": [["type": "audio", "data": audio.base64EncodedString(), "mime_type": "audio/wav"]],
+                "generation_config": ["transcription_config": ["custom_vocabulary": DictationVocabulary.terms]],
             ])
             request = r
         case .openrouter:
@@ -530,7 +534,8 @@ enum CloudTranscriber {
             request = r
         case .elevenlabs:
             var r = multipart(url: "https://api.elevenlabs.io/v1/speech-to-text",
-                              fields: [("model_id", "scribe_v1")] + (language.map { [("language_code", $0)] } ?? []),
+                              fields: [("model_id", "scribe_v3"), ("tag_audio_events", "false")]
+                                  + (language.map { [("language_code", $0)] } ?? []),
                               audio: audio)
             r.setValue(key, forHTTPHeaderField: "xi-api-key")
             request = r
@@ -582,9 +587,11 @@ enum CloudTranscriber {
         case .openai, .groq, .elevenlabs:
             return json["text"] as? String
         case .gemini:
-            let candidates = json["candidates"] as? [[String: Any]]
-            let parts = (candidates?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]]
-            return parts?.compactMap { $0["text"] as? String }.joined()
+            if let text = json["output_text"] as? String { return text }
+            let steps = json["steps"] as? [[String: Any]] ?? []
+            let texts = steps.flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
+                .filter { ($0["type"] as? String ?? "text") == "text" }.compactMap { $0["text"] as? String }
+            return texts.isEmpty ? nil : texts.joined()
         case .openrouter:
             let choices = json["choices"] as? [[String: Any]]
             return (choices?.first?["message"] as? [String: Any])?["content"] as? String

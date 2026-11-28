@@ -23,9 +23,10 @@ if [ -n "$team" ] && security find-identity -v -p codesigning 2>/dev/null | grep
   signing=(-allowProvisioningUpdates CODE_SIGN_IDENTITY="Apple Development" DEVELOPMENT_TEAM="$team")
   echo "Signing with your Apple Development certificate"
 fi
-xcodebuild -project Ensemble.xcodeproj -scheme Ensemble -destination 'platform=macOS' -derivedDataPath "$dd" ${signing[@]+"${signing[@]}"} build \
+# Release: the optimized build. The Debug build's unoptimized SwiftUI made animations and pop-ups visibly choppy.
+xcodebuild -project Ensemble.xcodeproj -scheme Ensemble -configuration Release -destination 'platform=macOS' -derivedDataPath "$dd" ${signing[@]+"${signing[@]}"} build \
   | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
-app="$dd/Build/Products/Debug/Ensemble.app"
+app="$dd/Build/Products/Release/Ensemble.app"
 [ -d "$app" ] || { echo "build failed"; exit 1; }
 
 pkill -x Ensemble 2>/dev/null || true
