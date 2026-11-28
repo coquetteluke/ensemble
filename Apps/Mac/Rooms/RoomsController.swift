@@ -334,10 +334,18 @@ final class RoomsController {
         engines[roomID] = nil
     }
 
-    /// Removes the room's saved file and moves its agents' sessions to Archived (they never show in the session list
+    /// Removes the room's saved file and moves its agents' sessions, and copies of them, to Archived (they never show in the session list
     /// while the room exists, and would turn up there as loose rows once it is gone). Its terminal tabs are closed.
     func delete(_ roomID: UUID) {
         let room = state(roomID)
+        // Read before the room goes: its forks and resumed copies are only known as room sessions while it exists.
+        let belonging: Set<String> = {
+            guard let room, let sessions = taggedStore else { return [] }
+            let others = Set(rooms.filter { $0.id != roomID }.flatMap { $0.sessions.values })
+            let own = RoomSessionVisibility.hidden(sessions.sessions.map(\.id), roomSessions: Set(room.sessions.values),
+                                                   parents: sessions.sessionParents, primary: { sessions.primarySessionID(for: $0) })
+            return own.union(room.sessions.values).subtracting(others)
+        }()
         // An agent still in a turn would keep working, and spending, with no room left to manage it.
         if let engine = engines[roomID] {
             let working = engine.agents.filter { activity(of: $0.id, in: engine) == .working }.compactMap { engine.sessionID(for: $0.id) }
@@ -354,7 +362,7 @@ final class RoomsController {
                     sessions.sessionAgentIDs[sid] = nil
                 }
                 for agent in room.spec.agents { sessions.agents[agent.id] = nil }
-                let ids = Array(room.sessions.values)
+                let ids = Array(belonging)
                 Task { for sid in ids where sessions.session(sid)?.info.archived == false { await sessions.archive(sid) } }
             }
             if let terminals = TerminalCenter.shared.lists["room:" + roomID.uuidString] {

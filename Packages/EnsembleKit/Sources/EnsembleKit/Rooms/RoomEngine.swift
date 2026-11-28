@@ -590,6 +590,8 @@ public final class RoomEngine {
         await flushHeld(id)
         let text = await collectText(id, streamed: streamedBuffer)
         finishing.remove(id)
+        // Deleted while the turn's text was read: nothing more is posted or sent.
+        guard !closed else { return }
         if state.cappedAgents.contains(id) {
             if !busy.contains(id) { activity[id] = .capped }
             // A turn that finished as the cap was hit is paid for: show it, but move nothing.
@@ -623,9 +625,9 @@ public final class RoomEngine {
         let parsed = parser.parse(text)
         let purpose = duty ?? state.duties[id]?.first?.purpose ?? .chat
         await postAndRelay(id, parsed: parsed, text: text, purpose: purpose)
-        guard state.run == run, state.phase != .stopped, !state.isPaused else { return }
+        guard !closed, state.run == run, state.phase != .stopped, !state.isPaused else { return }
         await applyDuties(id, parsed: parsed, text: text)
-        guard state.run == run, state.phase != .stopped, !state.isPaused else { return }
+        guard !closed, state.run == run, state.phase != .stopped, !state.isPaused else { return }
         await afterTurn(id, turnDuty: duty, addressed: !parsed.addressed.isEmpty)
     }
 
@@ -724,7 +726,7 @@ public final class RoomEngine {
         let run = state.run
         let allowStopped = state.phase == .stopped && message.channel == .prompt && message.duty == nil && message.nudge == nil
         await flushHeld(id)
-        guard state.run == run, allowStopped || state.phase != .stopped else { return }
+        guard !closed, state.run == run, allowStopped || state.phase != .stopped else { return }
         guard let sid = reserve(id, message) else { return }
         await transmit(id, sid, message, run: run, allowStopped: allowStopped)
     }
@@ -733,14 +735,14 @@ public final class RoomEngine {
     func deliverAll(_ items: [(UUID, OutgoingMessage)]) async {
         let run = state.run
         for id in Set(items.map(\.0)) { await flushHeld(id) }
-        guard state.run == run, state.phase != .stopped else { return }
+        guard !closed, state.run == run, state.phase != .stopped else { return }
         var ready: [(UUID, String, OutgoingMessage)] = []
         for (id, message) in items {
             if let sid = reserve(id, message) { ready.append((id, sid, message)) }
         }
         for (index, item) in ready.enumerated() {
             let (id, sid, message) = item
-            guard state.run == run, !state.isPaused, state.phase != .stopped else {
+            guard !closed, state.run == run, !state.isPaused, state.phase != .stopped else {
                 let requeue = state.run == run && state.isPaused && state.phase != .stopped
                 for remaining in ready[index...] {
                     rollbackReserved(remaining.0, remaining.2, requeue: requeue && isActive(remaining.0))
@@ -754,7 +756,8 @@ public final class RoomEngine {
     /// Records the message's duty and marks the agent busy. Returns the session to send to now, or
     /// `nil` when the message was queued or dropped.
     private func reserve(_ id: UUID, _ message: OutgoingMessage) -> String? {
-        guard isActive(id), let sid = state.sessions[id] else { return nil }
+        // A closed (deleted) room's engine never sends another turn, whichever path got here.
+        guard !closed, isActive(id), let sid = state.sessions[id] else { return nil }
         if state.isPaused || busy.contains(id) || finishing.contains(id) || hasWorkingSubagents(id) {
             update { $0.outbox[id, default: []].append(message) }
             return nil
