@@ -414,7 +414,8 @@ final class ComposerNSTextView: NSTextView {
             onAttach(urls)
             return true
         }
-        if let onAttach, ComposerPasteboard.receivePromisedFiles(from: pasteboard, queue: Self.promiseQueue, onReceive: onAttach) {
+        if onAttach != nil, ComposerPasteboard.receivePromisedFiles(from: pasteboard, queue: Self.promiseQueue,
+                                                                     onReceive: { [weak self] urls in self?.onAttach?(urls) }) {
             return true
         }
         return super.performDragOperation(sender)
