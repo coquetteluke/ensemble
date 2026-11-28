@@ -2,6 +2,10 @@
 
 Newest first. One line per finished piece; details in commits.
 
+## 2026-11-28 (Version 0.1.6)
+
+- Version 0.1.6 (build 7): voice model choice for dictation (Apple, Whisper on this Mac, OpenAI), also on the setup screen's "Voice and alerts" step with what the chosen model still needs (install Whisper, download its model, or paste a key); Settings' Back button works in full screen, where macOS's title strip took its clicks.
+
 ## 2026-11-28 (voice models for dictation)
 
 - Settings > General > Dictation picks the voice model: Apple on this Mac (live text), Whisper large-v3-turbo through whisper.cpp on this Mac, or OpenAI gpt-4o-transcribe with the user's key (kept in `SecretVault` through `DictationSecrets`). Whisper and OpenAI record, then transcribe on stop (the mic shows a spinner meanwhile), with a prompt that names common code words. Settings installs whisper.cpp with Homebrew, downloads the 574 MB model, or uses a copy Spotlight finds. Verified: a spoken sentence through `whisper-cli` with the app's arguments and through the app's WAV writer came back word for word; Mac build; full `EnsembleKit` tests (the one flaky local-model test aside). Not tried: a real OpenAI request (no key here).

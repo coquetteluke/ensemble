@@ -47,6 +47,8 @@ struct SetupView: View {
     /// The System Settings pane that fixes a refused microphone.
     @State private var voiceSettingsURL: URL?
     @State private var notifications: NotificationState = .off
+    @AppStorage(DictationModelChoice.storageKey) private var voiceModelRaw = DictationModelChoice.apple.rawValue
+    @State private var voiceSetup = DictationSetup()
     @State private var appeared = false
 
     enum VoiceState: Equatable {
@@ -367,6 +369,7 @@ struct SetupView: View {
                         Task { await enableVoice() }
                     }
                 })
+            SetupVoiceModelPicker(choiceRaw: $voiceModelRaw, setup: voiceSetup)
             SetupOptionCard(
                 symbol: "bell.badge.fill",
                 title: "Notifications",
@@ -385,7 +388,7 @@ struct SetupView: View {
 
     private var voiceDetail: String {
         switch voice {
-        case .off: "Talk instead of typing: the mic button in the message box turns speech into text with Apple's on-device speech model. Nothing leaves your Mac."
+        case .off: "Talk instead of typing: the mic button in the message box turns your speech into text with the voice model below."
         case .working(let what): what
         case .ready: "Ready. Press the mic button in the message box to dictate, and Esc to stop."
         case .failed(let message): message
@@ -490,6 +493,10 @@ struct SetupView: View {
         if let problem = await DictationPermissions.check() {
             voice = .failed(problem.message)
             voiceSettingsURL = problem.settingsURL
+            return
+        }
+        guard (DictationModelChoice(rawValue: voiceModelRaw) ?? .apple) == .apple else {
+            voice = .ready
             return
         }
         voice = .working("Downloading Apple's speech model. This happens once.")
@@ -676,5 +683,145 @@ private struct WelcomeMark: View {
             withAnimation(.spring(response: 0.7, dampingFraction: 0.6).delay(0.1)) { shown = true }
             withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { glow = true }
         }
+    }
+}
+
+/// The setup screen's voice model choice: one tile per model, and under it what the chosen model still needs
+/// (Whisper installed and its model downloaded, or an OpenAI key). The same choice as Settings > General > Dictation.
+private struct SetupVoiceModelPicker: View {
+    @Binding var choiceRaw: String
+    let setup: DictationSetup
+    @Environment(\.theme) private var theme
+    @State private var key = ""
+
+    private var choice: DictationModelChoice { DictationModelChoice(rawValue: choiceRaw) ?? .apple }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.z(10)) {
+            Text("Voice model")
+                .font(theme.font(size: 12, weight: .medium))
+                .foregroundStyle(theme.textTertiary)
+            HStack(spacing: theme.z(10)) {
+                ForEach(DictationModelChoice.allCases) { option in
+                    tile(option)
+                }
+            }
+            // The tiles share the tallest one's height, and no more.
+            .fixedSize(horizontal: false, vertical: true)
+            needs
+                .animation(.easeOut(duration: 0.2), value: choiceRaw)
+        }
+        .task(id: choiceRaw) { await setup.refresh() }
+    }
+
+    private func tile(_ option: DictationModelChoice) -> some View {
+        let selected = option == choice
+        return Button {
+            withAnimation(.easeOut(duration: 0.15)) { choiceRaw = option.rawValue }
+        } label: {
+            VStack(alignment: .leading, spacing: theme.z(6)) {
+                HStack(spacing: theme.z(6)) {
+                    Image(systemName: option.symbol)
+                        .font(theme.font(size: 12))
+                        .foregroundStyle(selected ? theme.accent : theme.textSecondary)
+                    Text(option.title)
+                        .font(theme.font(size: 12.5, weight: .medium))
+                        .foregroundStyle(theme.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(theme.font(size: 12))
+                        .foregroundStyle(selected ? theme.accent : theme.textTertiary)
+                }
+                Text(option.detail)
+                    .font(theme.font(size: 11))
+                    .foregroundStyle(theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .padding(theme.z(11))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous).fill(theme.elevated))
+            .overlay(RoundedRectangle(cornerRadius: theme.z(11), style: .continuous)
+                .strokeBorder(selected ? theme.accent.opacity(0.7) : theme.border, lineWidth: selected ? 1.5 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// What the chosen model still needs, with the button that does it.
+    @ViewBuilder private var needs: some View {
+        switch choice {
+        case .apple:
+            EmptyView()
+        case .whisper:
+            if setup.whisperCLI == nil {
+                needRow(setup.whisperProblem ?? "Whisper runs through whisper.cpp, installed with Homebrew.",
+                        problem: setup.whisperProblem != nil) {
+                    if setup.installingWhisper {
+                        ProgressView().controlSize(.small)
+                    } else if WhisperLocal.brewPath() != nil {
+                        Button("Install") { Task { await setup.installWhisper() } }.buttonStyle(SecondaryButtonStyle())
+                    } else {
+                        Button("Get Homebrew") { NSWorkspace.shared.open(URL(string: "https://brew.sh")!) }
+                            .buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+            } else if setup.whisperModel == nil {
+                needRow(setup.modelProblem ?? "The Whisper model downloads once (\(WhisperLocal.modelSize)).",
+                        problem: setup.modelProblem != nil) {
+                    if let progress = setup.modelProgress {
+                        ProgressView(value: progress).frame(width: theme.z(110))
+                    } else {
+                        Button("Download") { setup.downloadModel() }.buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+            } else {
+                readyRow("Whisper is ready.")
+            }
+        case .openai:
+            if setup.hasOpenAIKey {
+                readyRow("Your OpenAI key is saved.")
+            } else {
+                needRow(setup.keyProblem ?? "Paste an API key from platform.openai.com/api-keys.", problem: setup.keyProblem != nil) {
+                    HStack(spacing: theme.z(8)) {
+                        InputField("sk-...", text: $key, secure: true)
+                            .frame(width: theme.z(200))
+                        Button("Save") {
+                            setup.saveKey(key)
+                            key = ""
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    private func needRow<Trailing: View>(_ text: String, problem: Bool, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: theme.z(10)) {
+            Text(text)
+                .font(theme.font(size: 12))
+                .foregroundStyle(problem ? theme.warning : theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: theme.z(8))
+            trailing()
+        }
+        .padding(.horizontal, theme.z(12))
+        .padding(.vertical, theme.z(9))
+        .background(RoundedRectangle(cornerRadius: theme.z(10), style: .continuous).fill(theme.raisedFill))
+    }
+
+    private func readyRow(_ text: String) -> some View {
+        HStack(spacing: theme.z(6)) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(theme.success)
+            Text(text)
+                .font(theme.font(size: 12))
+                .foregroundStyle(theme.textSecondary)
+        }
+        .padding(.horizontal, theme.z(4))
     }
 }
