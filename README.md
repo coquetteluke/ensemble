@@ -74,8 +74,9 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 ## Contributors
 
 - Luke Garito ([@coquetteluke](https://github.com/coquetteluke))
-- ChatGPT (OpenAI), through the [ChatGPT Codex connector](https://github.com/apps/chatgpt-codex-connector)
-- Claude (Anthropic)
+- Claude (Anthropic) (main)
+- Gemini (Google) (Secondary)
+- ChatGPT (OpenAI), through the [ChatGPT Codex connector](https://github.com/apps/chatgpt-codex-connector) (tbh i never use this; i got a month free which is the only reason why it's up here)
 
 ## License
 
