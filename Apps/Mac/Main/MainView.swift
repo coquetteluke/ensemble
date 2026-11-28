@@ -193,7 +193,9 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: .ensembleFindInCurrentView)) { _ in
             window.findRequestToken &+= 1
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ensembleShowIPhonePairing)) { _ in
+        .onChange(of: RemotePairingRequest.shared.asked, initial: true) { _, asked in
+            guard asked else { return }
+            RemotePairingRequest.shared.asked = false
             // Pair iPhone is Settings > Remote with the code shown, inside this window.
             RemotePairingRequest.shared.pending = true
             UserDefaults.standard.set(SettingsSection.remote.rawValue, forKey: CustomizationsFocus.tabKey)

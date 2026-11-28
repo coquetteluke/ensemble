@@ -33,6 +33,7 @@ struct ComposerView: View {
     @State private var showEffortMenu = false
     @State private var showPromptLibrary = false
     @State private var dropTargeted = false
+    @State private var textDropTargeted = false
     @State private var slashSelection = 0
     /// The draft the slash menu was closed for with Esc (it stays closed until the text changes).
     @State private var slashDismissedFor: String?
@@ -168,14 +169,22 @@ struct ComposerView: View {
             recall.reset()
             mention.close()
             dropTargeted = false
+            textDropTargeted = false
             // The field stays on screen for the next session; what Undo holds was typed in the last one.
             textEditor.clearUndo()
         }
-        .onDisappear { liveDictation.cancel() }
+        .onDisappear {
+            liveDictation.cancel()
+            textDropTargeted = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            textDropTargeted = false
+        }
     }
 
     private var composerBox: some View {
-        VStack(alignment: .leading, spacing: theme.z(10)) {
+        let targeted = dropTargeted || textDropTargeted
+        return VStack(alignment: .leading, spacing: theme.z(10)) {
             if let problem = dictation.problem {
                 DictationProblemRow(problem: problem) { dictation.dismissProblem() }
             }
@@ -194,7 +203,7 @@ struct ComposerView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: theme.z(16), style: .continuous)
-                .strokeBorder(dropTargeted ? theme.accent : theme.border, lineWidth: dropTargeted ? 1.5 : 1)
+                .strokeBorder(targeted ? theme.accent : theme.border, lineWidth: targeted ? 1.5 : 1)
         )
         .shadow(color: .black.opacity(theme.isDark ? 0.25 : 0.06), radius: theme.z(10), y: theme.z(3))
         .modifier(FileDrop(enabled: !isSnapshot, targeted: $dropTargeted) { urls in attach(urls) })
@@ -597,7 +606,8 @@ struct ComposerView: View {
                     onCursor: noteCursor,
                     editor: textEditor,
                     dictation: liveDictation,
-                    onAttach: attach
+                    onAttach: attach,
+                    onDropTargeted: { textDropTargeted = $0 }
                 )
                 .frame(height: min(max(textHeight, theme.z(22)), theme.z(220)))
             }
