@@ -256,6 +256,9 @@ private struct SettingsPickerMenu<Value: Hashable>: View {
             }
         }
         .frame(width: theme.z(width))
+        // Its final height from the first layout: a popover that grows after it opens animates the resize on the
+        // main thread, which made the menu stutter open.
+        .fixedSize(horizontal: false, vertical: true)
         .background(theme.popover)
     }
 
@@ -269,7 +272,6 @@ private struct SettingsPickerMenu<Value: Hashable>: View {
         }
     }
 
-    // The menu has a fixed width, so titles and details wrap to it without measuring each one twice.
     private var rowList: some View {
             ForEach(options) { option in
                 Button { onSelect(option.value) } label: {
@@ -284,10 +286,12 @@ private struct SettingsPickerMenu<Value: Hashable>: View {
                             Text(option.title)
                                 .font(theme.font(size: 13, weight: .medium))
                                 .foregroundStyle(option.tint ?? theme.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
                             if let detail = option.detail {
                                 Text(detail)
                                     .font(theme.font(size: 11.5))
                                     .foregroundStyle(theme.textTertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer(minLength: theme.z(8))
