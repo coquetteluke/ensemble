@@ -80,7 +80,20 @@ struct PromoteToRoomSheet: View {
                 .font(theme.font(size: 12))
                 .foregroundStyle(theme.textSecondary)
                 .lineLimit(1)
+            if worksInCopy {
+                Label("This chat works in its own copy. The room works in the project folder, without the copy's changes.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(theme.font(size: 11.5))
+                    .foregroundStyle(theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    /// The chat runs in its own worktree copy, so its edits are not in the folder the room is made in.
+    private var worksInCopy: Bool {
+        let folder = store.projectFolder(for: session)
+        return !session.directory.isEmpty && (session.directory as NSString).standardizingPath != (folder as NSString).standardizingPath
     }
 
     private var titleAndFolder: some View {

@@ -33,15 +33,15 @@ struct HubBoardSource {
     static func markID(room id: UUID) -> String { "room:" + id.uuidString }
 
     /// Room agents' sessions show inside their room's card, not on their own.
-    private var roomSessionIDs: Set<String> {
-        guard let rooms, rooms.isLoaded else { return [] }
-        return rooms.roomSessionIDs
+    private func roomSessions(_ snapshots: [SessionAttentionSnapshot]) -> Set<String> {
+        rooms?.hiddenSessions(snapshots.map(\.id), store: store) ?? []
     }
 
     func candidates() -> [HubCandidate] {
-        let hidden = roomSessionIDs
+        let snapshots = store.attentionSnapshots()
+        let hidden = roomSessions(snapshots)
         var out: [HubCandidate] = []
-        for snapshot in store.attentionSnapshots() where !hidden.contains(snapshot.id) {
+        for snapshot in snapshots where !hidden.contains(snapshot.id) {
             guard let session = store.session(snapshot.id) else { continue }
             let idle = !snapshot.active && snapshot.prompts.isEmpty && !snapshot.failed
             out.append(HubCandidate(

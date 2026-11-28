@@ -774,13 +774,13 @@ struct RoomHeader: View {
                 }
             }
             .padding(.leading, theme.z(20))
-            .padding(.trailing, theme.z(20) + trailingInset)
+            .padding(.trailing, theme.z(20 + trailingInset))
             .frame(height: 52)
             if let goal = engine.state.goal {
                 RoomGoalBar(engine: engine, goal: goal,
                             waitingOnYou: engine.state.needsUser || !controller.pendingPermissions(in: engine).isEmpty)
                     .padding(.leading, theme.z(20))
-                    .padding(.trailing, theme.z(20) + trailingInset)
+                    .padding(.trailing, theme.z(20 + trailingInset))
                     .padding(.bottom, theme.z(8))
             }
         }

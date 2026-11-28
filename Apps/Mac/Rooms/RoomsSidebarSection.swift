@@ -165,11 +165,11 @@ struct RoomRowMenu: ViewModifier {
         ]
     }
 
-    /// "Delete this room?": the board and settings go, the agents' sessions stay.
+    /// "Delete this room?": the board and settings go, the agents' sessions move to Archived.
     static func deleteQuestion(_ room: RoomState) -> AppQuestion {
         AppQuestion(title: "Delete this room?",
-                    message: "\u{201C}\(room.spec.title)\u{201D}: the board and the room's settings are removed. "
-                        + "The agents' sessions stay in the session list.",
+                    message: "\u{201C}\(room.spec.title)\u{201D}: the board and the room's settings are removed, and its "
+                        + "terminal tabs close. The agents' sessions move to Archived.",
                     confirmTitle: "Delete room", destructive: true)
     }
 }
