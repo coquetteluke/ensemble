@@ -20,7 +20,7 @@ struct DictationSettingsSection: View {
             switch choice {
             case .apple: appleRows
             case .whisper: whisperRows
-            case .openai: openAIRows
+            default: cloudRows
             }
         } header: {
             Text("Dictation")
@@ -84,25 +84,29 @@ struct DictationSettingsSection: View {
         }
     }
 
-    // MARK: OpenAI
+    // MARK: Cloud services
 
-    @ViewBuilder private var openAIRows: some View {
+    @ViewBuilder private var cloudRows: some View {
+        let saved = setup.hasKey(choice)
         LabeledContent {
             HStack(spacing: theme.z(8)) {
-                InputField(setup.hasOpenAIKey ? "Saved. Paste a new key to replace it" : "sk-...", text: $key, secure: true)
-                    .frame(maxWidth: theme.z(260))
+                InputField(saved ? "Saved. Paste a new key to replace it" : choice.keyPlaceholder, text: $key, secure: true)
+                    .frame(maxWidth: theme.z(240))
                 Button("Save") {
-                    setup.saveKey(key)
+                    setup.saveKey(key, for: choice)
                     key = ""
                 }
                 .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if setup.hasOpenAIKey {
-                    Button("Remove") { setup.saveKey(nil) }
+                if saved {
+                    Button("Remove") { setup.saveKey(nil, for: choice) }
+                } else if let page = choice.keyPage {
+                    Button("Get a key") { NSWorkspace.shared.open(page) }
                 }
             }
         } label: {
-            statusLabel("OpenAI API key", detail: setup.keyProblem ?? (setup.hasOpenAIKey
-                        ? "Saved in your keychain. About 1 cent per 2 minutes of speech." : "From platform.openai.com/api-keys."),
+            statusLabel("\(choice.service) API key", detail: setup.keyProblem ?? (saved
+                        ? "Saved in your keychain. Audio goes to \(choice.title) when you stop talking."
+                        : "Ensemble keeps it in your keychain."),
                         problem: setup.keyProblem != nil)
         }
     }
@@ -131,14 +135,15 @@ final class DictationSetup {
     var whisperProblem: String?
     var modelProgress: Double?
     var modelProblem: String?
-    var hasOpenAIKey = false
+    /// The cloud services that have a saved key.
+    var savedKeys: Set<String> = []
     var keyProblem: String?
     @ObservationIgnored private var download: URLSessionDownloadTask?
     @ObservationIgnored private var observation: NSKeyValueObservation?
 
     func refresh() async {
         whisperCLI = WhisperLocal.cliPath()
-        hasOpenAIKey = DictationSecrets.openAIKey() != nil
+        savedKeys = Set(DictationModelChoice.cloud.map(\.rawValue).filter { DictationSecrets.key(for: $0) != nil })
         let model = await Task.detached { WhisperLocal.modelPath() }.value
         whisperModel = model
         appleInstalled = await DictationEngines.modelInstalled()
@@ -221,13 +226,19 @@ final class DictationSetup {
         download?.cancel()
     }
 
-    func saveKey(_ key: String?) {
+    func hasKey(_ choice: DictationModelChoice) -> Bool { savedKeys.contains(choice.rawValue) }
+
+    func saveKey(_ key: String?, for choice: DictationModelChoice) {
         do {
-            try DictationSecrets.setOpenAIKey(key)
+            try DictationSecrets.setKey(key, for: choice.rawValue)
             keyProblem = nil
         } catch {
             keyProblem = error.localizedDescription
         }
-        hasOpenAIKey = DictationSecrets.openAIKey() != nil
+        if DictationSecrets.key(for: choice.rawValue) != nil {
+            savedKeys.insert(choice.rawValue)
+        } else {
+            savedKeys.remove(choice.rawValue)
+        }
     }
 }

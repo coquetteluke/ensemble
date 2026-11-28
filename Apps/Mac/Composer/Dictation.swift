@@ -288,11 +288,11 @@ enum DictationEngines {
         case .whisper:
             if let problem = WhisperLocal.problem() { throw DictationFailure(message: problem) }
             return RecordingDictationEngine(transcribe: { try await WhisperLocal.transcribe($0) })
-        case .openai:
-            if let problem = OpenAITranscriber.problem() { throw DictationFailure(message: problem) }
-            return RecordingDictationEngine(transcribe: { try await OpenAITranscriber.transcribe($0) })
         case .apple:
             break
+        case let cloud:
+            if let problem = CloudTranscriber.problem(for: cloud) { throw DictationFailure(message: problem) }
+            return RecordingDictationEngine(transcribe: { try await CloudTranscriber.transcribe($0, with: cloud) })
         }
         if let engine = try await AnalyzerDictationEngine.make(locale: locale, onDownload: onDownload) { return engine }
         if let problem = await DictationPermissions.speechCheck() { throw DictationFailure(message: problem.message) }

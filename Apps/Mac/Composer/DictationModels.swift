@@ -2,14 +2,19 @@ import Foundation
 import AVFoundation
 import EnsembleKit
 
-/// Which model turns dictation into text (Settings > General > Dictation).
+/// Which model turns dictation into text (Settings > General > Dictation, and the setup screen).
 enum DictationModelChoice: String, CaseIterable, Identifiable {
     /// Apple's on-device speech model: text appears while you speak.
     case apple
     /// Whisper large-v3-turbo through whisper.cpp on this Mac: text appears when you stop.
     case whisper
-    /// OpenAI's gpt-4o-transcribe: text appears when you stop.
+    // Cloud services, each with the user's own API key: text appears when you stop.
     case openai
+    case gemini
+    case openrouter
+    case groq
+    case deepgram
+    case elevenlabs
 
     static let storageKey = "dictationModel"
 
@@ -19,11 +24,28 @@ enum DictationModelChoice: String, CaseIterable, Identifiable {
         UserDefaults.standard.string(forKey: storageKey).flatMap(DictationModelChoice.init(rawValue:)) ?? .apple
     }
 
+    static var cloud: [DictationModelChoice] { allCases.filter(\.isCloud) }
+
+    var isCloud: Bool { self != .apple && self != .whisper }
+
     var title: String {
         switch self {
         case .apple: "Apple, on this Mac"
         case .whisper: "Whisper, on this Mac"
         case .openai: "OpenAI"
+        case .gemini: "Google Gemini"
+        case .openrouter: "OpenRouter"
+        case .groq: "Groq"
+        case .deepgram: "Deepgram"
+        case .elevenlabs: "ElevenLabs"
+        }
+    }
+
+    /// The service's name, for "Uses your ... key".
+    var service: String {
+        switch self {
+        case .gemini: "Google AI Studio"
+        default: title
         }
     }
 
@@ -31,7 +53,12 @@ enum DictationModelChoice: String, CaseIterable, Identifiable {
         switch self {
         case .apple: "Text appears as you speak. Free and private."
         case .whisper: "More accurate with code words and names. Text appears when you stop. Free and private."
-        case .openai: "The most accurate. Text appears when you stop. Uses your OpenAI API key; audio goes to OpenAI."
+        case .openai: "gpt-4o-transcribe, the most accurate. About 1 cent per 2 minutes."
+        case .gemini: "Gemini 2.5 Flash listens and writes it down. Very accurate, and Google's free tier covers light use."
+        case .openrouter: "Gemini 2.5 Flash through your OpenRouter credits."
+        case .groq: "Whisper large-v3-turbo in Groq's cloud. The fastest, and very cheap."
+        case .deepgram: "Nova-3. Fast and accurate, with free credit to start."
+        case .elevenlabs: "Scribe. Very accurate, with a free monthly allowance."
         }
     }
 
@@ -39,7 +66,30 @@ enum DictationModelChoice: String, CaseIterable, Identifiable {
         switch self {
         case .apple: "apple.logo"
         case .whisper: "waveform"
-        case .openai: "cloud"
+        default: "cloud"
+        }
+    }
+
+    /// Where the user gets a key for this service.
+    var keyPage: URL? {
+        switch self {
+        case .openai: URL(string: "https://platform.openai.com/api-keys")
+        case .gemini: URL(string: "https://aistudio.google.com/apikey")
+        case .openrouter: URL(string: "https://openrouter.ai/keys")
+        case .groq: URL(string: "https://console.groq.com/keys")
+        case .deepgram: URL(string: "https://console.deepgram.com")
+        case .elevenlabs: URL(string: "https://elevenlabs.io/app/settings/api-keys")
+        case .apple, .whisper: nil
+        }
+    }
+
+    var keyPlaceholder: String {
+        switch self {
+        case .openai: "sk-..."
+        case .openrouter: "sk-or-..."
+        case .gemini: "AIza..."
+        case .groq: "gsk_..."
+        default: "API key"
         }
     }
 }
@@ -291,51 +341,140 @@ enum WhisperLocal {
     }
 }
 
-// MARK: OpenAI
+// MARK: Cloud services
 
-/// OpenAI's transcription endpoint with gpt-4o-transcribe.
-enum OpenAITranscriber {
-    static let model = "gpt-4o-transcribe"
+/// Sends a recording to the chosen cloud service with the user's key and returns the text.
+enum CloudTranscriber {
+    /// Gemini and OpenRouter get the recording as part of a chat message, with this instruction.
+    private static let instruction = "Transcribe this recording word for word. Reply with only the transcript: no "
+        + "quotes, labels or notes. Add normal punctuation. " + DictationVocabulary.prompt
 
-    static func problem() -> String? {
-        DictationSecrets.openAIKey() == nil ? "Add your OpenAI API key in Settings > General > Dictation." : nil
+    static func problem(for choice: DictationModelChoice) -> String? {
+        DictationSecrets.key(for: choice.rawValue) == nil
+            ? "Add your \(choice.service) API key in Settings > General > Dictation." : nil
     }
 
-    static func transcribe(_ file: URL) async throws -> String {
-        guard let key = DictationSecrets.openAIKey() else {
-            throw DictationFailure(message: problem() ?? "No OpenAI key.")
+    static func transcribe(_ file: URL, with choice: DictationModelChoice) async throws -> String {
+        guard let key = DictationSecrets.key(for: choice.rawValue) else {
+            throw DictationFailure(message: problem(for: choice) ?? "No API key.")
         }
-        let boundary = "ensemble-\(UUID().uuidString)"
-        var body = Data()
-        func field(_ name: String, _ value: String) {
-            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        let audio = try Data(contentsOf: file)
+        let language = Locale.current.language.languageCode?.identifier
+        let request: URLRequest
+        switch choice {
+        case .openai:
+            request = openAICompatible(base: "https://api.openai.com/v1", model: "gpt-4o-transcribe", key: key,
+                                       audio: audio, language: language)
+        case .groq:
+            request = openAICompatible(base: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo", key: key,
+                                       audio: audio, language: language)
+        case .gemini:
+            var r = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")!)
+            r.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.httpBody = try JSONSerialization.data(withJSONObject: [
+                "contents": [["parts": [["text": instruction],
+                                        ["inline_data": ["mime_type": "audio/wav", "data": audio.base64EncodedString()]]]]],
+                "generationConfig": ["temperature": 0],
+            ])
+            request = r
+        case .openrouter:
+            var r = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!)
+            r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.setValue("Ensemble", forHTTPHeaderField: "X-Title")
+            r.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model": "google/gemini-2.5-flash",
+                "temperature": 0,
+                "messages": [["role": "user", "content": [
+                    ["type": "text", "text": instruction],
+                    ["type": "input_audio", "input_audio": ["data": audio.base64EncodedString(), "format": "wav"]],
+                ]]],
+            ])
+            request = r
+        case .deepgram:
+            var components = URLComponents(string: "https://api.deepgram.com/v1/listen")!
+            components.queryItems = [URLQueryItem(name: "model", value: "nova-3"), URLQueryItem(name: "smart_format", value: "true")]
+                + (language.map { [URLQueryItem(name: "language", value: $0)] } ?? [])
+            var r = URLRequest(url: components.url!)
+            r.setValue("Token \(key)", forHTTPHeaderField: "Authorization")
+            r.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+            r.httpBody = audio
+            request = r
+        case .elevenlabs:
+            var r = multipart(url: "https://api.elevenlabs.io/v1/speech-to-text",
+                              fields: [("model_id", "scribe_v1")] + (language.map { [("language_code", $0)] } ?? []),
+                              audio: audio)
+            r.setValue(key, forHTTPHeaderField: "xi-api-key")
+            request = r
+        case .apple, .whisper:
+            throw DictationFailure(message: "\(choice.title) is not a cloud service.")
         }
-        field("model", model)
-        field("response_format", "json")
-        field("prompt", DictationVocabulary.prompt)
-        if let language = Locale.current.language.languageCode?.identifier { field("language", language) }
-        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
-        body.append(try Data(contentsOf: file))
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-
-        var request = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/transcriptions")!)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 90
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await URLSession.shared.upload(for: request, from: body)
+        var timed = request
+        timed.httpMethod = "POST"
+        timed.timeoutInterval = 90
+        let (data, response) = try await URLSession.shared.data(for: timed)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        struct Reply: Decodable {
-            struct Problem: Decodable { let message: String }
-            let text: String?
-            let error: Problem?
-        }
-        let reply = try? JSONDecoder().decode(Reply.self, from: data)
-        guard status == 200, let text = reply?.text else {
-            let message = reply?.error?.message ?? "status \(status)"
-            throw DictationFailure(message: status == 401 ? "OpenAI refused the API key. Check it in Settings > General > Dictation."
-                                                          : "OpenAI could not transcribe: \(message)")
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard (200..<300).contains(status), let text = transcript(from: json, choice: choice) else {
+            if status == 401 || status == 403 {
+                throw DictationFailure(message: "\(choice.service) refused the API key. Check it in Settings > General > Dictation.")
+            }
+            throw DictationFailure(message: "\(choice.title) could not transcribe: \(errorMessage(json) ?? "status \(status)")")
         }
         return text
+    }
+
+    private static func openAICompatible(base: String, model: String, key: String, audio: Data, language: String?) -> URLRequest {
+        var fields = [("model", model), ("response_format", "json"), ("prompt", DictationVocabulary.prompt)]
+        if let language { fields.append(("language", language)) }
+        var r = multipart(url: base + "/audio/transcriptions", fields: fields, audio: audio)
+        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        return r
+    }
+
+    private static func multipart(url: String, fields: [(String, String)], audio: Data) -> URLRequest {
+        let boundary = "ensemble-\(UUID().uuidString)"
+        var body = Data()
+        for (name, value) in fields {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
+        body.append(audio)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        var r = URLRequest(url: URL(string: url)!)
+        r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        r.httpBody = body
+        return r
+    }
+
+    /// The text out of each service's reply.
+    static func transcript(from json: [String: Any]?, choice: DictationModelChoice) -> String? {
+        guard let json else { return nil }
+        switch choice {
+        case .openai, .groq, .elevenlabs:
+            return json["text"] as? String
+        case .gemini:
+            let candidates = json["candidates"] as? [[String: Any]]
+            let parts = (candidates?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]]
+            return parts?.compactMap { $0["text"] as? String }.joined()
+        case .openrouter:
+            let choices = json["choices"] as? [[String: Any]]
+            return (choices?.first?["message"] as? [String: Any])?["content"] as? String
+        case .deepgram:
+            let channels = (json["results"] as? [String: Any])?["channels"] as? [[String: Any]]
+            let alternatives = channels?.first?["alternatives"] as? [[String: Any]]
+            return alternatives?.first?["transcript"] as? String
+        case .apple, .whisper:
+            return nil
+        }
+    }
+
+    private static func errorMessage(_ json: [String: Any]?) -> String? {
+        if let error = json?["error"] as? [String: Any], let message = error["message"] as? String { return message }
+        if let message = json?["error"] as? String { return message }
+        if let detail = json?["detail"] as? [String: Any], let message = detail["message"] as? String { return message }
+        if let message = json?["err_msg"] as? String { return message }
+        return nil
     }
 }

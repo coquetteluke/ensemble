@@ -702,9 +702,9 @@ private struct SetupVoiceModelPicker: View {
                 .font(theme.font(size: 12, weight: .medium))
                 .foregroundStyle(theme.textTertiary)
             HStack(spacing: theme.z(10)) {
-                ForEach(DictationModelChoice.allCases) { option in
-                    tile(option)
-                }
+                tile(.apple, selected: choice == .apple)
+                tile(.whisper, selected: choice == .whisper)
+                cloudTile
             }
             // The tiles share the tallest one's height, and no more.
             .fixedSize(horizontal: false, vertical: true)
@@ -714,17 +714,36 @@ private struct SetupVoiceModelPicker: View {
         .task(id: choiceRaw) { await setup.refresh() }
     }
 
-    private func tile(_ option: DictationModelChoice) -> some View {
-        let selected = option == choice
-        return Button {
-            withAnimation(.easeOut(duration: 0.15)) { choiceRaw = option.rawValue }
+    /// The cloud services share one tile; the service is picked under it.
+    private var cloudTile: some View {
+        tile(title: "A cloud service", symbol: "cloud",
+             detail: "OpenAI, Google Gemini, OpenRouter, Groq, Deepgram or ElevenLabs, with your own API key. Text appears when you stop.",
+             selected: choice.isCloud) {
+            if !choice.isCloud { choiceRaw = lastCloud.rawValue }
+        }
+    }
+
+    /// The service the cloud tile picks: the last one with a key, else Google Gemini.
+    private var lastCloud: DictationModelChoice {
+        DictationModelChoice.cloud.first { setup.hasKey($0) } ?? .gemini
+    }
+
+    private func tile(_ option: DictationModelChoice, selected: Bool) -> some View {
+        tile(title: option.title, symbol: option.symbol, detail: option.detail, selected: selected) {
+            choiceRaw = option.rawValue
+        }
+    }
+
+    private func tile(title: String, symbol: String, detail: String, selected: Bool, pick: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.15)) { pick() }
         } label: {
             VStack(alignment: .leading, spacing: theme.z(6)) {
                 HStack(spacing: theme.z(6)) {
-                    Image(systemName: option.symbol)
+                    Image(systemName: symbol)
                         .font(theme.font(size: 12))
                         .foregroundStyle(selected ? theme.accent : theme.textSecondary)
-                    Text(option.title)
+                    Text(title)
                         .font(theme.font(size: 12.5, weight: .medium))
                         .foregroundStyle(theme.textPrimary)
                         .lineLimit(1)
@@ -733,7 +752,7 @@ private struct SetupVoiceModelPicker: View {
                         .font(theme.font(size: 12))
                         .foregroundStyle(selected ? theme.accent : theme.textTertiary)
                 }
-                Text(option.detail)
+                Text(detail)
                     .font(theme.font(size: 11))
                     .foregroundStyle(theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -780,20 +799,32 @@ private struct SetupVoiceModelPicker: View {
             } else {
                 readyRow("Whisper is ready.")
             }
-        case .openai:
-            if setup.hasOpenAIKey {
-                readyRow("Your OpenAI key is saved.")
-            } else {
-                needRow(setup.keyProblem ?? "Paste an API key from platform.openai.com/api-keys.", problem: setup.keyProblem != nil) {
-                    HStack(spacing: theme.z(8)) {
-                        InputField("sk-...", text: $key, secure: true)
-                            .frame(width: theme.z(200))
-                        Button("Save") {
-                            setup.saveKey(key)
-                            key = ""
+        default:
+            VStack(alignment: .leading, spacing: theme.z(8)) {
+                SettingsPicker("Service", selection: $choiceRaw, options: DictationModelChoice.cloud.map {
+                    SettingsOption(value: $0.rawValue, title: $0.title, detail: $0.detail)
+                }, menuWidth: 340)
+                .padding(.horizontal, theme.z(12))
+                if setup.hasKey(choice) {
+                    readyRow("Your \(choice.service) key is saved.")
+                } else {
+                    needRow(setup.keyProblem ?? "API key", problem: setup.keyProblem != nil) {
+                        HStack(spacing: theme.z(8)) {
+                            InputField(choice.keyPlaceholder, text: $key, secure: true)
+                                .frame(minWidth: theme.z(160), maxWidth: theme.z(300))
+                            Button("Save") {
+                                setup.saveKey(key, for: choice)
+                                key = ""
+                            }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .fixedSize()
+                            .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            if let page = choice.keyPage {
+                                Button("Get a key") { NSWorkspace.shared.open(page) }
+                                    .buttonStyle(SecondaryButtonStyle())
+                                    .fixedSize()
+                            }
                         }
-                        .buttonStyle(SecondaryButtonStyle())
-                        .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }

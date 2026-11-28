@@ -4,7 +4,7 @@ Newest first. One line per finished piece; details in commits.
 
 ## 2026-11-28 (Version 0.1.6)
 
-- Version 0.1.6 (build 7): voice model choice for dictation (Apple, Whisper on this Mac, OpenAI), also on the setup screen's "Voice and alerts" step with what the chosen model still needs (install Whisper, download its model, or paste a key); Settings' Back button works in full screen, where macOS's title strip took its clicks.
+- Version 0.1.6 (build 7): voice model choice for dictation (Apple, Whisper on this Mac, or a cloud service with the user's own key: OpenAI gpt-4o-transcribe, Google Gemini 2.5 Flash, OpenRouter (Gemini 2.5 Flash), Groq whisper-large-v3-turbo, Deepgram Nova-3, ElevenLabs Scribe; one key per service in `SecretVault`, checked against each service with a fake key), also on the setup screen's "Voice and alerts" step with what the chosen model still needs (install Whisper, download its model, or paste a key); Settings' Back button works in full screen, where macOS's title strip took its clicks.
 
 ## 2026-11-28 (voice models for dictation)
 
